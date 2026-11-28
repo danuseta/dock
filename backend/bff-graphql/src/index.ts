@@ -15,7 +15,7 @@ import { discordTeam, ensureTeamChannels } from './integrations/discord-team';
 import { channelStore } from './integrations/discord-threads';
 import { autoReview } from './integrations/auto-review-live';
 import { reviewFindings } from './integrations/review-findings-live';
-import { qaAuto } from './integrations/qa-local-live';
+import { qaAuto, qaPruneVideos } from './integrations/qa-local-live';
 import { uatMerged } from './integrations/uat-merged';
 import { sprintDraftService } from './integrations/sprint-draft-live';
 import { worktrees } from './integrations/worktrees-live';
@@ -125,6 +125,12 @@ export async function startServer(): Promise<void> {
           .catch((error) => console.warn('[QaLocal] check failed:', error instanceof Error ? error.message : 'unknown error')),
       ]);
       setInterval(reviewFindingsTick, REVIEW_FINDINGS_MS).unref();
+      // Local QA videos of a ticket go once all its sprints are closed; checked hourly.
+      const pruneQaVideos = () => qaPruneVideos()
+        .then((removed) => { if (removed) console.info(`[QaLocal] removed ${removed} videos of closed sprints`); })
+        .catch((error) => console.warn('[QaLocal] video cleanup failed:', error instanceof Error ? error.message : 'unknown error'));
+      setInterval(pruneQaVideos, 60 * 60 * 1000).unref();
+      void pruneQaVideos();
       const rotateClaude = () => (cycleAvailable() ? claudeAccounts.tick() : Promise.resolve())
         .catch((error) => console.warn('[ClaudeAccounts] rotate check failed:', error instanceof Error ? error.message : 'unknown error'));
       setInterval(rotateClaude, CLAUDE_ROTATE_MS).unref();
