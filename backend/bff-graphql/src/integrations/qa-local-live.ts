@@ -9,7 +9,7 @@ import { StorageService } from '../storage/service';
 import { orchestratorService } from './orchestrator';
 import { orchestratorCron } from './orchestrator-cron-live';
 import { chatService } from './chat';
-import { QA_FIX, QaAuto, RUN_ID, isRunVideo, isTicketKey, newestRun, parseProgress, parseResults, qaLocalRows, qaNotRunRows, readTrigger, runPullRequests, type QaLocalRow, type QaNotRunRow, type QaRun } from './qa-local';
+import { QA_FIX, QaAuto, RUN_ID, isRunVideo, isTicketKey, parseProgress, parseResults, qaLocalRows, qaNotRunRows, readTrigger, runPullRequests, type QaLocalRow, type QaNotRunRow, type QaRun } from './qa-local';
 
 const storage = new StorageService();
 const github = new GitHubAPI();
@@ -42,7 +42,17 @@ const read = (file: string) => {
   }
 };
 
-/** The newest QA run of a ticket, from its `progress.json`, or its `results.json` for a run made before progress existed. */
+const readRun = (dir: string, runId: string): QaRun | null => {
+  const progress = read(path.join(dir, runId, 'progress.json'));
+  if (progress !== null) return parseProgress(progress, alive);
+  const results = read(path.join(dir, runId, 'results.json'));
+  return results === null ? null : parseResults(results);
+};
+
+/**
+ * The newest QA run of a ticket, from its `progress.json`, or its `results.json` for a run made before progress existed.
+ * A finished smoke run is skipped (it carries no verdict), and a video removed after its sprint is no longer linked.
+ */
 export function latestQaRun(key: string): QaRun | null {
   if (!qaAvailable() || !isTicketKey(key)) return null;
   const dir = path.join(qaDir(), 'runs', key);
@@ -52,12 +62,33 @@ export function latestQaRun(key: string): QaRun | null {
   } catch {
     return null;
   }
-  const runId = newestRun(names);
-  if (!runId) return null;
-  const progress = read(path.join(dir, runId, 'progress.json'));
-  if (progress !== null) return parseProgress(progress, alive);
-  const results = read(path.join(dir, runId, 'results.json'));
-  return results === null ? null : parseResults(results);
+  const ids = names.filter((name) => RUN_ID.test(name)).sort().reverse();
+  for (const runId of ids) {
+    const run = readRun(dir, runId);
+    if (!run || (run.smoke && run.state !== 'running')) continue;
+    return { ...run, tcs: run.tcs.map((tc) => (tc.video && !fs.existsSync(path.join(dir, runId, tc.video)) ? { ...tc, video: null } : tc)) };
+  }
+  return null;
+}
+
+/** Tickets whose sprints are all closed: their run videos are already reviewed, so the local copies go. */
+export function pruneSprintVideos(tickets: Array<{ key: string; sprintStates?: string[] | null }>): number {
+  if (!qaAvailable()) return 0;
+  let removed = 0;
+  for (const ticket of tickets) {
+    const states = ticket.sprintStates ?? [];
+    if (!isTicketKey(ticket.key) || !states.length || !states.every((state) => state === 'CLOSED')) continue;
+    const dir = path.join(qaDir(), 'runs', ticket.key);
+    let ids: string[] = [];
+    try { ids = fs.readdirSync(dir).filter((name) => RUN_ID.test(name)); } catch { continue; }
+    for (const runId of ids) {
+      const videos = path.join(dir, runId, 'videos');
+      if (!fs.existsSync(videos)) continue;
+      removed += fs.readdirSync(videos).filter((file) => file.endsWith('.webm')).length;
+      fs.rmSync(videos, { recursive: true, force: true });
+    }
+  }
+  return removed;
 }
 
 /** The absolute path of a run's video, or null when the name is not one the panel links to. */
@@ -103,6 +134,20 @@ export async function qaLocalRuns(): Promise<{ rows: QaLocalRow[]; hidden: numbe
     return run?.kind === 'build' ? { prs: runPullRequests(run).length, openPrs: runPullRequests(run, true).length } : { prs: 0, openPrs: 0 };
   }, new Set(triggers.keys()));
   return { ...table, notRun };
+}
+
+/** Removes the local videos of tickets whose sprints are all closed; the count of videos removed. */
+export async function qaPruneVideos(): Promise<number> {
+  if (!qaAvailable()) return 0;
+  let keys: string[] = [];
+  try {
+    keys = fs.readdirSync(path.join(qaDir(), 'runs'), { withFileTypes: true }).filter((entry) => entry.isDirectory() && isTicketKey(entry.name)).map((entry) => entry.name);
+  } catch { return 0; }
+  const tickets = await Promise.all(keys.map(async (key) => {
+    const ticket = await jira.getTicket(key).catch(() => null);
+    return { key, sprintStates: Array.isArray(ticket?.sprintStates) ? ticket.sprintStates.map(String) : null };
+  }));
+  return pruneSprintVideos(tickets);
 }
 
 export const qaEnabled = async () => (await storage.getSettingValues([QA_SETTING])).some((row) => row.key === QA_SETTING && row.value === 'true');

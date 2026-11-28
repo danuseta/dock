@@ -227,6 +227,18 @@ export class JiraService {
     let sprintName = 'No Sprint';
     let sprintState = 'NONE';
 
+    const sprintStates: string[] = [];
+    for (const value of Object.values(issue.fields ?? {})) {
+      if (!Array.isArray(value)) continue;
+      for (const item of value) {
+        if (item && typeof item === 'object' && item.name && item.state) sprintStates.push(String(item.state).toUpperCase());
+        else if (typeof item === 'string' && item.includes('com.atlassian.greenhopper.service.sprint.Sprint')) {
+          const state = item.match(/state=([^,\]]+)/)?.[1];
+          if (state) sprintStates.push(state.toUpperCase());
+        }
+      }
+    }
+
     if (issue.fields) {
       for (const fieldKey of Object.keys(issue.fields)) {
         const value = issue.fields[fieldKey];
@@ -297,6 +309,7 @@ export class JiraService {
       projectName: fields.project?.name || null,
       sprintName,
       sprintState,
+      sprintStates,
       storyPoints: typeof storyPointValue === 'number' && !Number.isNaN(storyPointValue) ? storyPointValue : null,
       parentKey: typeof fields.parent?.key === 'string' ? fields.parent.key : null,
       issueType: typeof fields.issuetype?.name === 'string' ? fields.issuetype.name : null,
