@@ -13,7 +13,7 @@ test('the rail has four groups, and a workspace DOCK has no calendar', () => {
 });
 
 test('Planning flow, Sous flow and Judge sit in Automation on a workspace DOCK, which runs the turns and Planning; a laptop DOCK has none of them', () => {
-  assert.deepStrictEqual(workspace.filter((section) => section.group === 'Automation').map((section) => section.id), ['review', 'planflow', 'sousflow', 'judge']);
+  assert.deepStrictEqual(workspace.filter((section) => section.group === 'Automation').map((section) => section.id), ['review', 'planflow', 'sousflow', 'judge', 'qa']);
   assert.ok(!laptop.some((section) => section.id === 'claude' || section.id === 'planflow' || section.id === 'sousflow' || section.id === 'judge'));
   assert.strictEqual(sectionFromSearch('?section=sousflow', workspace), 'sousflow');
   assert.strictEqual(sectionFromSearch('?section=claude', workspace), 'claude');

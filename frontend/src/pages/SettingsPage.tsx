@@ -27,6 +27,7 @@ import { ReviewSection } from '../settings/sections/ReviewSection';
 import { CalendarSection, type GoogleReturn } from '../settings/sections/CalendarSection';
 import { PlanningFlowSection } from '../settings/sections/PlanningFlowSection';
 import { JudgeSection } from '../settings/sections/JudgeSection';
+import { QaSection } from '../settings/sections/QaSection';
 import { SousFlowSection } from '../settings/sections/SousFlowSection';
 import { ElevenLabsKeysSection } from '../components/ElevenLabsKeysSection';
 import { DemoStorageSection } from '../components/DemoStorageSection';
@@ -220,6 +221,7 @@ const SettingsPage: React.FC = () => {
           {active === 'planflow' && <PlanningFlowSection />}
           {active === 'sousflow' && <SousFlowSection />}
           {active === 'judge' && <JudgeSection />}
+          {active === 'qa' && <QaSection />}
         </main>
       </div>
 
