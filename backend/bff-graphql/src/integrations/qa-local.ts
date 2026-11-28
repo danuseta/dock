@@ -17,6 +17,8 @@ export interface QaRun {
   rule: string | null;
   /** The FE ticket a BE ticket follows (verdict FOLLOWS_FE): its result is this ticket's, so nothing was tested here. */
   followsFe: QaFollowsFe | null;
+  /** A trial run made while the specs were still being written (`--smoke`): no verdict and no fix comes from it. */
+  smoke: boolean;
   passed: number;
   failed: number;
   blocked: number;
@@ -134,6 +136,7 @@ export function parseProgress(text: string, alive: (pid: number) => boolean): Qa
     verdict: str(raw.verdict),
     rule: str(raw.rule),
     followsFe: followsFeOf(raw.followsFe),
+    smoke: raw.smoke === true,
     ...counted(tcs),
     error,
     startedAt: str(raw.startedAt),
@@ -179,6 +182,7 @@ export function parseResults(text: string): QaRun | null {
     verdict: str(verdict.prediction),
     rule: str(verdict.rule),
     followsFe: followsFeOf(raw.followsFe),
+    smoke: raw.smoke === true,
     ...counted(tcs),
     error: infraError,
     startedAt: str(raw.startedAt),
@@ -186,6 +190,9 @@ export function parseResults(text: string): QaRun | null {
     finishedAt: str(raw.finishedAt),
   };
 }
+
+/** The note qonflo-qa-local gives a TC that ac.json declares but no spec carries. */
+export const NO_SPEC = /no Playwright test carries this id/;
 
 /** The newest run folder name, or null. Run folders are UTC stamps, so the newest sorts last. */
 export function newestRun(names: string[]): string | null {
@@ -221,6 +228,8 @@ export const qaPrompt = (key: string, prs: string[], lessons: string | null = nu
   `1b. Test yang sudah ada mungkin ditulis untuk UI lama (develop bisa memindah halaman atau mengganti tombol). Bandingkan head worktree FE dan BE sekarang (git -C <worktree> rev-parse HEAD) dengan ~/qa-local/tests/${key}/written.json. ${rerun ? 'Karena ini Run again, cek setup selalu dijalankan.' : 'Kalau file itu tidak ada atau head-nya berbeda, cek setup dijalankan.'} Cek setup: naikkan stack, jalankan satu TC saja; kalau gagal sebelum assertion bagian Then (navigasi, tombol, form persiapan), lihat UI di head ini lalu perbarui helper dan langkah persiapan di spec dan cara_membuat di plan/plan.json, tanpa mengubah assertion Then, sampai TC itu lewat persiapan. Setelah itu tulis written.json berisi {"fe": "<sha>", "be": "<sha>", "at": "<waktu ISO>"}.`,
   `2. Jalankan: qonflo-qa-local ${key} (worktree wt-<nomor>-be dan -fe dipilih otomatis; pakai --be dan --fe kalau ada lebih dari satu).`,
   `2b. Run ini lama dan ikut mati kalau giliranmu selesai. Jalankan terlepas dari sesi: setsid nohup qonflo-qa-local ${key} ... > /tmp/qa-${key}.log 2>&1 &, lalu tunggu di foreground: ulangi Bash (timeout paling lama 600000 ms) yang membaca state di progress.json run terbaru (~/qa-local/runs/${key}/) sampai bukan running. Jangan memakai run_in_background atau Monitor lalu mengakhiri giliran sebelum run selesai.`,
+  `2c. Catat waktu sebelum menjalankan perintah, lalu pastikan folder run yang kamu baca dibuat setelah waktu itu; folder yang lebih tua adalah run lama, jangan laporkan hasilnya. Kalau perintah keluar dengan exit 5 (log /tmp/qa-${key}.log berisi "runs are active", "already active" atau "same worktree"), run tidak dimulai: tunggu 60 detik lalu jalankan lagi, sampai run benar-benar mulai.`,
+  `2d. Run percobaan saat spec masih ditulis (smoke, sebagian TC) wajib memakai qonflo-qa-local ${key} --smoke; hasilnya tidak dihitung sebagai verdict. Run tanpa --smoke hanya setelah semua TC di ac.json punya spec.`,
   '3. Setelah run, hapus data tes buatan spec dari MongoDB lokal (hanya dokumen yang dibuat run ini).',
   '4. Laporkan per TC: id, AC, PASS/FAIL/BLOCKED, path video, path summary.md, dan prediksi verdict beserta aturan judge.md yang dipakai.',
   `5. Jalankan: node ~/.claude/kit/deploy-gate.cjs ${key} dan laporkan hasilnya. Tiket baru boleh dipindah ke UAT CHECK setelah QA lokal lolos DAN deploy-gate menjawab ready (semua PR yang merge sudah ter-deploy ke UAT).`,
@@ -367,6 +376,7 @@ export class QaAuto {
     const last = readTrigger(await this.deps.last(key));
     if (!last || !last.prs.length) return 'This ticket has no QA trigger with pull requests';
     if (last.fixFor === run.runId) return 'The fix for this run was already sent';
+    if (run.tcs.some((tc) => NO_SPEC.test(tc.note ?? ''))) return 'Some test cases of this run have no spec yet; QA has not finished writing them';
     // A run made before the trigger belongs to an earlier set of pull requests.
     if (Date.parse(run.startedAt ?? '') < Date.parse(last.at)) return 'The newest run is older than the current pull requests';
     if (last.round >= MAX_FIX_ROUNDS && !force) return `The ${MAX_FIX_ROUNDS} fix rounds are used; confirm to send one more`;
@@ -483,7 +493,7 @@ export function preparingRun(source: Pick<QaLocalSource, 'run' | 'trigger' | 'se
   if (source.run && (source.run.state === 'running' || Date.parse(source.run.startedAt ?? '') >= Date.parse(source.trigger.at))) return null;
   return {
     key: '', runId: '', state: 'preparing', step: 'stack', steps: STEP_LABELS.map(([id, label], index) => ({ id, label, state: index === 0 ? 'running' : 'pending' })),
-    tcs: [], verdict: null, rule: null, followsFe: null, passed: 0, failed: 0, blocked: 0, error: null,
+    tcs: [], verdict: null, rule: null, followsFe: null, smoke: false, passed: 0, failed: 0, blocked: 0, error: null,
     startedAt: source.trigger.at, updatedAt: source.trigger.at, finishedAt: null,
   };
 }

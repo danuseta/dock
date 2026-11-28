@@ -336,6 +336,19 @@ test('Send fix from the QA queue says why it cannot go, and past the fix-round l
   assert.strictEqual(await world({ last: trig({ round: MAX_FIX_ROUNDS }), run: finished('REVISION'), heads: HEADS }).auto.revision('QRD-1286'), false, 'the automatic path never goes past the limit');
 });
 
+test('a run with TCs that have no spec yet sends no fix, and a smoke run is marked as one', async () => {
+  const base = finished('REVISION');
+  const partial = { ...base, tcs: [...base.tcs, { id: 'QRD-1286-TC003', title: 'later', ac: [4], state: 'blocked' as const, seconds: null, video: null, note: 'declared in ac.json but no Playwright test carries this id' }] };
+  const half = world({ last: trig(), run: partial, heads: HEADS });
+  assert.strictEqual(await half.auto.sendFix('QRD-1286'), 'Some test cases of this run have no spec yet; QA has not finished writing them');
+  assert.strictEqual(await half.auto.revision('QRD-1286'), false);
+  assert.strictEqual(half.messages.length, 0);
+  assert.strictEqual(parseProgress(progress({ state: 'done', smoke: true }), () => true)?.smoke, true);
+  assert.strictEqual(base.smoke, false);
+  assert.match(qaPrompt('QRD-1286', [FE]), /2c\. .*exit 5.*tunggu 60 detik/);
+  assert.match(qaPrompt('QRD-1286', [FE]), /2d\. .*--smoke/);
+});
+
 test('Run again opens a new QA session and keeps the fix rounds already used; not while a run is going', async () => {
   const again = world({ last: trig({ round: 1, fixFor: RUN_ID }), run: finished('REVISION') });
   assert.strictEqual(await again.auto.runAgain('QRD-1286', [BE]), null);
