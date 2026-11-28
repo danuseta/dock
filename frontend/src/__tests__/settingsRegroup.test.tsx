@@ -16,7 +16,7 @@ test('the rail has four groups in order, with the spec sections in each', () => 
   const ids = (group: string) => workspace.filter((section) => section.group === group).map((section) => section.id);
   assert.deepStrictEqual(ids('You'), ['general', 'chat', 'notifications', 'security', 'claude']);
   assert.deepStrictEqual(ids('Connections'), ['jira', 'github', 'discord', 'machines']);
-  assert.deepStrictEqual(ids('Automation'), ['review', 'planflow', 'sousflow', 'judge']);
+  assert.deepStrictEqual(ids('Automation'), ['review', 'planflow', 'sousflow', 'judge', 'qa']);
   assert.deepStrictEqual(ids('Messages & plugins'), ['messages', 'plugins']);
 });
 
