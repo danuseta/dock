@@ -393,8 +393,17 @@ export class QaAuto {
     const last = readTrigger(await this.deps.last(key));
     if (!last || last.fixFor !== report.runId) return false;
     await this.deps.save(key, { ...last, fixResult: report });
-    if (report.items.some((item) => item.result === 'fixed') && await this.deps.enabled()) await this.fixLanded(key);
+    if (!(await this.deps.enabled())) return true;
+    if (report.items.some((item) => item.result === 'fixed')) await this.fixLanded(key);
+    else if (report.items.some((item) => item.result === 'not-a-bug')) await this.specRerun(key, last, report);
     return true;
+  }
+
+  /** QA again, one round on, when the Task session pushed nothing because every failed TC was a wrong spec: the QA session fixes the specs first. */
+  private async specRerun(key: string, last: QaTrigger, report: NonNullable<QaTrigger['fixResult']>): Promise<boolean> {
+    if (this.deps.latest(key)?.state === 'running') return false;
+    const open = await this.deps.openPrs(key);
+    return this.start(key, open.length ? open : last.prs, last.round + 1, false, report);
   }
 
   /** QA from the start in a new QA session on the pull requests known now; the fix rounds already used stay counted. */
