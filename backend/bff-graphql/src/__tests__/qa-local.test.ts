@@ -302,6 +302,14 @@ test('a QA-FIX line with a fixed TC starts QA at once when the head already move
   const unpushed = world({ last: waiting, heads: HEADS });
   assert.strictEqual(await unpushed.auto.fixReported('QRD-1286', `QA-FIX ${RUN_ID} QRD-1286-TC001=fixed:ccc333`), true);
   assert.strictEqual(unpushed.opened.length, 0);
+  const spec = world({ last: waiting, heads: HEADS });
+  assert.strictEqual(await spec.auto.fixReported('QRD-1286', `QA-FIX ${RUN_ID} QRD-1286-TC001=not-a-bug`), true);
+  assert.strictEqual(spec.opened.length, 1, 'a wrong spec with nothing pushed starts QA again so the QA session fixes the spec');
+  assert.strictEqual(spec.saved[1].trigger.round, 1);
+  assert.match(spec.opened[0].prompt, /not-a-bug QRD-1286-TC001/);
+  const waits = world({ last: waiting, heads: HEADS });
+  assert.strictEqual(await waits.auto.fixReported('QRD-1286', `QA-FIX ${RUN_ID} QRD-1286-TC001=out-of-scope`), true);
+  assert.strictEqual(waits.opened.length, 0, 'a wait on another ticket does not start QA again');
 });
 
 test('a trigger cached before fix rounds existed reads with the defaults', async () => {
