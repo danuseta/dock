@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 import test from 'node:test';
-import { DEAD_RUN, MAX_FIX_ROUNDS, QaAuto, isRunVideo, newestRun, parseProgress, parseQaFix, parseResults, qaFixText, qaLocalRows, qaNotRunRows, qaPrompt, readTrigger, revisionPrompt, runPullRequests, type QaAutoDeps, type QaRun, type QaTrigger } from '../integrations/qa-local';
+import { DEAD_RUN, MAX_FIX_ROUNDS, QaAuto, preparingRun, isRunVideo, newestRun, parseProgress, parseQaFix, parseResults, qaFixText, qaLocalRows, qaNotRunRows, qaPrompt, readTrigger, revisionPrompt, runPullRequests, type QaAutoDeps, type QaRun, type QaTrigger } from '../integrations/qa-local';
 import type { RunPullRequest } from '../integrations/orchestrator';
 
 const NOW = new Date('2026-11-04T08:00:00.000Z');
@@ -526,4 +526,33 @@ test('a run that died after a resume is not resumed again, and a run stopped by 
   const first = world({ last: trig(), run: dead });
   assert.strictEqual(await first.auto.resumeDead('QRD-1286'), true);
   assert.strictEqual(first.saved[0].trigger.resumed, true, 'the trigger it starts is marked, so a second death stops there');
+});
+
+test('one QA session at a time: a start while another QA session runs is queued, shown Waiting, and opened by the tick once the slot frees', async () => {
+  const store = new Map<string, QaTrigger>();
+  const opened: Array<{ key: string; prompt: string }> = [];
+  let busy = true;
+  const auto = new QaAuto({
+    available: () => true, enabled: async () => false, machine: async () => 'workspace',
+    last: async (key) => store.get(key) ?? null, save: async (key, trigger) => { store.set(key, trigger); },
+    open: async (key, prompt) => { opened.push({ key, prompt }); return `s-${key}`; },
+    now: () => NOW, latest: () => null, runDir: (key, runId) => `/r/${key}/${runId}`, head: async () => null,
+    message: async () => undefined, tickets: async () => [], openPrs: async () => [],
+    qaBusy: async () => busy,
+    queuedKeys: async () => [...store.entries()].filter(([, t]) => t.queued && !t.sessionId).sort((a, b) => Date.parse(a[1].at) - Date.parse(b[1].at)).map(([k]) => k),
+  });
+  assert.strictEqual(await auto.runAgain('QRD-1286', [BE]), null, 'Run again is accepted');
+  assert.strictEqual(opened.length, 0, 'no session while another QA runs');
+  const queued = store.get('QRD-1286')!;
+  assert.deepStrictEqual(queued.queued, { rerun: true, prior: null });
+  assert.strictEqual(preparingRun({ run: null, trigger: queued, sessionRunning: false })?.state, 'waiting');
+  await auto.tick();
+  assert.strictEqual(opened.length, 0, 'still busy: still waiting, even with QA auto off');
+  busy = false;
+  await auto.tick();
+  assert.deepStrictEqual(opened.map((item) => item.key), ['QRD-1286']);
+  assert.strictEqual(store.get('QRD-1286')!.sessionId, 's-QRD-1286');
+  assert.strictEqual(store.get('QRD-1286')!.queued, undefined, 'the trigger is a normal one again');
+  await auto.tick();
+  assert.strictEqual(opened.length, 1, 'opened once');
 });

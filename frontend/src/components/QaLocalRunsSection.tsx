@@ -21,6 +21,7 @@ const time = (iso: string | null) => (iso ? new Date(iso).toLocaleString('en-GB'
 
 const StatusCell: React.FC<{ row: QaLocalRow }> = ({ row }) => {
   const { run } = row;
+  if (run.state === 'waiting') return <div><Badge>Waiting</Badge><p className="mt-1 text-[0.7rem] text-muted-foreground">Starts when the QA before it ends</p></div>;
   if (run.state === 'running' || run.state === 'preparing') {
     return (
       <div>
@@ -39,7 +40,7 @@ const StatusCell: React.FC<{ row: QaLocalRow }> = ({ row }) => {
 
 const TestCases: React.FC<{ run: QaLocalRow['run'] }> = ({ run }) => {
   const total = run.testCases.length;
-  if (!total) return <span className="text-xs text-muted-foreground">{run.state === 'preparing' ? 'Writing test cases' : 'No test case ran'}</span>;
+  if (!total) return <span className="text-xs text-muted-foreground">{run.state === 'preparing' ? 'Writing test cases' : run.state === 'waiting' ? 'In the QA queue' : 'No test case ran'}</span>;
   const pct = (value: number) => `${(value / total) * 100}%`;
   return (
     <div>
