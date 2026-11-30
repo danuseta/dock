@@ -233,7 +233,7 @@ test('lessons are written to their targets, and a write the bridge missed is ret
   } finally { w.done(); }
 });
 
-test('the per-ticket file holds every skill, agent, flow and fact lesson and the ticket repos, nothing cut; empty says so', async () => {
+test('the per-ticket file holds every skill, agent, flow and fact lesson and the ticket repos while it fits; empty says so', async () => {
   const w = world();
   try {
     const empty = await w.service.prepareTicket('QRD-1592');
@@ -258,6 +258,25 @@ test('the per-ticket file holds every skill, agent, flow and fact lesson and the
     await w.service.prepareTicket('QRD-1592');
     assert.strictEqual(w.files.get(empty!), before, 'unchanged lessons leave the file as it was');
   } finally { w.done(); }
+});
+
+test('the per-ticket file stays below the read budget: own ticket and frequent lessons first, the rarest of other tickets left out', () => {
+  const row = (n: number, over: Partial<LessonRow>): LessonRow => ({
+    id: `l${n}`, targetKind: 'flow', targetName: 'sous', text: `Lesson ${n} ${'x'.repeat(900)}`, textId: null, cause: 'misread-ac-scope', count: 1, ignored: 0,
+    ticketKeys: JSON.stringify(['QRD-1']), sessionIds: '[]', status: 'active', cardKey: null, cardState: null, cardSessionId: null,
+    noticeAt: null, createdAt: new Date(NOW.getTime() + n), updatedAt: NOW, ...over,
+  });
+  const rows = [
+    ...Array.from({ length: 200 }, (_, index) => row(index, {})),
+    row(1000, { text: 'Own ticket lesson.', ticketKeys: JSON.stringify(['QRD-9']) }),
+    row(1001, { text: 'Frequent flow lesson.', count: 7 }),
+    row(1002, { text: 'Skill lesson.', targetKind: 'skill', targetName: 'sous' }),
+  ];
+  const text = ticketFile('QRD-9', [], rows);
+  assert.ok(Buffer.byteLength(text, 'utf8') < 45_000, `file is ${Buffer.byteLength(text, 'utf8')} bytes`);
+  for (const kept of ['Own ticket lesson.', 'Frequent flow lesson.', 'Skill lesson.']) assert.ok(text.includes(kept), kept);
+  assert.match(text, /\d+ pelajaran lain yang paling jarang muncul tidak dimuat/);
+  assert.doesNotMatch(ticketFile('QRD-9', [], rows.slice(200)), /tidak dimuat/, 'a small set is written whole');
 });
 
 test('ticket repos come from pull request links and the owner-fe / owner-be labels', () => {

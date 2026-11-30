@@ -33,6 +33,8 @@ export interface QaFollowsFe { key: string; status: string | null }
 export interface QaTrigger { prs: string[]; sessionId: string | null; at: string; error: string | null; round: number; fixFor: string | null; heads: Record<string, string>; fixResult?: { runId: string; items: Array<{ tc: string; result: QaFixResult; sha: string | null }> } }
 /** The most fix rounds a ticket gets; a REVISION after that waits for the owner. */
 export const MAX_FIX_ROUNDS = 2;
+/** The error of a run whose process died before it wrote results.json, for example when the workspace restarted. */
+export const DEAD_RUN = 'The run stopped before it wrote a result';
 
 /** A cached trigger; one saved before fix rounds existed has none of the fix fields. */
 export function readTrigger(value: unknown): QaTrigger | null {
@@ -124,7 +126,7 @@ export function parseProgress(text: string, alive: (pid: number) => boolean): Qa
   const pid = num(raw.pid);
   if (state === 'running' && pid !== null && !alive(pid)) {
     state = 'failed';
-    error = error ?? 'The run stopped before it wrote a result';
+    error = error ?? DEAD_RUN;
   }
   return {
     key,
@@ -426,12 +428,28 @@ export class QaAuto {
     return readTrigger(await this.deps.last(key))?.error ?? 'A QA session for this ticket is already starting';
   }
 
-  /** Looks at every ticket built here for a finished REVISION run, and for a fix that went up after its fix message. */
+  /**
+   * QA again in a new session, same round, when the ticket's newest run died before it wrote a result (the workspace
+   * restarted under it). Once per dead run: the new trigger is newer than the dead run, so the next tick leaves it.
+   */
+  async resumeDead(key: string): Promise<boolean> {
+    const run = this.deps.latest(key);
+    if (!run || run.state !== 'failed' || run.error !== DEAD_RUN) return false;
+    const last = readTrigger(await this.deps.last(key));
+    if (!last || !last.at || Date.parse(run.startedAt ?? '') < Date.parse(last.at)) return false;
+    const open = await this.deps.openPrs(key);
+    const prs = open.length ? open : last.prs;
+    if (!prs.length) return false;
+    return this.start(key, prs, last.round, true, last.fixResult ?? null);
+  }
+
+  /** Looks at every ticket built here for a finished REVISION run, a fix that went up after its fix message, and a run that died. */
   async tick(): Promise<void> {
     if (!this.deps.available() || !(await this.deps.enabled())) return;
     for (const key of await this.deps.tickets()) {
       await this.revision(key).catch((error) => console.warn('[QaLocal] fix message failed:', error instanceof Error ? error.message : 'unknown error'));
       await this.fixLanded(key).catch((error) => console.warn('[QaLocal] start after fix failed:', error instanceof Error ? error.message : 'unknown error'));
+      await this.resumeDead(key).catch((error) => console.warn('[QaLocal] start after a dead run failed:', error instanceof Error ? error.message : 'unknown error'));
     }
   }
 
