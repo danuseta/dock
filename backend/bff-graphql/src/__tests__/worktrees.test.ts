@@ -72,7 +72,7 @@ describe('worktrees', () => {
     assert.equal(list.error, null);
     assert.deepEqual(list.rows.map((row) => [row.repo, row.path, row.ticketKey, row.merge]), [['be', be, 'QRD-1', 'merged'], ['be', open, 'QRD-3', 'open'], ['fe', fe, 'QRD-2', 'merged']]);
     assert.deepEqual(list.rows.map((row) => row.refusals), [[], [REFUSALS.notMerged], []]);
-    assert.equal(list.mode, 'notify');
+    assert.equal(list.mode, 'auto');
     assert.deepEqual(calls(), [], 'listing never calls wt.sh');
   });
 
@@ -175,8 +175,8 @@ describe('worktrees', () => {
     assert.deepEqual(calls(), []);
   });
 
-  it('the rule defaults to notify, 3 days, and refuses wrong values', () => {
-    assert.deepEqual(readWorktreeMerged(null), { mode: 'notify', days: 3 });
+  it('the rule defaults to auto, 3 days, and refuses wrong values', () => {
+    assert.deepEqual(readWorktreeMerged(null), { mode: 'auto', days: 3 });
     assert.deepEqual(parseWorktreeMerged('{"mode":"auto","days":7}'), { mode: 'auto', days: 7 });
     assert.throws(() => parseWorktreeMerged('{"mode":"delete"}'), OpsRulesInputError);
     assert.throws(() => parseWorktreeMerged('{"days":0}'), OpsRulesInputError);
