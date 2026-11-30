@@ -258,6 +258,11 @@ export interface QaAutoDeps {
   tickets(): Promise<string[]>;
   /** The ticket's pull requests still open now, from its build run. */
   openPrs(key: string): Promise<string[]>;
+  /**
+   * Whether GitHub has the pull request open (draft counts) now; null when it cannot say. A finished build's ledger
+   * shows its pull requests as open whatever GitHub says, so QA asks before it starts on its own.
+   */
+  prOpen?(prUrl: string): Promise<boolean | null>;
   /** The ticket's lessons file for the QA and REVISION prompts; left out, a prompt names none. */
   lessonsFile?(key: string): Promise<string | null>;
 }
@@ -322,6 +327,14 @@ export class QaAuto {
     return this.deps.lessonsFile ? this.deps.lessonsFile(key).catch(() => null) : Promise.resolve(null);
   }
 
+  /** The pull requests GitHub still has open; one it cannot answer for stays in. */
+  private async stillOpen(prs: string[]): Promise<string[]> {
+    const prOpen = this.deps.prOpen;
+    if (!prOpen) return prs;
+    const states = await Promise.all(prs.map((url) => prOpen(url).catch(() => null)));
+    return prs.filter((_, index) => states[index] !== false);
+  }
+
   async ledger(run: Pick<Orchestration, 'key' | 'kind' | 'machine' | 'pullRequests' | 'updatedAt'>): Promise<boolean> {
     if (run.kind !== 'build' || !isTicketKey(run.key) || !this.deps.available()) return false;
     // A ledger written long ago is an old ticket synced again, not a pull request that just went up.
@@ -330,9 +343,9 @@ export class QaAuto {
     if (!(await this.deps.enabled())) return false;
     if (run.machine !== (await this.deps.machine())) return false;
     const last = readTrigger(await this.deps.last(run.key));
-    if (last?.fixFor) return this.afterFix(run.key, last, runPullRequests(run, true));
+    if (last?.fixFor) return this.afterFix(run.key, last, await this.stillOpen(runPullRequests(run, true)));
     // Only pull requests still open start QA on their own; a merged one gets QA from the owner's Run again.
-    const prs = runPullRequests(run, true);
+    const prs = await this.stillOpen(runPullRequests(run, true));
     if (!prs.length) return false;
     if (last && last.prs.join(' ') === prs.join(' ')) return false;
     return this.start(run.key, prs);
@@ -357,7 +370,7 @@ export class QaAuto {
   private async fixLanded(key: string): Promise<boolean> {
     const last = readTrigger(await this.deps.last(key));
     if (!last?.fixFor) return false;
-    return this.afterFix(key, last, await this.deps.openPrs(key));
+    return this.afterFix(key, last, await this.stillOpen(await this.deps.openPrs(key)));
   }
 
   /** Sends the failed test cases of a finished REVISION run to the Task session, once per run and while fix rounds are left. */
@@ -414,7 +427,7 @@ export class QaAuto {
   /** QA again, one round on, when the Task session pushed nothing because every failed TC was a wrong spec: the QA session fixes the specs first. */
   private async specRerun(key: string, last: QaTrigger, report: NonNullable<QaTrigger['fixResult']>): Promise<boolean> {
     if (this.deps.latest(key)?.state === 'running') return false;
-    const open = await this.deps.openPrs(key);
+    const open = await this.stillOpen(await this.deps.openPrs(key));
     return this.start(key, open.length ? open : last.prs, last.round + 1, false, report);
   }
 
@@ -437,7 +450,7 @@ export class QaAuto {
     if (!run || run.state !== 'failed' || run.error !== DEAD_RUN) return false;
     const last = readTrigger(await this.deps.last(key));
     if (!last || !last.at || Date.parse(run.startedAt ?? '') < Date.parse(last.at)) return false;
-    const open = await this.deps.openPrs(key);
+    const open = await this.stillOpen(await this.deps.openPrs(key));
     const prs = open.length ? open : last.prs;
     if (!prs.length) return false;
     return this.start(key, prs, last.round, true, last.fixResult ?? null);

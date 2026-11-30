@@ -113,7 +113,7 @@ test('the QA prompt names the ticket, the command and what it must not touch', (
 
 const trig = (extra: Partial<QaTrigger> = {}): QaTrigger => ({ prs: [BE, FE], sessionId: 'old', at: '2026-11-04T07:00:00.000Z', error: null, round: 0, fixFor: null, heads: {}, ...extra });
 
-function world(options: { available?: boolean; enabled?: boolean; machine?: string; last?: QaTrigger | null; failOpen?: boolean; run?: QaRun | null; heads?: Record<string, string | null>; failMessage?: boolean; open?: string[] } = {}) {
+function world(options: { available?: boolean; enabled?: boolean; machine?: string; last?: QaTrigger | null; failOpen?: boolean; run?: QaRun | null; heads?: Record<string, string | null>; failMessage?: boolean; open?: string[]; github?: Record<string, boolean | null> } = {}) {
   const saved: Array<{ key: string; trigger: QaTrigger }> = [];
   const opened: Array<{ key: string; prompt: string }> = [];
   const messages: Array<{ key: string; prompt: string }> = [];
@@ -138,6 +138,7 @@ function world(options: { available?: boolean; enabled?: boolean; machine?: stri
     },
     tickets: async () => ['QRD-1286'],
     openPrs: async () => options.open ?? [BE, FE],
+    ...(options.github ? { prOpen: async (url: string) => { const state = options.github![url]; if (state === undefined) throw new Error("GitHub down"); return state; } } : {}),
   };
   return { auto: new QaAuto(deps), saved, opened, messages };
 }
@@ -501,4 +502,16 @@ test('a run that died before it wrote a result starts QA again once, same round,
   const off = world({ enabled: false, last: trig(), run: dead });
   await off.auto.tick();
   assert.strictEqual(off.opened.length, 0);
+});
+
+test('a finished build whose pull requests GitHub has merged starts no QA; an open one, or one GitHub cannot answer for, does', async () => {
+  const merged = world({ github: { [BE]: false, [FE]: false } });
+  assert.strictEqual(await merged.auto.ledger(build()), false, 'the ledger says open, GitHub says merged');
+  assert.strictEqual(merged.opened.length, 0);
+  const one = world({ github: { [BE]: false, [FE]: true } });
+  assert.strictEqual(await one.auto.ledger(build()), true);
+  assert.deepStrictEqual(one.saved[0].trigger.prs, [FE]);
+  const unknown = world({ github: { [BE]: null } });
+  assert.strictEqual(await unknown.auto.ledger(build()), true, 'null and a failing lookup keep the pull request');
+  assert.deepStrictEqual(unknown.saved[0].trigger.prs, [BE, FE]);
 });
