@@ -30,7 +30,7 @@ export interface QaRun {
 export interface QaFollowsFe { key: string; status: string | null }
 /** `round` counts the fix rounds already used (0 at the first run); `fixFor` is the run a fix message went out for; `heads` maps each pull request to its head SHA at that moment. */
 /** `fixResult`: what the Task session's QA-FIX line said about the run in `fixFor`. */
-export interface QaTrigger { prs: string[]; sessionId: string | null; at: string; error: string | null; round: number; fixFor: string | null; heads: Record<string, string>; fixResult?: { runId: string; items: Array<{ tc: string; result: QaFixResult; sha: string | null }> } }
+export interface QaTrigger { prs: string[]; sessionId: string | null; at: string; error: string | null; round: number; fixFor: string | null; heads: Record<string, string>; fixResult?: { runId: string; items: Array<{ tc: string; result: QaFixResult; sha: string | null }> }; resumed?: boolean }
 /** The most fix rounds a ticket gets; a REVISION after that waits for the owner. */
 export const MAX_FIX_ROUNDS = 2;
 /** The error of a run whose process died before it wrote results.json, for example when the workspace restarted. */
@@ -51,6 +51,7 @@ export function readTrigger(value: unknown): QaTrigger | null {
     fixFor: str(raw.fixFor),
     heads,
     ...(readFixResult(raw.fixResult) ? { fixResult: readFixResult(raw.fixResult)! } : {}),
+    ...(raw.resumed === true ? { resumed: true } : {}),
   };
 }
 
@@ -450,10 +451,12 @@ export class QaAuto {
     if (!run || run.state !== 'failed' || run.error !== DEAD_RUN) return false;
     const last = readTrigger(await this.deps.last(key));
     if (!last || !last.at || Date.parse(run.startedAt ?? '') < Date.parse(last.at)) return false;
+    // Once per trigger: a run started here that dies too is left for the owner, so a stop can never loop.
+    if (last.resumed) return false;
     const open = await this.stillOpen(await this.deps.openPrs(key));
     const prs = open.length ? open : last.prs;
     if (!prs.length) return false;
-    return this.start(key, prs, last.round, true, last.fixResult ?? null);
+    return this.start(key, prs, last.round, true, last.fixResult ?? null, true);
   }
 
   /** Looks at every ticket built here for a finished REVISION run, a fix that went up after its fix message, and a run that died. */
@@ -467,12 +470,12 @@ export class QaAuto {
   }
 
   /** A QA session for a ticket now, from the panel's button; the pull requests it records are the ones known now. */
-  async start(key: string, prs: string[], round = 0, rerun = false, prior: QaTrigger['fixResult'] | null = null): Promise<boolean> {
+  async start(key: string, prs: string[], round = 0, rerun = false, prior: QaTrigger['fixResult'] | null = null, resumed = false): Promise<boolean> {
     if (this.opening.has(key)) return false;
     this.opening.add(key);
     try {
       const at = this.deps.now().toISOString();
-      const fresh = { prs, at, round, fixFor: null, heads: {} };
+      const fresh = { prs, at, round, fixFor: null, heads: {}, ...(resumed ? { resumed: true } : {}) };
       try {
         const sessionId = await this.deps.open(key, qaPrompt(key, prs, await this.lessonsOf(key), rerun, prior));
         await this.deps.save(key, { ...fresh, sessionId, error: null });
