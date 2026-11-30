@@ -515,3 +515,15 @@ test('a finished build whose pull requests GitHub has merged starts no QA; an op
   assert.strictEqual(await unknown.auto.ledger(build()), true, 'null and a failing lookup keep the pull request');
   assert.deepStrictEqual(unknown.saved[0].trigger.prs, [BE, FE]);
 });
+
+test('a run that died after a resume is not resumed again, and a run stopped by a signal is never resumed', async () => {
+  const dead = parseProgress(progress({ startedAt: '2026-11-04T07:30:00.000Z' }), () => false)!;
+  const looped = world({ last: trig({ resumed: true }), run: dead });
+  assert.strictEqual(await looped.auto.resumeDead('QRD-1286'), false, 'once per trigger');
+  const stopped = parseProgress(progress({ state: 'failed', error: 'Stopped by SIGTERM', startedAt: '2026-11-04T07:30:00.000Z' }), () => false)!;
+  const owner = world({ last: trig(), run: stopped });
+  assert.strictEqual(await owner.auto.resumeDead('QRD-1286'), false, 'the owner stopped it');
+  const first = world({ last: trig(), run: dead });
+  assert.strictEqual(await first.auto.resumeDead('QRD-1286'), true);
+  assert.strictEqual(first.saved[0].trigger.resumed, true, 'the trigger it starts is marked, so a second death stops there');
+});
