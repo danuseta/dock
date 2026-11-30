@@ -22,12 +22,16 @@ const PULL = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/;
 
 const setting = async (key: string) => (await storage.getSettingValues([key]))[0]?.value ?? null;
 
-export const REVIEW_FINDINGS_KEYS = ['reviewFindingsAutoReply', 'reviewPostDelayMinutes', 'reviewMaxRounds', ...Object.values(MESSAGE_KEYS.reply), ...LIGHT_KEYS];
+export const REVIEW_FINDINGS_KEYS = ['reviewFindingsAutoReply', 'reviewPostDelayMinutes', 'reviewMaxRounds', 'reviewReminder', 'reviewReminderHours', ...Object.values(MESSAGE_KEYS.reply), ...LIGHT_KEYS];
 
 export const reviewFindings = new ReviewFindings({
   enabled: async () => findingsEnabled(await setting('reviewFindingsToTask')),
   rows: async () => [...(await threadService.stored()).values()],
   webhookId: async () => webhookIdOf(decrypt(await setting('discordWebhookUrl') ?? '')),
+  ticketState: async (key) => {
+    const ticket = await jira.getTicket(key).catch(() => null);
+    return ticket ? { status: typeof ticket.status === 'string' ? ticket.status : null, labels: Array.isArray(ticket.labels) ? ticket.labels.map(String) : [] } : null;
+  },
   ownTickets: async () => new Set((await jira.getTickets()).map((ticket: { key: string }) => ticket.key)),
   latestRounds: (threadIds) => storage.latestRoundsByThread(threadIds),
   create: (data) => storage.createReviewRound(data),
@@ -61,6 +65,8 @@ export const reviewFindings = new ReviewFindings({
       maxRounds: arenaSetting('reviewMaxRounds', values.get('reviewMaxRounds')),
       reply: messageFormat('reply', values),
       light: lightForFindings(lightSettings(values)),
+      reminder: values.get('reviewReminder') !== 'false',
+      reminderHours: arenaSetting('reviewReminderHours', values.get('reviewReminderHours')),
     };
   },
   pull: async (prUrl) => {

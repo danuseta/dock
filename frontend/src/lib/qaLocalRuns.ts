@@ -35,7 +35,7 @@ export const compareSprints = (a: string, b: string) =>
 export const notRunBlock = (row: Pick<QaNotRunRow, 'prs' | 'openPrs'>) => (row.openPrs > 0 ? null : row.prs > 0 ? 'PR merged' : 'No PR yet');
 
 /** A run under way: tests going, or a QA session still preparing the stack and test cases. */
-export const isLive = (row: Pick<QaLocalRow, 'run'>) => row.run.state === 'running' || row.run.state === 'preparing';
+export const isLive = (row: Pick<QaLocalRow, 'run'>) => row.run.state === 'running' || row.run.state === 'preparing' || row.run.state === 'waiting';
 
 /** A run that needs the owner or the author: REVISION, ESCALATED, or a run whose process died. */
 export const needsAction = (row: QaLocalRow) => row.run.state === 'failed' || (row.run.state === 'done' && (row.run.verdict === 'REVISION' || row.run.verdict === 'ESCALATED'));
@@ -82,7 +82,7 @@ export function qaLocalSummary(rows: QaLocalRow[]) {
 export function runMinutes(run: Pick<QaRun, 'startedAt' | 'finishedAt' | 'updatedAt' | 'state'>, now = Date.now()): number | null {
   const start = Date.parse(run.startedAt ?? '');
   if (Number.isNaN(start)) return null;
-  const endText = run.state === 'running' || run.state === 'preparing' ? null : run.finishedAt ?? run.updatedAt;
+  const endText = run.state === 'running' || run.state === 'preparing' || run.state === 'waiting' ? null : run.finishedAt ?? run.updatedAt;
   const end = endText ? Date.parse(endText) : now;
   return Number.isNaN(end) ? null : Math.max(0, (end - start) / 60000);
 }

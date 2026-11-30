@@ -102,6 +102,7 @@ export const ARENA_SETTINGS = {
   reviewReReviewWaitMinutes: { fallback: 10, min: 0, max: 240 },
   reviewMaxRounds: { fallback: 3, min: 1, max: 10 },
   reviewOnItRetriggerHours: { fallback: 24, min: 1, max: 168 },
+  reviewReminderHours: { fallback: 24, min: 1, max: 168 },
 } as const;
 export type ArenaSettingKey = keyof typeof ARENA_SETTINGS;
 
@@ -154,6 +155,8 @@ export interface AutoReviewDeps {
   /** Changes a post only while it is pending and still waiting for the skill message; false after an edit, a cancel or a send. */
   updateWaitingSkill(id: string, data: AutoReviewUpdate): Promise<boolean>;
   openReview(key: string, prompt: string): Promise<string>;
+  /** Sends the next round to the review session that ran the last one; false when that session is gone or broken. */
+  continueReview?(sessionId: string, prompt: string): Promise<boolean>;
   /** The ticket's lessons file for the review prompt; left out, the prompt names none. */
   lessonsFile?(key: string): Promise<string | null>;
   /** The same steps as the LGTM button on the Agents page; true when every step went through. */
@@ -201,6 +204,17 @@ export const reviewPrompt = (key: string, prUrls: string[], threadUrl: string, s
   ...(skill && author ? [`Author PR ini ${author}: sapa "mas ${callName(author)}" di pesan itu, bukan nama pemilik DOCK ini dan bukan nama bot atau webhook.`] : []),
 ].join('\n');
 
+/** The next round in the session that reviewed the last one: what changed, and the same verdict and message steps as the first round. */
+export const reviewAgainPrompt = (key: string, prUrls: string[], threadUrl: string, round: number, skill: string | null = null, author: string | null = null) => [
+  `Pakai skill sous. review ${key} round ${round}: ${prUrls.join(' ')}`,
+  `Sejak verdict terakhirmu, head PR berubah atau author menjawab di thread. Baca ulang thread: node $K/discord-files.cjs ${threadUrl} "<evidence>/<MMDD>/${key}-discord", lihat pesan sesudah verdict terakhirmu.`,
+  'Review lagi dari head terbaru tiap PR (git fetch dulu). Periksa temuan round lalu satu per satu: sudah difix, dijawab dengan alasan yang didukung AC atau kontrak, atau masih blocker. Lalu tulis verdict baru ke ledger.',
+  ...threadImageLines(),
+  'Ini auto review dari DOCK karena owner bilang on it di thread itu. Jangan komentar di PR, Jira, atau Discord; tulis verdict dan temuan ke ledger seperti biasa.',
+  ...(skill ? [`Setelah verdict tertulis di ledger, tulis pesan Discord hasil review pakai skill ${skill} sebagai bagian akhir balasanmu.`, ...discordBlockLines(key)] : []),
+  ...(skill && author ? [`Author PR ini ${author}: sapa "mas ${callName(author)}" di pesan itu, bukan nama pemilik DOCK ini dan bukan nama bot atau webhook.`] : []),
+].join('\n');
+
 /**
  * The line DOCK puts under every review it posts; teammates' DOCKs read the review through it, so no format changes it. The
  * verdict in it comes from the ledger, so a body a session wrote cannot misstate it.
@@ -216,8 +230,16 @@ export const plainText = (text: string) => text.trim().replace(/\]\(/g, ']\u200B
 const isFixReply = (message: Pick<ThreadMessage, 'text' | 'at' | 'webhookId'>, since: number) =>
   Boolean(message.webhookId) && Date.parse(message.at) > since && /\bDOCK-FIX\b/.test(message.text);
 
-function authorReplied(row: ThreadRow, since: number, people: DiscordPerson[], roster: string[]): boolean {
-  const humans = row.messages.filter((message) => !message.webhookId && !message.mine);
+/**
+ * An author's answer on the same head: a message long enough to argue a finding, not "ok mas" or a thanks, and naming no
+ * commit; "udah difix di 1de48f7" is a fix that waits for its head, not an answer.
+ */
+const ANSWER_MIN = 40;
+const COMMIT = /\b[0-9a-f]{7,40}\b/;
+const answerText = (text: string) => text.replace(/<[@#][!&]?\d+>|@\S+/g, ' ').replace(/\s+/g, ' ').trim();
+
+function authorReplied(row: ThreadRow, since: number, people: DiscordPerson[], roster: string[], answersOnly = false): boolean {
+  const humans = row.messages.filter((message) => !message.webhookId && !message.mine && (!answersOnly || (answerText(message.text).length >= ANSWER_MIN && !COMMIT.test(message.text))));
   const poster = row.messages.find((message) => message.authorId === row.createdById);
   const named = poster?.webhookId ? webhookReviewer(poster.author, [...new Map(humans.map((message) => [message.authorId, { id: message.authorId, name: message.author }])).values()]) : undefined;
   const learned = poster?.webhookId ? webhookPersonId(poster.author, people, roster) : undefined;
@@ -352,6 +374,8 @@ export class AutoReview {
   private busy = false;
   private readonly skipped = new Map<string, string>();
   private readonly deciding = new Set<string>();
+  /** The newest ledger with a verdict of a review whose session still runs, by record id: decided once the session is idle. */
+  private readonly verdicts = new Map<string, Orchestration>();
   private wasEnabled: boolean | null = null;
   private enabledAt: number | null = null;
   private readonly seenHeads = new Map<string, number>();
@@ -374,6 +398,7 @@ export class AutoReview {
       }
       const rows = await this.deps.rows();
       await this.sendDue(rows, settings);
+      await this.decideWaiting();
       await this.failEnded();
       let started = 0;
       const learned = learnPeople(rows);
@@ -432,7 +457,7 @@ export class AutoReview {
     if (!retrigger && this.enabledAt !== null && saidAt < this.enabledAt) return this.skip(row, ['said before the setting was turned on']);
     const key = ticketOf(row);
     if (!key) return this.skip(row, ['no ticket key']);
-    const due: Array<{ url: string; headSha: string; round: number; retry?: AutoReviewRecord; again?: AutoReviewRecord; free?: boolean }> = [];
+    const due: Array<{ url: string; headSha: string; round: number; retry?: AutoReviewRecord; again?: AutoReviewRecord; free?: boolean; session?: string | null }> = [];
     const reasons: string[] = [];
     if (!row.prs.some((prUrl) => PULL.test(prUrl))) return this.skip(row, ['no pull request link']);
     for (const prUrl of row.prs) {
@@ -441,6 +466,7 @@ export class AutoReview {
       const url = match[0];
       const last = await this.deps.latest(url);
       const arena = last && last.startedAt.getTime() >= saidAt ? last : null;
+      const session = arena?.sessionId ?? null;
       if (!arena && !fresh && !retrigger) {
         reasons.push('older than 72 h');
         continue;
@@ -466,10 +492,10 @@ export class AutoReview {
         const limited = await this.limited(last);
         if (limited && this.deps.now().getTime() - (last.finishedAt ?? last.startedAt).getTime() < LIMIT_WAIT_MS) reasons.push('waiting for the Claude usage limit');
         else if (!limited && (last.retries ?? 0) >= MAX_REVIEW_RETRIES) reasons.push(`same head commit, review failed ${MAX_REVIEW_RETRIES + 1} times`);
-        else due.push({ url, headSha: state.headSha, round: arena ? arena.round : 1, retry: last, free: limited });
+        else due.push({ session, url, headSha: state.headSha, round: arena ? arena.round : 1, retry: last, free: limited });
         continue;
       }
-      if (last && last.headSha === state.headSha && !retrigger && !(arena && this.answeredOnSameHead(row, arena, state.headSha))) {
+      if (last && last.headSha === state.headSha && !retrigger && !(arena && await this.answeredOnSameHead(row, arena, state.headSha, learned))) {
         reasons.push('same head commit, already reviewed');
         continue;
       }
@@ -482,7 +508,7 @@ export class AutoReview {
         reasons.push(waiting);
         continue;
       }
-      due.push({ url, headSha: state.headSha, round: arena ? arena.round + 1 : 1, ...(last && last.headSha === state.headSha ? { again: last } : {}) });
+      due.push({ session, url, headSha: state.headSha, round: arena ? arena.round + 1 : 1, ...(last && last.headSha === state.headSha ? { again: last } : {}) });
     }
     if (!due.length) return this.skip(row, reasons);
     const records: AutoReviewRecord[] = [];
@@ -495,7 +521,14 @@ export class AutoReview {
       const lessons = this.deps.lessonsFile ? await this.deps.lessonsFile(key).catch(() => null) : null;
       const people = [...(this.deps.people ? await this.deps.people().catch(() => [] as string[]) : []), ...row.messages.filter((message) => !message.webhookId).map((message) => message.author)];
       const author = row.createdBy ? knownName(row.createdById, personName(row.createdBy, people), learned) : null;
-      const sessionId = await this.deps.openReview(key, reviewPrompt(key, due.map((pull) => pull.url), row.url, await this.postSkill(settings), lessons, author));
+      const skill = await this.postSkill(settings);
+      const urls = due.map((pull) => pull.url);
+      // The next round goes to the review session of the last one, which has read the ticket, contract and code already.
+      const prior = due.map((pull) => pull.session).find((id): id is string => Boolean(id));
+      const continued = prior && this.deps.continueReview
+        ? await this.deps.continueReview(prior, reviewAgainPrompt(key, urls, row.url, Math.max(...due.map((pull) => pull.round)), skill, author)).catch(() => false)
+        : false;
+      const sessionId = continued && prior ? prior : await this.deps.openReview(key, reviewPrompt(key, urls, row.url, skill, lessons, author));
       for (const record of records) await this.deps.update(record.id, { sessionId });
       return 1;
     } catch (error) {
@@ -599,14 +632,17 @@ export class AutoReview {
   }
 
   /**
-   * The author answered the last round's blockers without a new commit: a DOCK-FIX for this same head came after that round
-   * settled. The next round then judges the answers, so a reviewer never goes quiet on "tidak diubah karena ...".
+   * The author answered the last round's blockers without a new commit: a DOCK-FIX for this same head, or the author's own
+   * written answer, came after that round settled. The next round then judges the answers, so a reviewer never goes quiet
+   * on "tidak diubah karena ..." or on "PO bilang syntax di AC cuma contoh" typed by hand (QRD-1679).
    */
-  private answeredOnSameHead(row: ThreadRow, arena: AutoReviewRecord, headSha: string): boolean {
+  private async answeredOnSameHead(row: ThreadRow, arena: AutoReviewRecord, headSha: string, learned: DiscordPerson[]): Promise<boolean> {
     if (arena.status !== 'blockers') return false;
     const settled = (arena.finishedAt ?? arena.startedAt).getTime();
     const short = headSha.slice(0, 7);
-    return row.messages.some((message) => isFixReply(message, settled) && message.text.includes(short));
+    if (row.messages.some((message) => isFixReply(message, settled) && message.text.includes(short))) return true;
+    const roster = this.deps.people ? await this.deps.people().catch(() => [] as string[]) : [];
+    return authorReplied(row, settled, learned, roster, true);
   }
 
   /** When DOCK first saw a head commit; a commit date can be set to anything, the moment it showed up cannot. */
@@ -736,11 +772,37 @@ export class AutoReview {
     const verdictAt = Date.parse(run.verdictAt ?? '');
     const writtenAt = Number.isNaN(verdictAt) ? new Date(run.updatedAt).getTime() : verdictAt;
     if (!record || this.deciding.has(record.id) || writtenAt < record.startedAt.getTime()) return;
+    // A runner's verdict is not the session's last word: the lead may still change it (QRD-1702: the runner wrote approve,
+    // the lead wrote request-change a minute later, and DOCK had already sent the LGTM). Decide once the session is idle.
+    if (record.sessionId && !(await this.deps.sessionIdle(record.sessionId).catch(() => true))) {
+      this.verdicts.set(record.id, run);
+      return;
+    }
+    this.verdicts.delete(record.id);
     this.deciding.add(record.id);
     try {
       await this.decide(run, record);
     } finally {
       this.deciding.delete(record.id);
+    }
+  }
+
+  /** The verdicts held while their review session ran: decided with the newest ledger once the session is idle. */
+  private async decideWaiting(): Promise<void> {
+    for (const [id, run] of [...this.verdicts]) {
+      const record = await this.deps.get(id);
+      if (!record || record.status !== 'running') {
+        this.verdicts.delete(id);
+        continue;
+      }
+      if (this.deciding.has(id) || (record.sessionId && !(await this.deps.sessionIdle(record.sessionId).catch(() => true)))) continue;
+      this.verdicts.delete(id);
+      this.deciding.add(id);
+      try {
+        await this.decide(run, record);
+      } finally {
+        this.deciding.delete(id);
+      }
     }
   }
 

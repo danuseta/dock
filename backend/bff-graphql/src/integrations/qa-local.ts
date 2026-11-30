@@ -2,7 +2,7 @@ import type { Orchestration } from './orchestrator';
 import { lessonsLines } from './lessons';
 
 export type QaTcState = 'pending' | 'running' | 'passed' | 'failed' | 'skipped' | 'blocked';
-export type QaRunState = 'running' | 'done' | 'failed' | 'preparing';
+export type QaRunState = 'running' | 'done' | 'failed' | 'preparing' | 'waiting';
 
 export interface QaStep { id: string; label: string; state: string }
 export interface QaTc { id: string; title: string; ac: number[]; state: QaTcState; seconds: number | null; video: string | null; note: string | null }
@@ -30,7 +30,7 @@ export interface QaRun {
 export interface QaFollowsFe { key: string; status: string | null }
 /** `round` counts the fix rounds already used (0 at the first run); `fixFor` is the run a fix message went out for; `heads` maps each pull request to its head SHA at that moment. */
 /** `fixResult`: what the Task session's QA-FIX line said about the run in `fixFor`. */
-export interface QaTrigger { prs: string[]; sessionId: string | null; at: string; error: string | null; round: number; fixFor: string | null; heads: Record<string, string>; fixResult?: { runId: string; items: Array<{ tc: string; result: QaFixResult; sha: string | null }> } }
+export interface QaTrigger { prs: string[]; sessionId: string | null; at: string; error: string | null; round: number; fixFor: string | null; heads: Record<string, string>; fixResult?: { runId: string; items: Array<{ tc: string; result: QaFixResult; sha: string | null }> }; resumed?: boolean; queued?: { rerun: boolean; prior: { runId: string; items: Array<{ tc: string; result: QaFixResult; sha: string | null }> } | null } }
 /** The most fix rounds a ticket gets; a REVISION after that waits for the owner. */
 export const MAX_FIX_ROUNDS = 2;
 /** The error of a run whose process died before it wrote results.json, for example when the workspace restarted. */
@@ -51,7 +51,15 @@ export function readTrigger(value: unknown): QaTrigger | null {
     fixFor: str(raw.fixFor),
     heads,
     ...(readFixResult(raw.fixResult) ? { fixResult: readFixResult(raw.fixResult)! } : {}),
+    ...(raw.resumed === true ? { resumed: true } : {}),
+    ...(readQueued(raw.queued) ? { queued: readQueued(raw.queued)! } : {}),
   };
+}
+
+function readQueued(value: unknown): QaTrigger['queued'] | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  return { rerun: raw.rerun === true, prior: readFixResult(raw.prior) ?? null };
 }
 
 function readFixResult(value: unknown): QaTrigger['fixResult'] | null {
@@ -265,6 +273,13 @@ export interface QaAutoDeps {
   prOpen?(prUrl: string): Promise<boolean | null>;
   /** The ticket's lessons file for the QA and REVISION prompts; left out, a prompt names none. */
   lessonsFile?(key: string): Promise<string | null>;
+  /**
+   * True while a QA session of another ticket still runs or waits for a turn. Each QA session prepares on a stack of its own,
+   * so DOCK opens one at a time; the others wait as queued triggers (30 Nov: ten sessions at once ran the workspace out of memory).
+   */
+  qaBusy?(exceptKey: string | null): Promise<boolean>;
+  /** The tickets whose QA waits for the session slot, oldest trigger first. */
+  queuedKeys?(): Promise<string[]>;
 }
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
@@ -450,14 +465,43 @@ export class QaAuto {
     if (!run || run.state !== 'failed' || run.error !== DEAD_RUN) return false;
     const last = readTrigger(await this.deps.last(key));
     if (!last || !last.at || Date.parse(run.startedAt ?? '') < Date.parse(last.at)) return false;
+    // Once per trigger: a run started here that dies too is left for the owner, so a stop can never loop.
+    if (last.resumed) return false;
     const open = await this.stillOpen(await this.deps.openPrs(key));
     const prs = open.length ? open : last.prs;
     if (!prs.length) return false;
-    return this.start(key, prs, last.round, true, last.fixResult ?? null);
+    return this.start(key, prs, last.round, true, last.fixResult ?? null, true);
+  }
+
+  /** The oldest queued QA, once no other QA session runs: its session opens as start() would have opened it. */
+  async startQueued(): Promise<boolean> {
+    if (!this.deps.queuedKeys || !this.deps.qaBusy || !this.deps.available()) return false;
+    if (await this.deps.qaBusy(null).catch(() => true)) return false;
+    for (const key of await this.deps.queuedKeys()) {
+      const last = readTrigger(await this.deps.last(key));
+      if (!last?.queued) continue;
+      const { queued, ...rest } = last;
+      if (this.opening.has(key)) return false;
+      this.opening.add(key);
+      try {
+        const at = this.deps.now().toISOString();
+        try {
+          const sessionId = await this.deps.open(key, qaPrompt(key, rest.prs, await this.lessonsOf(key), queued.rerun, queued.prior));
+          await this.deps.save(key, { ...rest, at, sessionId, error: null });
+        } catch (error) {
+          await this.deps.save(key, { ...rest, at, sessionId: null, error: error instanceof Error ? error.message.slice(0, 300) : 'the session did not start' });
+        }
+      } finally {
+        this.opening.delete(key);
+      }
+      return true;
+    }
+    return false;
   }
 
   /** Looks at every ticket built here for a finished REVISION run, a fix that went up after its fix message, and a run that died. */
   async tick(): Promise<void> {
+    await this.startQueued().catch((error) => console.warn('[QaLocal] queued QA did not start:', error instanceof Error ? error.message : 'unknown error'));
     if (!this.deps.available() || !(await this.deps.enabled())) return;
     for (const key of await this.deps.tickets()) {
       await this.revision(key).catch((error) => console.warn('[QaLocal] fix message failed:', error instanceof Error ? error.message : 'unknown error'));
@@ -467,12 +511,16 @@ export class QaAuto {
   }
 
   /** A QA session for a ticket now, from the panel's button; the pull requests it records are the ones known now. */
-  async start(key: string, prs: string[], round = 0, rerun = false, prior: QaTrigger['fixResult'] | null = null): Promise<boolean> {
+  async start(key: string, prs: string[], round = 0, rerun = false, prior: QaTrigger['fixResult'] | null = null, resumed = false): Promise<boolean> {
     if (this.opening.has(key)) return false;
     this.opening.add(key);
     try {
       const at = this.deps.now().toISOString();
-      const fresh = { prs, at, round, fixFor: null, heads: {} };
+      const fresh = { prs, at, round, fixFor: null, heads: {}, ...(resumed ? { resumed: true } : {}) };
+      if (this.deps.qaBusy && await this.deps.qaBusy(key).catch(() => false)) {
+        await this.deps.save(key, { ...fresh, sessionId: null, error: null, queued: { rerun, prior: prior ?? null } });
+        return true;
+      }
       try {
         const sessionId = await this.deps.open(key, qaPrompt(key, prs, await this.lessonsOf(key), rerun, prior));
         await this.deps.save(key, { ...fresh, sessionId, error: null });
@@ -520,6 +568,13 @@ export function qaHidden(status: string | null, labels: string[] = []): boolean 
 
 /** A QA session that started after the newest run, or before any run, and still runs: it prepares the stack and the test cases. */
 export function preparingRun(source: Pick<QaLocalSource, 'run' | 'trigger' | 'sessionRunning'>): QaRun | null {
+  if (source.trigger?.queued && !source.trigger.sessionId && source.trigger.at) {
+    return {
+      key: '', runId: '', state: 'waiting', step: 'stack', steps: STEP_LABELS.map(([id, label]) => ({ id, label, state: 'pending' })),
+      tcs: [], verdict: null, rule: null, followsFe: null, smoke: false, passed: 0, failed: 0, blocked: 0, error: null,
+      startedAt: source.trigger.at, updatedAt: source.trigger.at, finishedAt: null,
+    };
+  }
   if (!source.sessionRunning || !source.trigger?.at) return null;
   if (source.run && (source.run.state === 'running' || Date.parse(source.run.startedAt ?? '') >= Date.parse(source.trigger.at))) return null;
   return {
@@ -529,7 +584,7 @@ export function preparingRun(source: Pick<QaLocalSource, 'run' | 'trigger' | 'se
   };
 }
 
-const LIVE = new Set(['running', 'preparing']);
+const LIVE = new Set(['running', 'preparing', 'waiting']);
 
 /** The table rows: tickets with a run or a QA session getting ready, not RFP, Done or UAT TESTED with QA-DONE-PASSED; live first, then the newest started; and how many were hidden. */
 export function qaLocalRows(sources: QaLocalSource[]): { rows: QaLocalRow[]; hidden: number } {

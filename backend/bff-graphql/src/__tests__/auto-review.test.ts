@@ -185,6 +185,23 @@ test('a clean verdict is LGTM\'d like the button when the owner allows it, and t
   assert.strictEqual(failing.pushes[0].title, 'QRD-1473: LGTM failed');
 });
 
+test('a verdict written while the review session still runs waits for the session to end, and the last one decides (QRD-1702)', async () => {
+  const w = world({ autoLgtm: true });
+  await w.review.tick();
+  const session = w.records[0].sessionId!;
+  w.busy.add(session);
+  await w.review.ledger(verdict());
+  assert.deepStrictEqual(w.approved, [], 'the runner approve is not acted on while the lead still works');
+  assert.strictEqual(w.records[0].status, 'running');
+  await w.review.ledger(verdict({ verdict: 'request-change' } as Partial<Orchestration>));
+  await w.review.tick();
+  assert.strictEqual(w.records[0].status, 'running', 'still running: nothing decided');
+  w.busy.delete(session);
+  await w.review.tick();
+  assert.deepStrictEqual(w.approved, [], 'no LGTM for a review that ended on request change');
+  assert.deepStrictEqual([w.records[0].status, w.records[0].detail], ['blockers', 'Request change']);
+});
+
 test('a blocker or a request change is handed to the owner; a resolved blocker does not count; other ledgers are ignored', async () => {
   const blocked = world({ autoLgtm: true });
   await blocked.review.tick();
@@ -423,6 +440,24 @@ function arena(options: { round?: number; status?: string; startedAt?: Date; mes
   return w;
 }
 
+test('the next round goes to the review session of the last round; a new session opens only when that one is gone', async () => {
+  const fix = () => [message('m5', new Date(NOW.getTime() - 5 * 60_000), 'mas danu, fixed di def5678.\nDOCK-FIX round 1 · head def5678', { webhookId: '7' })];
+  const reused = arena({ messages: fix(), commitAt: new Date(NOW.getTime() - 60_000) });
+  const sent: Array<{ sessionId: string; prompt: string }> = [];
+  reused.deps.continueReview = async (sessionId, prompt) => { sent.push({ sessionId, prompt }); return true; };
+  assert.strictEqual(await reused.review.tick(), 1);
+  assert.strictEqual(reused.opened.length, 0, 'no new review session');
+  assert.deepStrictEqual(sent.map((item) => item.sessionId), ['s0']);
+  assert.match(sent[0].prompt, /^Pakai skill sous\. review QRD-1473 round 2: /);
+  assert.deepStrictEqual(reused.records.map((record) => [record.headSha, record.round, record.sessionId]), [['abc1234', 1, 's0'], ['def5678', 2, 's0']]);
+
+  const gone = arena({ messages: fix(), commitAt: new Date(NOW.getTime() - 60_000) });
+  gone.deps.continueReview = async () => false;
+  assert.strictEqual(await gone.review.tick(), 1);
+  assert.strictEqual(gone.opened.length, 1, 'the old session is gone: a new one opens');
+  assert.strictEqual(gone.records[1].sessionId, 's1');
+});
+
 test('while the arena is open, a new head is reviewed again after the DOCK-FIX for it, or once the last commit is old enough', async () => {
   const fixed = arena({ messages: [message('m5', new Date(NOW.getTime() - 5 * 60_000), 'mas danu, fixed di def5678.\nDOCK-FIX round 1 · head def5678', { webhookId: '7' })], commitAt: new Date(NOW.getTime() - 60_000) });
   assert.strictEqual(await fixed.review.tick(), 1);
@@ -495,6 +530,12 @@ test("the PR author's own reply after a blocker round counts as a DOCK-FIX for a
   sameHead.deps.pull = async () => ({ open: true, headSha: 'abc1234' });
   assert.strictEqual(await sameHead.review.tick(), 0);
   assert.strictEqual(sameHead.review.skipReason('t1'), 'same head commit, already reviewed');
+
+  const argued = await byPoster(arena({ messages: [message('m5', new Date(NOW.getTime() - 5 * 60_000), 'mas @danu ada update : PO konfirmasi syntax di AC hanya contoh, implementasi boleh beda. AC1 dinilai dari hasilnya.')] }), 'u2');
+  argued.records[0].finishedAt = new Date(NOW.getTime() - 40 * 60_000);
+  argued.deps.pull = async () => ({ open: true, headSha: 'abc1234' });
+  assert.strictEqual(await argued.review.tick(), 1, 'a written answer to the blockers on the same head starts the next round (QRD-1679)');
+  assert.deepStrictEqual(argued.records.map((record) => [record.headSha, record.round]), [['abc1234', 2]]);
 
   const someoneElse = await byPoster(arena({ messages: handWritten({ authorId: 'u3', author: 'Aken' }) }), 'u2');
   assert.strictEqual(await someoneElse.review.tick(), 0);

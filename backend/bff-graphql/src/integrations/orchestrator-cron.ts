@@ -490,6 +490,8 @@ export interface CronStatus { enabled: boolean; slots: CronSlots; parallel: numb
 export interface CronRun {
   key: string; machine: string; title: string; waiting: string | null; activity: string; stalled?: boolean; stalledDetail?: string | null;
   engine?: string | null;
+  /** The ticket status in Jira as DOCK last saw it. */
+  jiraStatus?: string | null;
   prBe?: string | null;
   prFe?: string | null;
   review?: string | null;
@@ -562,6 +564,8 @@ export interface CronDeps {
   ownerReplySession(): Promise<'new' | 'last'>;
   /** The newest Task session the cron or an owner answer opened for the ticket, or null. */
   lastTaskSession(key: string): Promise<{ id: string; machine?: string } | null>;
+  /** A chat session by id with its machine and status, or null when it is gone. */
+  sessionById?(sessionId: string): Promise<{ id: string; machine?: string | null; status: string } | null>;
   runningSessions(): Promise<string[]>;
   stopTurn(sessionId: string): Promise<unknown>;
   hasPushDevices(): Promise<boolean>;
@@ -728,7 +732,9 @@ export class OrchestratorCron {
   private async releaseDeadStarts(settings: CronSettings, now: Date, date: string): Promise<string[]> {
     const dead = new Set(await this.deps.deadStarts());
     if (!dead.size) return [];
-    const runs = (await this.deps.runs()).filter((run) => dead.has(run.key) && !run.waiting);
+    // Only a ticket the cron itself moved to In Progress goes back to To Do; a merged or tested one never moves backwards.
+    const inProgress = settings.inProgressStatus.toLowerCase();
+    const runs = (await this.deps.runs()).filter((run) => dead.has(run.key) && !run.waiting && (!run.jiraStatus || run.jiraStatus.toLowerCase() === inProgress));
     if (!runs.length) return [];
     const day = await this.dayCount(date);
     for (const run of runs) {
@@ -1028,6 +1034,16 @@ export class OrchestratorCron {
    * A message for the ticket's last Task session, queued behind its running turn; without one, a new `Task-<key>` session
    * on the cron's machine, removed again when its first message is refused.
    */
+  /** The next round of an auto review, in the review session that ran the last one; false when it is gone or in error, so a new one opens. */
+  async continueReview(sessionId: string, prompt: string): Promise<boolean> {
+    const session = this.deps.sessionById ? await this.deps.sessionById(sessionId).catch(() => null) : null;
+    if (!session || session.status === 'error') return false;
+    const settings = await this.settings();
+    const options = await this.deps.machineOptions(session.machine ?? settings.machine, this.turnOptions(settings));
+    await this.deps.send(session.id, prompt, options, { cronSlot: false, queue: true });
+    return true;
+  }
+
   async taskMessage(key: string, prompt: string): Promise<{ sessionId: string; opened: boolean }> {
     const settings = await this.settings();
     const last = await this.deps.lastTaskSession(key);

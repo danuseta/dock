@@ -1,5 +1,5 @@
 import type { ReviewRound } from '@prisma/client';
-import { discordBlockLines, fillTemplate, plainText, saysStop, threadImageLines, withMarker, type AutoReviewOwner, type MessageFormat, type PullState } from './auto-review';
+import { callName, discordBlockLines, fillTemplate, plainText, saysStop, threadImageLines, withMarker, type AutoReviewOwner, type MessageFormat, type PullState } from './auto-review';
 import { parseDiscordBlock, readImageList, threadIdOf, type DiscordPostFiles, type DiscordPostResult } from './discord-post';
 import { knownName, learnPeople, type DiscordPerson } from './discord-people';
 import { ON_IT } from './discord-reader';
@@ -65,7 +65,8 @@ export interface PushMessage { title: string; body: string; url: string; tag: st
 export interface RoundResult { roundId: string; valid: number; invalid: number; pushed: boolean; body?: boolean }
 export interface TurnEnded { sessionId: string; ticketKey: string | null; failed: boolean }
 /** `delayMinutes` and `maxRounds` are the review arena's; `light` is null when the light runner does not take review findings. */
-export interface FindingsSettings { autoReply: boolean; delayMinutes: number; maxRounds: number; reply: MessageFormat; light: LightSettings | null }
+/** `reminder`/`reminderHours`: remind the reviewers of an own thread the owner's DOCK wrote last in, after that many hours. */
+export interface FindingsSettings { autoReply: boolean; delayMinutes: number; maxRounds: number; reply: MessageFormat; light: LightSettings | null; reminder?: boolean; reminderHours?: number }
 export interface ReplyUpdate { replyStatus?: string | null; replyAt?: Date | null; replyText?: string | null; replyMessageId?: string | null; replyDetail?: string | null; replyImages?: string | null }
 
 const shortHeads = (sha: string | string[]) => [...new Set([sha].flat().map((item) => item.slice(0, 7)))];
@@ -135,6 +136,8 @@ export interface ReviewFindingsDeps {
   /** Changes a reply only while it is still pending; false when it already went out, was taken for sending or was cancelled. */
   updatePendingReply(id: string, data: ReplyUpdate): Promise<boolean>;
   postDiscord(webhookUrl: string, content: string, options: { threadId: string; username: string; users: string[]; files?: DiscordPostFiles }): Promise<DiscordPostResult>;
+  /** The ticket's Jira status and labels, or null when Jira cannot say; a reminder waits for an answer. */
+  ticketState?(key: string): Promise<{ status: string | null; labels: string[] } | null>;
   now(): Date;
 }
 
@@ -239,6 +242,62 @@ function reviewerMessages(row: ThreadRow, since: number, webhookId: string | nul
   return found;
 }
 
+/** The last line of a reminder DOCK posts in an own thread; it counts the reminders since a reviewer last wrote. */
+export const REMIND_LINE = 'DOCK-REMIND';
+/** A ticket at or past these statuses is merged: nobody is reminded to review it. */
+export const MERGED_STATUS = /^(?:uat ?merged|uat ?check|uat ?tested|ready ?for ?production|done(?: \/ merged)?|closed)$/i;
+
+/**
+ * The reviewers whose Pass label is on the ticket ("alvinPass", "kenPass"): the label's name is a word, or a part of a word, of
+ * the reviewer's name. A Pass label is an approval even when the thread never got one (QRD-1684, 30 Nov).
+ */
+export function passedReviewers(reviewers: Array<{ id: string; name: string }>, labels: string[]): Set<string> {
+  const passes = labels.map((label) => /^([a-z]+)pass$/i.exec(label.trim())?.[1]?.toLowerCase()).filter((name): name is string => Boolean(name && name.length >= 3));
+  return new Set(reviewers.filter((reviewer) => nameWords(reviewer.name).some((word) => passes.some((pass) => word === pass || word.includes(pass) || pass.includes(word)))).map((reviewer) => reviewer.id));
+}
+/** Reminders in a row, with no reviewer message between them, before DOCK stops reminding that thread. */
+export const MAX_REMINDERS = 3;
+/** Own threads quiet for longer than this are not reminded any more. */
+export const REMIND_WINDOW_MS = 14 * 24 * 3600 * 1000;
+const REMIND_HEAD = /DOCK-FIX round \d+ · head ([\da-f]+(?: [\da-f]+)*)/;
+
+/**
+ * Who to remind in an own pull request thread, or null: the owner's DOCK (or the owner) wrote last at least `hours` ago,
+ * fewer than MAX_REMINDERS reminders followed the last reviewer message, and a reviewer who said on it has not approved
+ * since. A reviewer whose newest message is an approval is done; one who only said on it still owes a review.
+ */
+export function reminderDue(row: ThreadRow, webhookId: string | null, now: Date, hours: number): { reviewers: string[]; since: string; heads: string[] } | null {
+  if (row.kind !== 'pr' || row.state === 'CLOSED' || !row.messages.length) return null;
+  const ours = (message: ThreadMessage) => message.mine || (Boolean(webhookId) && message.webhookId === webhookId);
+  const last = row.messages[row.messages.length - 1];
+  if (!ours(last) || now.getTime() - Date.parse(last.at) < hours * 3600 * 1000) return null;
+  let reminders = 0;
+  let since = last.at;
+  for (let index = row.messages.length - 1; index >= 0 && ours(row.messages[index]); index -= 1) {
+    if (row.messages[index].text.trim().endsWith(REMIND_LINE)) reminders += 1;
+    else since = row.messages[index].at;
+  }
+  if (reminders >= MAX_REMINDERS) return null;
+  const newest = new Map<string, boolean>();
+  for (const item of reviewerMessages(row, -Infinity, webhookId)) newest.set(item.message.authorId, item.approval);
+  for (const message of row.messages) {
+    if (ON_IT.test(message.text) && !message.webhookId && !ours(message) && message.authorId !== row.createdById && !newest.has(message.authorId)) newest.set(message.authorId, false);
+  }
+  const reviewers = [...newest.entries()].filter(([id, approved]) => !approved && USER_ID.test(id)).map(([id]) => id);
+  if (!reviewers.length) return null;
+  const fix = [...row.messages].reverse().find((message) => ours(message) && REMIND_HEAD.test(message.text));
+  return { reviewers, since, heads: fix ? REMIND_HEAD.exec(fix.text)![1].split(' ') : [] };
+}
+
+/** The reminder text: the reviewers by mention, the fix heads when there are any, and the marker line. */
+export function reminderText(reviewers: Array<{ id: string; name: string }>, since: string, heads: string[]): string {
+  const day = new Date(since).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Asia/Jakarta' });
+  const who = reviewers.map((reviewer) => `<@${reviewer.id}>`).join(' ');
+  const names = reviewers.map((reviewer) => reviewer.name).join(' sama ');
+  const what = heads.length ? `fix ${heads.map((sha) => sha.slice(0, 7)).join(' ')} udah naik dari ${day}` : `ini masih nunggu dari ${day}`;
+  return `${who} mas ${names}, ${what}, boleh dicek lagi? makasih 🙏\n${REMIND_LINE}`;
+}
+
 /**
  * The findings of the next round: the oldest findings after the cursor that follow each other within the quiet window.
  * Due once a later finding or the clock is a quiet window past the last of them; empty otherwise.
@@ -267,7 +326,18 @@ export const findingBlock = (message: Pick<ThreadMessage, 'author' | 'at' | 'tex
  * sous-light-runner with the owner's light settings; the runner keeps its own gate. With `autoReply` the reply goes in the
  * block DOCK posts, written with `skill` when one is given; without it the session drafts a reply for the owner to copy.
  */
-export function findingsPrompt(input: { key: string; threadUrl: string; threadId: string; roundId: string; prUrls: string[]; since: string; blocks: string[]; light?: LightSettings | null; autoReply?: boolean; skill?: string | null; lessons?: string | null }): string {
+/**
+ * Who the reply greets: the reviewers who wrote the findings, never the PR author this DOCK belongs to. On QRD-1702 the
+ * author's DOCK answered "@danu mas indra" and "@Aken Setiawan mas indra", greeting each reviewer by the author's name.
+ */
+export function greetLines(reviewers: string[]): string[] {
+  const names = [...new Set(reviewers.filter(Boolean))];
+  if (!names.length) return [];
+  const greet = names.map((name) => `"mas ${callName(name)}"`).join(' atau ');
+  return [`Reviewer temuan ini ${names.join(' sama ')}: sapa ${greet} di balasan itu. Jangan pakai nama author PR atau pemilik DOCK ini (DOCK ini milik author PR), dan bukan nama bot atau webhook.`];
+}
+
+export function findingsPrompt(input: { key: string; threadUrl: string; threadId: string; roundId: string; prUrls: string[]; since: string; blocks: string[]; light?: LightSettings | null; autoReply?: boolean; skill?: string | null; lessons?: string | null; reviewers?: string[] }): string {
   const { key, roundId } = input;
   const start = input.light
     ? [
@@ -303,6 +373,7 @@ export function findingsPrompt(input: { key: string; threadUrl: string; threadId
         input.skill
           ? `Di akhir, tulis balasan Discord untuk reviewer pakai skill ${input.skill}, satu poin per temuan: "fixed di <sha pendek>" atau "tidak diubah karena ...".`
           : 'Di akhir, tulis balasan Discord untuk reviewer (bahasa santai tim, satu baris per temuan: "fixed di <sha pendek>" atau "tidak diubah karena ...").',
+        ...greetLines(input.reviewers ?? []),
         ...discordBlockLines(key),
         'Setelah blok itu, baris terakhir persis:',
       ]
@@ -357,6 +428,7 @@ export function heldRoundLines(input: { key: string; roundId: string; threadUrl:
       ? `Setelah kerjaan ini selesai, tulis balasan Discord untuk ${reviewers} pakai skill ${input.skill}, satu poin per temuan: "fixed di <sha pendek>" atau "tidak diubah karena ...".`
       : `Setelah kerjaan ini selesai, tulis balasan Discord untuk ${reviewers} (bahasa santai tim, satu baris per temuan: "fixed di <sha pendek>" atau "tidak diubah karena ...").`,
     'Jangan tulis draft untuk owner salin; DOCK yang mem-post balasan itu.',
+    ...greetLines(input.reviewers),
     ...discordBlockLines(input.key),
     'Setelah blok itu, baris terakhir persis:',
     `DOCK-REVIEW-ROUND ${roundId} valid=<jumlah valid> invalid=<jumlah tidak valid> pushed=<yes|no|body>`,
@@ -429,9 +501,11 @@ export class ReviewFindings {
       const byId = new Map(all.map((row) => [row.id, row]));
       let sent = 0;
       for (const round of await this.deps.roundsToSend(MAX_ROUND_ATTEMPTS)) sent += await this.send(round, byId.get(round.threadId) ?? null);
+      if (!all.some((row) => row.kind === 'pr' && now.getTime() - Date.parse(row.lastActivity) <= REMIND_WINDOW_MS)) return sent;
+      const [webhookId, ownTickets] = await Promise.all([this.deps.webhookId(), this.deps.ownTickets()]);
+      await this.remind(all, webhookId, ownTickets, now);
       const recent = all.filter((row) => row.kind === 'pr' && now.getTime() - Date.parse(row.lastActivity) <= FINDINGS_WINDOW_MS);
       if (!recent.length) return sent;
-      const [webhookId, ownTickets] = await Promise.all([this.deps.webhookId(), this.deps.ownTickets()]);
       const own = recent.filter((row) => isOwnThread(row, webhookId, ownTickets));
       if (!own.length) return sent;
       const latest = await this.deps.latestRounds(own.map((row) => row.id));
@@ -487,6 +561,43 @@ export class ReviewFindings {
     });
   }
 
+  /**
+   * Own pull request threads the owner's DOCK wrote last in, with reviewers that have not answered for the set hours: one
+   * reminder each, mentioning them. Nothing while the setting is off, a pull request is closed, or the thread said stop dock.
+   */
+  private async remind(rows: ThreadRow[], webhookId: string | null, ownTickets: Set<string>, now: Date): Promise<void> {
+    const settings = await this.deps.settings();
+    if (settings.reminder === false) return;
+    const hours = settings.reminderHours ?? 24;
+    const candidates = rows.filter((row) => now.getTime() - Date.parse(row.lastActivity) <= REMIND_WINDOW_MS && isOwnThread(row, webhookId, ownTickets));
+    if (!candidates.length) return;
+    const owner = await this.deps.owner();
+    const people = learnPeople(rows);
+    for (const row of candidates) {
+      const due = reminderDue(row, webhookId, now, hours);
+      const threadId = threadIdOf(row.url);
+      if (!due || !threadId || !owner.webhookUrl || row.messages.some(saysStop)) continue;
+      // Checked twice before a reviewer is pinged: GitHub (every pull request still open, and known) and Jira (not merged yet,
+      // no Pass label of that reviewer). Anything that cannot be confirmed waits for the next tick.
+      const states = await Promise.all((row.posterPrs ?? row.prs).map((url) => this.deps.pull(url)));
+      if (!states.length || states.some((state) => !state || !state.open)) continue;
+      const key = row.tickets[0];
+      const ticket = key && this.deps.ticketState ? await this.deps.ticketState(key).catch(() => null) : null;
+      if (key && this.deps.ticketState && !ticket) continue;
+      if (ticket?.status && MERGED_STATUS.test(ticket.status.trim())) continue;
+      const names = new Map(row.messages.map((message) => [message.authorId, message.author]));
+      const named = due.reviewers.map((id) => ({ id, name: knownName(id, personName(names.get(id) ?? '', peopleOf(row)), people) }));
+      const passed = passedReviewers(named, ticket?.labels ?? []);
+      const reviewers = named.filter((reviewer) => !passed.has(reviewer.id));
+      if (!reviewers.length) continue;
+      try {
+        await this.deps.postDiscord(owner.webhookUrl, reminderText(reviewers, due.since, due.heads), { threadId, username: `${owner.name} (DOCK)`, users: reviewers.map((reviewer) => reviewer.id) });
+      } catch (error) {
+        await this.deps.push({ title: `${row.tickets[0] ?? row.title}: reviewer reminder failed`, body: errorText(error) || 'Discord refused the post', url: '/discord', tag: `review-remind-${row.id}` });
+      }
+    }
+  }
+
   private async start(row: ThreadRow, messages: ThreadMessage[], people: DiscordPerson[]): Promise<number> {
     if (!messages.length || !row.tickets[0] || !row.posterPrs?.length) return 0;
     const lastMessage = messages[messages.length - 1];
@@ -520,6 +631,7 @@ export class ReviewFindings {
       key: round.ticketKey, threadUrl: round.threadUrl, threadId: round.threadId, roundId: round.id, prUrls: JSON.parse(round.prUrls) as string[],
       since: stored.since, blocks: stored.blocks, light: settings.light, autoReply: settings.autoReply, skill: await this.replySkill(settings),
       lessons: this.deps.lessonsFile ? await this.deps.lessonsFile(round.ticketKey).catch(() => null) : null,
+      reviewers: (stored.authors ?? []).map((author) => author.name),
     });
     let sessionId: string;
     let opened: boolean;

@@ -186,6 +186,13 @@ export const qaAuto = new QaAuto({
     return typeof pr?.state === 'string' ? pr.state === 'open' && !pr.merged : null;
   },
   lessonsFile: (key) => lessonsFileFor(key),
+  qaBusy: async (exceptKey) => (await storage.getChatSessions('dock', 200)).some((session) => /^QA-/.test(session.title ?? '')
+    && (session.status === 'running' || session.status === 'queued') && session.ticketKey !== exceptKey),
+  queuedKeys: async () => (await storage.listCache(CACHE).catch(() => []))
+    .map((entry) => ({ key: entry.key, trigger: readTrigger(entry.value) }))
+    .filter((item) => isTicketKey(item.key) && item.trigger?.queued && !item.trigger.sessionId)
+    .sort((a, b) => Date.parse(a.trigger!.at) - Date.parse(b.trigger!.at))
+    .map((item) => item.key),
 });
 
 const previous = orchestratorService.onLedger;

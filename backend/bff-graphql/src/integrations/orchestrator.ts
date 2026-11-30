@@ -726,6 +726,7 @@ export function toOrchestration(row: RunRow, now: Date, githubPullRequests: RunP
     engine: ledger.engine ?? null,
     title: row.title,
     stage: row.stage,
+    jiraStatus: row.jiraStatus ?? null,
     waiting: waiting || null,
     gate: ledger.gate ?? null,
     ac,
