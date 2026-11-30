@@ -286,6 +286,9 @@ export function lessonLine(lesson: LessonRow): string {
   return `- (${tags.join(', ')}) ${lesson.text}`;
 }
 
+/** Bytes of lesson lines in a ticket file: below the 45 000-byte read budget the agents' hooks enforce, with room for the header. */
+export const TICKET_FILE_BUDGET = 38_000;
+
 const byCount = (a: LessonRow, b: LessonRow) => b.count - a.count || a.createdAt.getTime() - b.createdAt.getTime();
 const live = (lessons: LessonRow[]) => lessons.filter((lesson) => LIVE_STATUSES.includes(lesson.status) && lesson.targetKind !== 'code');
 
@@ -312,10 +315,23 @@ export function targetFile(kind: string, name: string, lessons: LessonRow[]): st
 
 /**
  * The per-ticket file: every live lesson of every skill and agent, the sous flow and the facts, and the repo lessons of the
- * ticket's repos (all repos when none is known yet). Nothing is cut.
+ * ticket's repos (all repos when none is known yet). The file stays within TICKET_FILE_BUDGET so an agent reads it in one
+ * Read: the ticket's own lessons come first, then the most frequent; the rarest lessons of other tickets are left out.
  */
 export function ticketFile(key: string, repos: string[], lessons: LessonRow[]): string {
-  const rows = live(lessons).filter((lesson) => lesson.targetKind !== 'repo' || !repos.length || repos.includes(lesson.targetName)).sort(byCount);
+  const candidates = live(lessons).filter((lesson) => lesson.targetKind !== 'repo' || !repos.length || repos.includes(lesson.targetName));
+  const own = (lesson: LessonRow) => jsonList(lesson.ticketKeys).includes(key);
+  const rank = (a: LessonRow, b: LessonRow) => Number(own(b)) - Number(own(a)) || b.count - a.count
+    || Number(a.targetKind === 'flow') - Number(b.targetKind === 'flow') || a.createdAt.getTime() - b.createdAt.getTime();
+  const rows: LessonRow[] = [];
+  let bytes = 0;
+  for (const lesson of [...candidates].sort(rank)) {
+    const size = Buffer.byteLength(lessonLine(lesson), 'utf8') + 1;
+    if (bytes + size > TICKET_FILE_BUDGET) continue;
+    rows.push(lesson);
+    bytes += size;
+  }
+  const dropped = candidates.length - rows.length;
   const order = ['skill', 'agent', 'flow', 'repo', 'fact'];
   const groups = new Map<string, LessonRow[]>();
   for (const lesson of [...rows].sort((a, b) => order.indexOf(a.targetKind) - order.indexOf(b.targetKind) || a.targetName.localeCompare(b.targetName))) {
@@ -329,6 +345,7 @@ export function ticketFile(key: string, repos: string[], lessons: LessonRow[]): 
     'Ditulis DOCK (Agents › Lessons) dari Judge, ledger tiket dan koreksi owner. Baca semuanya sebelum langkah pertama: guard menolak Edit, Write dan git commit sampai file ini dibaca, dan lagi setiap kali DOCK menambah pelajaran.',
     ...(repos.length ? ['', `Repo tiket: ${repos.join(', ')}`] : []),
     ...(body.length ? body : ['', 'Belum ada pelajaran.']),
+    ...(dropped ? ['', `${dropped} pelajaran lain yang paling jarang muncul tidak dimuat supaya file ini muat satu Read; semuanya ada di DOCK › Agents › Lessons.`] : []),
     '',
   ].join('\n');
 }
