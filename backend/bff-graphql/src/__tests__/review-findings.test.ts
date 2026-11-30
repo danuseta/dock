@@ -5,7 +5,7 @@ import type { ThreadMessage, ThreadRow } from '../integrations/discord-threads';
 import { learnPeople } from '../integrations/discord-people';
 import { ON_IT } from '../integrations/discord-reader';
 import {
-  EXPIRED_DETAIL, GITHUB_HEAD_DETAIL, GITHUB_WAIT_MS, MAX_ROUND_ATTEMPTS, NO_MARKER_DETAIL, ROUND_QUIET_MS, WAITING_GITHUB, ReviewFindings, heldRoundLines, resumePrompt, findingBlock, findingsEnabled, findingsPrompt, fixMarker, isApproval, webhookReviewer, isBare, isChatter, personName, isOwnThread, parseRoundResult, replyTemplateValues, roundSummary, turnReply, webhookIdOf,
+  EXPIRED_DETAIL, MAX_REMINDERS, REMIND_LINE, reminderDue, reminderText, GITHUB_HEAD_DETAIL, GITHUB_WAIT_MS, MAX_ROUND_ATTEMPTS, NO_MARKER_DETAIL, ROUND_QUIET_MS, WAITING_GITHUB, ReviewFindings, heldRoundLines, resumePrompt, findingBlock, findingsEnabled, findingsPrompt, fixMarker, isApproval, webhookReviewer, isBare, isChatter, personName, isOwnThread, parseRoundResult, replyTemplateValues, roundSummary, turnReply, webhookIdOf,
   type FindingsSettings, type PushMessage, type ReviewFindingsDeps,
 } from '../integrations/review-findings';
 import { DEFAULT_REVIEW_REPLY_TEMPLATE, type PullState } from '../integrations/auto-review';
@@ -1080,4 +1080,56 @@ test('a "being confirmed" reply keeps the round held: the owner answer reopens i
   assert.strictEqual((round.replyText ?? '').split('\n').at(-1), 'DOCK-FIX round 1 · head b71e0d4');
   await w.tickAt(w.state.now.getTime() + 10 * MIN);
   assert.strictEqual(w.state.posts.length, 2, 'the fix reply goes out after the "being confirmed" one');
+});
+
+test('a reviewer who asked for changes and went quiet after our fix reply is reminded after the set hours; an approver is not', () => {
+  const FIX = T0 + 3 * 3600_000;
+  const messages = [
+    POST(),
+    message('1458102562099298394', 'Indra', INDRA_ON_IT, 'on it'),
+    message('1458102562099298394', 'Indra', INDRA_NOTES, 'lgtm mas'),
+    message('562151672151801857', 'Shovian', ECHOPE_ON_IT, 'on it'),
+    message('562151672151801857', 'Shovian', ECHOPE_BLOCKERS, '1. ikon Code belum ada di judul editor'),
+    message(WEBHOOK, 'M Danu Seta W (DOCK)', FIX, 'mas Shovian, 1 temuan difix\nDOCK-FIX round 1 · head 1b0e6bb55', { webhookId: WEBHOOK }),
+  ];
+  const thread = row(messages);
+  assert.strictEqual(reminderDue(thread, WEBHOOK, new Date(FIX + 23 * 3600_000), 24), null, 'not before the set hours');
+  const due = reminderDue(thread, WEBHOOK, new Date(FIX + 25 * 3600_000), 24)!;
+  assert.deepStrictEqual(due.reviewers, ['562151672151801857'], 'Indra approved; Shovian owes the re-review');
+  assert.deepStrictEqual(due.heads, ['1b0e6bb55']);
+  const text = reminderText([{ id: '562151672151801857', name: 'Shovian' }], due.since, due.heads);
+  assert.match(text, /^<@562151672151801857> mas Shovian, fix 1b0e6bb udah naik dari \d+ \w+, boleh dicek lagi\?/);
+  assert.ok(text.endsWith(`\n${REMIND_LINE}`));
+  const answered = row([...messages, message('562151672151801857', 'Shovian', FIX + 2 * 3600_000, 'oke aku cek')]);
+  assert.strictEqual(reminderDue(answered, WEBHOOK, new Date(FIX + 50 * 3600_000), 24), null, 'the reviewer wrote last');
+  const reminded = (count: number) => row([...messages, ...Array.from({ length: count }, (_, i) => message(WEBHOOK, 'M Danu Seta W (DOCK)', FIX + (i + 1) * 25 * 3600_000, `<@562151672151801857> boleh dicek lagi?\n${REMIND_LINE}`, { webhookId: WEBHOOK }))]);
+  assert.ok(reminderDue(reminded(1), WEBHOOK, new Date(FIX + 51 * 3600_000), 24), 'a second reminder a day later');
+  assert.strictEqual(reminderDue(reminded(MAX_REMINDERS), WEBHOOK, new Date(FIX + 200 * 3600_000), 24), null, 'stops after the cap');
+  assert.strictEqual(reminderDue(row(messages, { state: 'CLOSED' }), WEBHOOK, new Date(FIX + 25 * 3600_000), 24), null);
+});
+
+test('the tick posts one reminder to the quiet reviewer, mentioning only them, and none when the setting is off or the PR is closed', async () => {
+  const FIX = T0 + 3 * 3600_000;
+  const messages = [
+    POST(),
+    message('562151672151801857', 'Shovian', ECHOPE_ON_IT, 'on it'),
+    message('562151672151801857', 'Shovian', ECHOPE_BLOCKERS, '1. ikon Code belum ada di judul editor'),
+    message(WEBHOOK, 'M Danu Seta W (DOCK)', FIX, 'fixed\nDOCK-FIX round 1 · head 1b0e6bb55', { webhookId: WEBHOOK }),
+  ];
+  const on = world({ rows: [row(messages)] });
+  on.state.now = new Date(FIX + 25 * 3600_000);
+  await on.findings.tick();
+  assert.strictEqual(on.state.posts.length, 1);
+  assert.deepStrictEqual(on.state.posts[0].options.users, ['562151672151801857']);
+  assert.ok(on.state.posts[0].content.endsWith(REMIND_LINE));
+  const off = world({ rows: [row(messages)] });
+  off.state.now = new Date(FIX + 25 * 3600_000);
+  off.state.settings = { ...off.state.settings, reminder: false };
+  await off.findings.tick();
+  assert.strictEqual(off.state.posts.length, 0);
+  const closed = world({ rows: [row(messages)] });
+  closed.state.now = new Date(FIX + 25 * 3600_000);
+  closed.state.pull = { open: false, headSha: 'b71e0d4aa' } as PullState;
+  await closed.findings.tick();
+  assert.strictEqual(closed.state.posts.length, 0);
 });

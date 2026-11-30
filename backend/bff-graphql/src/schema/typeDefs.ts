@@ -261,6 +261,10 @@ export const typeDefs = gql`
     reviewOnItRetrigger: Boolean!
     "Hours an on it waits for a result before DOCK starts the review itself."
     reviewOnItRetriggerHours: Int!
+    "Remind the reviewers of the owner's own pull request thread when the owner's DOCK wrote last and nobody answered for the set hours."
+    reviewReminder: Boolean!
+    "Hours the owner's last post in a pull request thread waits for a reviewer before DOCK reminds them."
+    reviewReminderHours: Int!
     reviewFindingsToTask: Boolean!
     "Post the DOCK-FIX reply to the thread after a round is fixed or every finding was not valid."
     reviewFindingsAutoReply: Boolean!
@@ -2583,6 +2587,8 @@ export const typeDefs = gql`
     reviewMaxRounds: Int
     reviewOnItRetrigger: String
     reviewOnItRetriggerHours: Int
+    reviewReminder: String
+    reviewReminderHours: Int
     reviewFindingsToTask: String
     reviewFindingsAutoReply: String
     reviewPostFormat: String

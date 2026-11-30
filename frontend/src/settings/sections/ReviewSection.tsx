@@ -27,6 +27,17 @@ export const ReviewSection = ({ values, set }: { values: SectionValues; set: (ke
           <span className="block text-xs text-muted-foreground">No review post from your DOCK and no verdict from you in the thread since your on it: DOCK starts the review itself, at most once a day per thread, and tells you. Works even with Review when I say on it off.</span>
         </span>
       </div>
+      <div className="flex items-start gap-3 text-sm">
+        <Checkbox checked={values.reviewReminder === 'true'} aria-label="Remind reviewers" onChange={(event) => set('reviewReminder', String(event.target.checked))} />
+        <span>
+          <span className="flex flex-wrap items-center gap-2">
+            <b className="font-semibold text-foreground">Remind reviewers who have not answered after</b>
+            <Input type="number" min={REVIEW_NUMBERS.reviewReminderHours.min} max={REVIEW_NUMBERS.reviewReminderHours.max} aria-label="Reminder hours" className="h-8 w-20 font-mono" value={values.reviewReminderHours} onChange={(event) => set('reviewReminderHours', event.target.value)} />
+            <span className="text-foreground">hours</span>
+          </span>
+          <span className="block text-xs text-muted-foreground">In the thread of your own pull request, when your DOCK wrote last (a fix reply or the post) and a reviewer who said on it has not approved or answered: DOCK mentions them once a day, at most 3 times in a row, until they write or the pull request closes.</span>
+        </span>
+      </div>
       <label className="flex items-start gap-3 text-sm">
         <Checkbox checked={values.reviewFindingsToTask === 'true'} onChange={(event) => set('reviewFindingsToTask', String(event.target.checked))} />
         <span><b className="font-semibold text-foreground">Send review findings to the Task session</b><span className="block text-xs text-muted-foreground">A teammate's notes in your pr-review thread go to the ticket's Task session, which fixes the valid ones and pushes to the PR. Nothing is posted to Discord.</span></span>

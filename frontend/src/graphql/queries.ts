@@ -304,6 +304,8 @@ export const GET_SETTINGS = gql`
       reviewMaxRounds
       reviewOnItRetrigger
       reviewOnItRetriggerHours
+      reviewReminder
+      reviewReminderHours
       reviewFindingsAutoReply
       reviewPostFormat
       reviewPostSkill

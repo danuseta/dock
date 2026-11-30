@@ -56,6 +56,8 @@ export interface SavedSettings {
   reviewMaxRounds?: number | null;
   reviewOnItRetrigger?: boolean | null;
   reviewOnItRetriggerHours?: number | null;
+  reviewReminder?: boolean | null;
+  reviewReminderHours?: number | null;
   reviewFindingsAutoReply?: boolean | null;
   reviewPostFormat?: string | null;
   reviewPostSkill?: string | null;
@@ -127,7 +129,7 @@ const SECTION_FIELDS: Record<SectionId, string[]> = {
   discord: ['Webhook URL', 'Bot token', 'Server id', 'Your Discord user id'],
   calendar: ['Client ID', 'Client secret', 'Calendar ID'],
   machines: ['Ingest tokens', 'Create token', 'Kit setup'],
-  review: ['Review when I say on it', 'LGTM when the review is clean', 'Send review findings to the Task session', 'Post the review to the thread', 'Reply after a fix', 'Re-review new commits without DOCK-FIX', 'Post delay', 'Re-review wait', 'Max rounds', 'Stop word'],
+  review: ['Review when I say on it', 'LGTM when the review is clean', 'Send review findings to the Task session', 'Post the review to the thread', 'Reply after a fix', 'Remind reviewers', 'Re-review new commits without DOCK-FIX', 'Post delay', 'Re-review wait', 'Max rounds', 'Stop word'],
   planflow: ['Stages', 'Skip stage', 'Approval'],
   sousflow: ['Stages', 'Skip stage', 'After each stage', 'Light runner', 'Max production lines', 'Max production files', 'Worker model', 'Browser check', 'Blast check', 'Publish'],
   judge: ['Judge on or off', 'Judge account', 'Idle minutes', 'Answer cutoff'],
@@ -194,6 +196,8 @@ export function savedValues(settings: SavedSettings): Record<DraftSectionId, Sec
       reviewMaxRounds: String(settings.reviewMaxRounds ?? REVIEW_NUMBERS.reviewMaxRounds.fallback),
       reviewOnItRetrigger: String(settings.reviewOnItRetrigger === true),
       reviewOnItRetriggerHours: String(settings.reviewOnItRetriggerHours ?? REVIEW_NUMBERS.reviewOnItRetriggerHours.fallback),
+      reviewReminder: String(settings.reviewReminder !== false),
+      reviewReminderHours: String(settings.reviewReminderHours ?? REVIEW_NUMBERS.reviewReminderHours.fallback),
     },
     messages: {
       discordMessageTemplate: settings.discordMessageTemplate || DEFAULT_DISCORD_MESSAGE_TEMPLATE,

@@ -65,7 +65,8 @@ export interface PushMessage { title: string; body: string; url: string; tag: st
 export interface RoundResult { roundId: string; valid: number; invalid: number; pushed: boolean; body?: boolean }
 export interface TurnEnded { sessionId: string; ticketKey: string | null; failed: boolean }
 /** `delayMinutes` and `maxRounds` are the review arena's; `light` is null when the light runner does not take review findings. */
-export interface FindingsSettings { autoReply: boolean; delayMinutes: number; maxRounds: number; reply: MessageFormat; light: LightSettings | null }
+/** `reminder`/`reminderHours`: remind the reviewers of an own thread the owner's DOCK wrote last in, after that many hours. */
+export interface FindingsSettings { autoReply: boolean; delayMinutes: number; maxRounds: number; reply: MessageFormat; light: LightSettings | null; reminder?: boolean; reminderHours?: number }
 export interface ReplyUpdate { replyStatus?: string | null; replyAt?: Date | null; replyText?: string | null; replyMessageId?: string | null; replyDetail?: string | null; replyImages?: string | null }
 
 const shortHeads = (sha: string | string[]) => [...new Set([sha].flat().map((item) => item.slice(0, 7)))];
@@ -237,6 +238,51 @@ function reviewerMessages(row: ThreadRow, since: number, webhookId: string | nul
     if (claimed !== undefined && at > claimed && at > since) found.push({ message, approval: isApproval(message.text, line ? line[1] : null) });
   }
   return found;
+}
+
+/** The last line of a reminder DOCK posts in an own thread; it counts the reminders since a reviewer last wrote. */
+export const REMIND_LINE = 'DOCK-REMIND';
+/** Reminders in a row, with no reviewer message between them, before DOCK stops reminding that thread. */
+export const MAX_REMINDERS = 3;
+/** Own threads quiet for longer than this are not reminded any more. */
+export const REMIND_WINDOW_MS = 14 * 24 * 3600 * 1000;
+const REMIND_HEAD = /DOCK-FIX round \d+ · head ([\da-f]+(?: [\da-f]+)*)/;
+
+/**
+ * Who to remind in an own pull request thread, or null: the owner's DOCK (or the owner) wrote last at least `hours` ago,
+ * fewer than MAX_REMINDERS reminders followed the last reviewer message, and a reviewer who said on it has not approved
+ * since. A reviewer whose newest message is an approval is done; one who only said on it still owes a review.
+ */
+export function reminderDue(row: ThreadRow, webhookId: string | null, now: Date, hours: number): { reviewers: string[]; since: string; heads: string[] } | null {
+  if (row.kind !== 'pr' || row.state === 'CLOSED' || !row.messages.length) return null;
+  const ours = (message: ThreadMessage) => message.mine || (Boolean(webhookId) && message.webhookId === webhookId);
+  const last = row.messages[row.messages.length - 1];
+  if (!ours(last) || now.getTime() - Date.parse(last.at) < hours * 3600 * 1000) return null;
+  let reminders = 0;
+  let since = last.at;
+  for (let index = row.messages.length - 1; index >= 0 && ours(row.messages[index]); index -= 1) {
+    if (row.messages[index].text.trim().endsWith(REMIND_LINE)) reminders += 1;
+    else since = row.messages[index].at;
+  }
+  if (reminders >= MAX_REMINDERS) return null;
+  const newest = new Map<string, boolean>();
+  for (const item of reviewerMessages(row, -Infinity, webhookId)) newest.set(item.message.authorId, item.approval);
+  for (const message of row.messages) {
+    if (ON_IT.test(message.text) && !message.webhookId && !ours(message) && message.authorId !== row.createdById && !newest.has(message.authorId)) newest.set(message.authorId, false);
+  }
+  const reviewers = [...newest.entries()].filter(([id, approved]) => !approved && USER_ID.test(id)).map(([id]) => id);
+  if (!reviewers.length) return null;
+  const fix = [...row.messages].reverse().find((message) => ours(message) && REMIND_HEAD.test(message.text));
+  return { reviewers, since, heads: fix ? REMIND_HEAD.exec(fix.text)![1].split(' ') : [] };
+}
+
+/** The reminder text: the reviewers by mention, the fix heads when there are any, and the marker line. */
+export function reminderText(reviewers: Array<{ id: string; name: string }>, since: string, heads: string[]): string {
+  const day = new Date(since).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Asia/Jakarta' });
+  const who = reviewers.map((reviewer) => `<@${reviewer.id}>`).join(' ');
+  const names = reviewers.map((reviewer) => reviewer.name).join(' sama ');
+  const what = heads.length ? `fix ${heads.map((sha) => sha.slice(0, 7)).join(' ')} udah naik dari ${day}` : `ini masih nunggu dari ${day}`;
+  return `${who} mas ${names}, ${what}, boleh dicek lagi? makasih 🙏\n${REMIND_LINE}`;
 }
 
 /**
@@ -429,9 +475,11 @@ export class ReviewFindings {
       const byId = new Map(all.map((row) => [row.id, row]));
       let sent = 0;
       for (const round of await this.deps.roundsToSend(MAX_ROUND_ATTEMPTS)) sent += await this.send(round, byId.get(round.threadId) ?? null);
+      if (!all.some((row) => row.kind === 'pr' && now.getTime() - Date.parse(row.lastActivity) <= REMIND_WINDOW_MS)) return sent;
+      const [webhookId, ownTickets] = await Promise.all([this.deps.webhookId(), this.deps.ownTickets()]);
+      await this.remind(all, webhookId, ownTickets, now);
       const recent = all.filter((row) => row.kind === 'pr' && now.getTime() - Date.parse(row.lastActivity) <= FINDINGS_WINDOW_MS);
       if (!recent.length) return sent;
-      const [webhookId, ownTickets] = await Promise.all([this.deps.webhookId(), this.deps.ownTickets()]);
       const own = recent.filter((row) => isOwnThread(row, webhookId, ownTickets));
       if (!own.length) return sent;
       const latest = await this.deps.latestRounds(own.map((row) => row.id));
@@ -485,6 +533,34 @@ export class ReviewFindings {
       status: THANKED, valid: 0, invalid: 0, pushed: false, reportedAt: now,
       ...(settings.autoReply ? { replyStatus: 'pending', replyAt: new Date(now.getTime() + settings.delayMinutes * 60_000), replyText: `${mentions ? `${mentions} ` : ''}makasih mas ${names} 🙏` } : {}),
     });
+  }
+
+  /**
+   * Own pull request threads the owner's DOCK wrote last in, with reviewers that have not answered for the set hours: one
+   * reminder each, mentioning them. Nothing while the setting is off, a pull request is closed, or the thread said stop dock.
+   */
+  private async remind(rows: ThreadRow[], webhookId: string | null, ownTickets: Set<string>, now: Date): Promise<void> {
+    const settings = await this.deps.settings();
+    if (settings.reminder === false) return;
+    const hours = settings.reminderHours ?? 24;
+    const candidates = rows.filter((row) => now.getTime() - Date.parse(row.lastActivity) <= REMIND_WINDOW_MS && isOwnThread(row, webhookId, ownTickets));
+    if (!candidates.length) return;
+    const owner = await this.deps.owner();
+    const people = learnPeople(rows);
+    for (const row of candidates) {
+      const due = reminderDue(row, webhookId, now, hours);
+      const threadId = threadIdOf(row.url);
+      if (!due || !threadId || !owner.webhookUrl || row.messages.some(saysStop)) continue;
+      const states = await Promise.all((row.posterPrs ?? row.prs).map((url) => this.deps.pull(url)));
+      if (states.length > 0 && states.every((state) => state && !state.open)) continue;
+      const names = new Map(row.messages.map((message) => [message.authorId, message.author]));
+      const reviewers = due.reviewers.map((id) => ({ id, name: knownName(id, personName(names.get(id) ?? '', peopleOf(row)), people) }));
+      try {
+        await this.deps.postDiscord(owner.webhookUrl, reminderText(reviewers, due.since, due.heads), { threadId, username: `${owner.name} (DOCK)`, users: due.reviewers });
+      } catch (error) {
+        await this.deps.push({ title: `${row.tickets[0] ?? row.title}: reviewer reminder failed`, body: errorText(error) || 'Discord refused the post', url: '/discord', tag: `review-remind-${row.id}` });
+      }
+    }
   }
 
   private async start(row: ThreadRow, messages: ThreadMessage[], people: DiscordPerson[]): Promise<number> {
