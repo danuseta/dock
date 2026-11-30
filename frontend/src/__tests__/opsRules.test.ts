@@ -5,7 +5,7 @@ import { DEFAULT_STATUS_AFTER_MERGE, readCronRules, readStatusAfterMerge, readWo
 test('the Aturan rules read with the defaults that keep today\'s behaviour, docs-sync ignored', () => {
   assert.deepEqual(readStatusAfterMerge(null), { enabled: true, next: 'UAT MERGED', ignoreDocsSync: true, laptop: false });
   assert.deepEqual(readStatusAfterMerge('{"next":"UAT CHECK","laptop":true}'), { ...DEFAULT_STATUS_AFTER_MERGE, next: 'UAT CHECK', laptop: true });
-  assert.deepEqual(readWorktreeMerged('nope'), { mode: 'auto', days: 3 });
+  assert.deepEqual(readWorktreeMerged('nope'), { mode: 'auto', days: 1 });
   assert.deepEqual(readCronRules('{}'), { blockedManual: 'tell', stackedAllowed: true });
 });
 

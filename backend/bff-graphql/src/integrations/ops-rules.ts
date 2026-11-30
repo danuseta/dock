@@ -33,7 +33,7 @@ export interface HoldNewSprint {
 }
 
 export const DEFAULT_STATUS_AFTER_MERGE: StatusAfterMerge = { enabled: true, next: 'UAT MERGED', ignoreDocsSync: true, laptop: false };
-export const DEFAULT_WORKTREE_MERGED: WorktreeMerged = { mode: 'auto', days: 3 };
+export const DEFAULT_WORKTREE_MERGED: WorktreeMerged = { mode: 'auto', days: 1 };
 export const DEFAULT_HOLD_NEW_SPRINT: HoldNewSprint = { enabled: true };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);

@@ -8,7 +8,7 @@ export interface CronRules { blockedManual: BlockedManualMode; stackedAllowed: b
 export interface HoldNewSprint { enabled: boolean }
 
 export const DEFAULT_STATUS_AFTER_MERGE: StatusAfterMerge = { enabled: true, next: 'UAT MERGED', ignoreDocsSync: true, laptop: false };
-export const DEFAULT_WORKTREE_MERGED: WorktreeMerged = { mode: 'auto', days: 3 };
+export const DEFAULT_WORKTREE_MERGED: WorktreeMerged = { mode: 'auto', days: 1 };
 export const NEXT_STATUSES = ['UAT MERGED', 'UAT CHECK', 'READY FOR PRODUCTION'];
 
 const object = (json: string | null | undefined): Record<string, unknown> => {
