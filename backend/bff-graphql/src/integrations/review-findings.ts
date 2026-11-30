@@ -136,6 +136,8 @@ export interface ReviewFindingsDeps {
   /** Changes a reply only while it is still pending; false when it already went out, was taken for sending or was cancelled. */
   updatePendingReply(id: string, data: ReplyUpdate): Promise<boolean>;
   postDiscord(webhookUrl: string, content: string, options: { threadId: string; username: string; users: string[]; files?: DiscordPostFiles }): Promise<DiscordPostResult>;
+  /** The ticket's Jira status and labels, or null when Jira cannot say; a reminder waits for an answer. */
+  ticketState?(key: string): Promise<{ status: string | null; labels: string[] } | null>;
   now(): Date;
 }
 
@@ -242,6 +244,17 @@ function reviewerMessages(row: ThreadRow, since: number, webhookId: string | nul
 
 /** The last line of a reminder DOCK posts in an own thread; it counts the reminders since a reviewer last wrote. */
 export const REMIND_LINE = 'DOCK-REMIND';
+/** A ticket at or past these statuses is merged: nobody is reminded to review it. */
+export const MERGED_STATUS = /^(?:uat ?merged|uat ?check|uat ?tested|ready ?for ?production|done(?: \/ merged)?|closed)$/i;
+
+/**
+ * The reviewers whose Pass label is on the ticket ("alvinPass", "kenPass"): the label's name is a word, or a part of a word, of
+ * the reviewer's name. A Pass label is an approval even when the thread never got one (QRD-1684, 30 Nov).
+ */
+export function passedReviewers(reviewers: Array<{ id: string; name: string }>, labels: string[]): Set<string> {
+  const passes = labels.map((label) => /^([a-z]+)pass$/i.exec(label.trim())?.[1]?.toLowerCase()).filter((name): name is string => Boolean(name && name.length >= 3));
+  return new Set(reviewers.filter((reviewer) => nameWords(reviewer.name).some((word) => passes.some((pass) => word === pass || word.includes(pass) || pass.includes(word)))).map((reviewer) => reviewer.id));
+}
 /** Reminders in a row, with no reviewer message between them, before DOCK stops reminding that thread. */
 export const MAX_REMINDERS = 3;
 /** Own threads quiet for longer than this are not reminded any more. */
@@ -564,12 +577,21 @@ export class ReviewFindings {
       const due = reminderDue(row, webhookId, now, hours);
       const threadId = threadIdOf(row.url);
       if (!due || !threadId || !owner.webhookUrl || row.messages.some(saysStop)) continue;
+      // Checked twice before a reviewer is pinged: GitHub (every pull request still open, and known) and Jira (not merged yet,
+      // no Pass label of that reviewer). Anything that cannot be confirmed waits for the next tick.
       const states = await Promise.all((row.posterPrs ?? row.prs).map((url) => this.deps.pull(url)));
-      if (states.length > 0 && states.every((state) => state && !state.open)) continue;
+      if (!states.length || states.some((state) => !state || !state.open)) continue;
+      const key = row.tickets[0];
+      const ticket = key && this.deps.ticketState ? await this.deps.ticketState(key).catch(() => null) : null;
+      if (key && this.deps.ticketState && !ticket) continue;
+      if (ticket?.status && MERGED_STATUS.test(ticket.status.trim())) continue;
       const names = new Map(row.messages.map((message) => [message.authorId, message.author]));
-      const reviewers = due.reviewers.map((id) => ({ id, name: knownName(id, personName(names.get(id) ?? '', peopleOf(row)), people) }));
+      const named = due.reviewers.map((id) => ({ id, name: knownName(id, personName(names.get(id) ?? '', peopleOf(row)), people) }));
+      const passed = passedReviewers(named, ticket?.labels ?? []);
+      const reviewers = named.filter((reviewer) => !passed.has(reviewer.id));
+      if (!reviewers.length) continue;
       try {
-        await this.deps.postDiscord(owner.webhookUrl, reminderText(reviewers, due.since, due.heads), { threadId, username: `${owner.name} (DOCK)`, users: due.reviewers });
+        await this.deps.postDiscord(owner.webhookUrl, reminderText(reviewers, due.since, due.heads), { threadId, username: `${owner.name} (DOCK)`, users: reviewers.map((reviewer) => reviewer.id) });
       } catch (error) {
         await this.deps.push({ title: `${row.tickets[0] ?? row.title}: reviewer reminder failed`, body: errorText(error) || 'Discord refused the post', url: '/discord', tag: `review-remind-${row.id}` });
       }

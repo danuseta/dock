@@ -992,3 +992,13 @@ test('a start whose first message is refused does not count toward the daily cap
   const second = await w.cron.runFill();
   assert.deepStrictEqual(second.started.sort(), ['QRD-1581', 'QRD-1582']);
 });
+
+test('a dead start whose ticket is already past In Progress (merged, tested) is not moved back to To Do', async () => {
+  const w = world({ tickets: [ticket('QRD-1')], config: { parallel: 1, maxPerDay: 2 } });
+  await w.step();
+  w.dieOnStart('QRD-1');
+  w.state.runs = w.state.runs.map((run) => (run.key === 'QRD-1' ? { ...run, jiraStatus: 'UAT MERGED' } : run));
+  await w.step();
+  assert.deepStrictEqual((await w.cron.lastFill())!.released, [], 'a UAT MERGED ticket is not released');
+  assert.deepStrictEqual(w.state.movedTo.filter(([key, to]) => key === 'QRD-1' && to === 'To Do'), []);
+});

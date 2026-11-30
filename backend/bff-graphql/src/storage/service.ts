@@ -1344,13 +1344,18 @@ export class StorageService {
     return { busy: Number(row?.busy ?? 0), waiting: Number(row?.waiting ?? 0) };
   }
 
-  /** Ticket keys whose latest cron session, opened after `since`, ended without a reply and has nothing queued or running. */
+  /**
+   * Ticket keys whose latest cron Task session, opened after `since`, ended without a reply and has nothing queued or running.
+   * QA, Review and Scout sessions are opened with origin cron too, but a stopped one of those is no failed build start (30 Nov:
+   * four QA sessions stopped before their first reply moved four UAT MERGED tickets back to To Do).
+   */
   async getDeadCronStartKeys(since: Date): Promise<string[]> {
     const rows = await this.db.$queryRaw<Array<{ ticketKey: string }>>(Prisma.sql`
       SELECT s."ticketKey" AS "ticketKey"
       FROM "ChatSession" s
       WHERE s."origin" = 'cron' AND s."source" = 'dock' AND s."ticketKey" IS NOT NULL AND s."status" = 'idle' AND s."startedAt" >= ${since}
-        AND s."startedAt" = (SELECT MAX(x."startedAt") FROM "ChatSession" x WHERE x."origin" = 'cron' AND x."ticketKey" = s."ticketKey")
+        AND s."title" LIKE 'Task-%'
+        AND s."startedAt" = (SELECT MAX(x."startedAt") FROM "ChatSession" x WHERE x."origin" = 'cron' AND x."title" LIKE 'Task-%' AND x."ticketKey" = s."ticketKey")
         AND EXISTS (SELECT 1 FROM "ChatMessage" m WHERE m."sessionId" = s."id" AND m."role" = 'user')
         AND NOT EXISTS (SELECT 1 FROM "ChatMessage" m WHERE m."sessionId" = s."id" AND (m."role" <> 'user' OR m."state" IN ('queued', 'taken')))`);
     return rows.map((row) => row.ticketKey);

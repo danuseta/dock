@@ -28,6 +28,10 @@ export const reviewFindings = new ReviewFindings({
   enabled: async () => findingsEnabled(await setting('reviewFindingsToTask')),
   rows: async () => [...(await threadService.stored()).values()],
   webhookId: async () => webhookIdOf(decrypt(await setting('discordWebhookUrl') ?? '')),
+  ticketState: async (key) => {
+    const ticket = await jira.getTicket(key).catch(() => null);
+    return ticket ? { status: typeof ticket.status === 'string' ? ticket.status : null, labels: Array.isArray(ticket.labels) ? ticket.labels.map(String) : [] } : null;
+  },
   ownTickets: async () => new Set((await jira.getTickets()).map((ticket: { key: string }) => ticket.key)),
   latestRounds: (threadIds) => storage.latestRoundsByThread(threadIds),
   create: (data) => storage.createReviewRound(data),
