@@ -175,8 +175,8 @@ describe('worktrees', () => {
     assert.deepEqual(calls(), []);
   });
 
-  it('the rule defaults to auto, 3 days, and refuses wrong values', () => {
-    assert.deepEqual(readWorktreeMerged(null), { mode: 'auto', days: 3 });
+  it('the rule defaults to auto, 1 day, and refuses wrong values', () => {
+    assert.deepEqual(readWorktreeMerged(null), { mode: 'auto', days: 1 });
     assert.deepEqual(parseWorktreeMerged('{"mode":"auto","days":7}'), { mode: 'auto', days: 7 });
     assert.throws(() => parseWorktreeMerged('{"mode":"delete"}'), OpsRulesInputError);
     assert.throws(() => parseWorktreeMerged('{"days":0}'), OpsRulesInputError);
