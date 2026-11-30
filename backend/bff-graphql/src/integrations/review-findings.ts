@@ -1,5 +1,5 @@
 import type { ReviewRound } from '@prisma/client';
-import { discordBlockLines, fillTemplate, plainText, saysStop, threadImageLines, withMarker, type AutoReviewOwner, type MessageFormat, type PullState } from './auto-review';
+import { callName, discordBlockLines, fillTemplate, plainText, saysStop, threadImageLines, withMarker, type AutoReviewOwner, type MessageFormat, type PullState } from './auto-review';
 import { parseDiscordBlock, readImageList, threadIdOf, type DiscordPostFiles, type DiscordPostResult } from './discord-post';
 import { knownName, learnPeople, type DiscordPerson } from './discord-people';
 import { ON_IT } from './discord-reader';
@@ -313,7 +313,18 @@ export const findingBlock = (message: Pick<ThreadMessage, 'author' | 'at' | 'tex
  * sous-light-runner with the owner's light settings; the runner keeps its own gate. With `autoReply` the reply goes in the
  * block DOCK posts, written with `skill` when one is given; without it the session drafts a reply for the owner to copy.
  */
-export function findingsPrompt(input: { key: string; threadUrl: string; threadId: string; roundId: string; prUrls: string[]; since: string; blocks: string[]; light?: LightSettings | null; autoReply?: boolean; skill?: string | null; lessons?: string | null }): string {
+/**
+ * Who the reply greets: the reviewers who wrote the findings, never the PR author this DOCK belongs to. On QRD-1702 the
+ * author's DOCK answered "@danu mas indra" and "@Aken Setiawan mas indra", greeting each reviewer by the author's name.
+ */
+export function greetLines(reviewers: string[]): string[] {
+  const names = [...new Set(reviewers.filter(Boolean))];
+  if (!names.length) return [];
+  const greet = names.map((name) => `"mas ${callName(name)}"`).join(' atau ');
+  return [`Reviewer temuan ini ${names.join(' sama ')}: sapa ${greet} di balasan itu. Jangan pakai nama author PR atau pemilik DOCK ini (DOCK ini milik author PR), dan bukan nama bot atau webhook.`];
+}
+
+export function findingsPrompt(input: { key: string; threadUrl: string; threadId: string; roundId: string; prUrls: string[]; since: string; blocks: string[]; light?: LightSettings | null; autoReply?: boolean; skill?: string | null; lessons?: string | null; reviewers?: string[] }): string {
   const { key, roundId } = input;
   const start = input.light
     ? [
@@ -349,6 +360,7 @@ export function findingsPrompt(input: { key: string; threadUrl: string; threadId
         input.skill
           ? `Di akhir, tulis balasan Discord untuk reviewer pakai skill ${input.skill}, satu poin per temuan: "fixed di <sha pendek>" atau "tidak diubah karena ...".`
           : 'Di akhir, tulis balasan Discord untuk reviewer (bahasa santai tim, satu baris per temuan: "fixed di <sha pendek>" atau "tidak diubah karena ...").',
+        ...greetLines(input.reviewers ?? []),
         ...discordBlockLines(key),
         'Setelah blok itu, baris terakhir persis:',
       ]
@@ -403,6 +415,7 @@ export function heldRoundLines(input: { key: string; roundId: string; threadUrl:
       ? `Setelah kerjaan ini selesai, tulis balasan Discord untuk ${reviewers} pakai skill ${input.skill}, satu poin per temuan: "fixed di <sha pendek>" atau "tidak diubah karena ...".`
       : `Setelah kerjaan ini selesai, tulis balasan Discord untuk ${reviewers} (bahasa santai tim, satu baris per temuan: "fixed di <sha pendek>" atau "tidak diubah karena ...").`,
     'Jangan tulis draft untuk owner salin; DOCK yang mem-post balasan itu.',
+    ...greetLines(input.reviewers),
     ...discordBlockLines(input.key),
     'Setelah blok itu, baris terakhir persis:',
     `DOCK-REVIEW-ROUND ${roundId} valid=<jumlah valid> invalid=<jumlah tidak valid> pushed=<yes|no|body>`,
@@ -596,6 +609,7 @@ export class ReviewFindings {
       key: round.ticketKey, threadUrl: round.threadUrl, threadId: round.threadId, roundId: round.id, prUrls: JSON.parse(round.prUrls) as string[],
       since: stored.since, blocks: stored.blocks, light: settings.light, autoReply: settings.autoReply, skill: await this.replySkill(settings),
       lessons: this.deps.lessonsFile ? await this.deps.lessonsFile(round.ticketKey).catch(() => null) : null,
+      reviewers: (stored.authors ?? []).map((author) => author.name),
     });
     let sessionId: string;
     let opened: boolean;
