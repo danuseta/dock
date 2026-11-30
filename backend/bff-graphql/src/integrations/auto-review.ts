@@ -361,6 +361,8 @@ export class AutoReview {
   private busy = false;
   private readonly skipped = new Map<string, string>();
   private readonly deciding = new Set<string>();
+  /** The newest ledger with a verdict of a review whose session still runs, by record id: decided once the session is idle. */
+  private readonly verdicts = new Map<string, Orchestration>();
   private wasEnabled: boolean | null = null;
   private enabledAt: number | null = null;
   private readonly seenHeads = new Map<string, number>();
@@ -383,6 +385,7 @@ export class AutoReview {
       }
       const rows = await this.deps.rows();
       await this.sendDue(rows, settings);
+      await this.decideWaiting();
       await this.failEnded();
       let started = 0;
       const learned = learnPeople(rows);
@@ -748,11 +751,37 @@ export class AutoReview {
     const verdictAt = Date.parse(run.verdictAt ?? '');
     const writtenAt = Number.isNaN(verdictAt) ? new Date(run.updatedAt).getTime() : verdictAt;
     if (!record || this.deciding.has(record.id) || writtenAt < record.startedAt.getTime()) return;
+    // A runner's verdict is not the session's last word: the lead may still change it (QRD-1702: the runner wrote approve,
+    // the lead wrote request-change a minute later, and DOCK had already sent the LGTM). Decide once the session is idle.
+    if (record.sessionId && !(await this.deps.sessionIdle(record.sessionId).catch(() => true))) {
+      this.verdicts.set(record.id, run);
+      return;
+    }
+    this.verdicts.delete(record.id);
     this.deciding.add(record.id);
     try {
       await this.decide(run, record);
     } finally {
       this.deciding.delete(record.id);
+    }
+  }
+
+  /** The verdicts held while their review session ran: decided with the newest ledger once the session is idle. */
+  private async decideWaiting(): Promise<void> {
+    for (const [id, run] of [...this.verdicts]) {
+      const record = await this.deps.get(id);
+      if (!record || record.status !== 'running') {
+        this.verdicts.delete(id);
+        continue;
+      }
+      if (this.deciding.has(id) || (record.sessionId && !(await this.deps.sessionIdle(record.sessionId).catch(() => true)))) continue;
+      this.verdicts.delete(id);
+      this.deciding.add(id);
+      try {
+        await this.decide(run, record);
+      } finally {
+        this.deciding.delete(id);
+      }
     }
   }
 

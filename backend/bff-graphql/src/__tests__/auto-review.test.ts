@@ -185,6 +185,23 @@ test('a clean verdict is LGTM\'d like the button when the owner allows it, and t
   assert.strictEqual(failing.pushes[0].title, 'QRD-1473: LGTM failed');
 });
 
+test('a verdict written while the review session still runs waits for the session to end, and the last one decides (QRD-1702)', async () => {
+  const w = world({ autoLgtm: true });
+  await w.review.tick();
+  const session = w.records[0].sessionId!;
+  w.busy.add(session);
+  await w.review.ledger(verdict());
+  assert.deepStrictEqual(w.approved, [], 'the runner approve is not acted on while the lead still works');
+  assert.strictEqual(w.records[0].status, 'running');
+  await w.review.ledger(verdict({ verdict: 'request-change' } as Partial<Orchestration>));
+  await w.review.tick();
+  assert.strictEqual(w.records[0].status, 'running', 'still running: nothing decided');
+  w.busy.delete(session);
+  await w.review.tick();
+  assert.deepStrictEqual(w.approved, [], 'no LGTM for a review that ended on request change');
+  assert.deepStrictEqual([w.records[0].status, w.records[0].detail], ['blockers', 'Request change']);
+});
+
 test('a blocker or a request change is handed to the owner; a resolved blocker does not count; other ledgers are ignored', async () => {
   const blocked = world({ autoLgtm: true });
   await blocked.review.tick();
