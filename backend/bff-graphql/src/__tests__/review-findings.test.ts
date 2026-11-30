@@ -5,7 +5,7 @@ import type { ThreadMessage, ThreadRow } from '../integrations/discord-threads';
 import { learnPeople } from '../integrations/discord-people';
 import { ON_IT } from '../integrations/discord-reader';
 import {
-  EXPIRED_DETAIL, MAX_REMINDERS, REMIND_LINE, reminderDue, reminderText, GITHUB_HEAD_DETAIL, GITHUB_WAIT_MS, MAX_ROUND_ATTEMPTS, NO_MARKER_DETAIL, ROUND_QUIET_MS, WAITING_GITHUB, ReviewFindings, heldRoundLines, resumePrompt, findingBlock, findingsEnabled, findingsPrompt, fixMarker, isApproval, webhookReviewer, isBare, isChatter, personName, isOwnThread, parseRoundResult, replyTemplateValues, roundSummary, turnReply, webhookIdOf,
+  EXPIRED_DETAIL, greetLines, MAX_REMINDERS, REMIND_LINE, reminderDue, reminderText, GITHUB_HEAD_DETAIL, GITHUB_WAIT_MS, MAX_ROUND_ATTEMPTS, NO_MARKER_DETAIL, ROUND_QUIET_MS, WAITING_GITHUB, ReviewFindings, heldRoundLines, resumePrompt, findingBlock, findingsEnabled, findingsPrompt, fixMarker, isApproval, webhookReviewer, isBare, isChatter, personName, isOwnThread, parseRoundResult, replyTemplateValues, roundSummary, turnReply, webhookIdOf,
   type FindingsSettings, type PushMessage, type ReviewFindingsDeps,
 } from '../integrations/review-findings';
 import { DEFAULT_REVIEW_REPLY_TEMPLATE, type PullState } from '../integrations/auto-review';
@@ -1132,4 +1132,13 @@ test('the tick posts one reminder to the quiet reviewer, mentioning only them, a
   closed.state.pull = { open: false, headSha: 'b71e0d4aa' } as PullState;
   await closed.findings.tick();
   assert.strictEqual(closed.state.posts.length, 0);
+});
+
+test('the reply greets the reviewers by their own names, never the PR author (QRD-1702)', () => {
+  assert.deepStrictEqual(greetLines([]), []);
+  const [line] = greetLines(['Aken Setiawan', 'danu', 'danu']);
+  assert.match(line, /^Reviewer temuan ini Aken Setiawan sama danu: sapa "mas \w+" atau "mas danu" di balasan itu\. Jangan pakai nama author PR/);
+  const prompt = findingsPrompt({ key: 'QRD-1702', threadUrl: 'https://discord.com/channels/g/t', threadId: 't', roundId: 'r1', prUrls: ['https://github.com/o/fe/pull/1'], since: '2026-11-30T08:00:00Z', blocks: ['x'], autoReply: true, skill: 'review-message', reviewers: ['Aken Setiawan'] });
+  assert.match(prompt, /Reviewer temuan ini Aken Setiawan: sapa "mas /);
+  assert.doesNotMatch(findingsPrompt({ key: 'QRD-1702', threadUrl: 'https://discord.com/channels/g/t', threadId: 't', roundId: 'r1', prUrls: [], since: '', blocks: ['x'], autoReply: true }), /Reviewer temuan ini/);
 });
