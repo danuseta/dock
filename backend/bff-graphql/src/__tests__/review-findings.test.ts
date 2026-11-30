@@ -5,7 +5,7 @@ import type { ThreadMessage, ThreadRow } from '../integrations/discord-threads';
 import { learnPeople } from '../integrations/discord-people';
 import { ON_IT } from '../integrations/discord-reader';
 import {
-  EXPIRED_DETAIL, greetLines, MAX_REMINDERS, REMIND_LINE, reminderDue, reminderText, GITHUB_HEAD_DETAIL, GITHUB_WAIT_MS, MAX_ROUND_ATTEMPTS, NO_MARKER_DETAIL, ROUND_QUIET_MS, WAITING_GITHUB, ReviewFindings, heldRoundLines, resumePrompt, findingBlock, findingsEnabled, findingsPrompt, fixMarker, isApproval, webhookReviewer, isBare, isChatter, personName, isOwnThread, parseRoundResult, replyTemplateValues, roundSummary, turnReply, webhookIdOf,
+  EXPIRED_DETAIL, greetLines, passedReviewers, MAX_REMINDERS, REMIND_LINE, reminderDue, reminderText, GITHUB_HEAD_DETAIL, GITHUB_WAIT_MS, MAX_ROUND_ATTEMPTS, NO_MARKER_DETAIL, ROUND_QUIET_MS, WAITING_GITHUB, ReviewFindings, heldRoundLines, resumePrompt, findingBlock, findingsEnabled, findingsPrompt, fixMarker, isApproval, webhookReviewer, isBare, isChatter, personName, isOwnThread, parseRoundResult, replyTemplateValues, roundSummary, turnReply, webhookIdOf,
   type FindingsSettings, type PushMessage, type ReviewFindingsDeps,
 } from '../integrations/review-findings';
 import { DEFAULT_REVIEW_REPLY_TEMPLATE, type PullState } from '../integrations/auto-review';
@@ -1141,4 +1141,29 @@ test('the reply greets the reviewers by their own names, never the PR author (QR
   const prompt = findingsPrompt({ key: 'QRD-1702', threadUrl: 'https://discord.com/channels/g/t', threadId: 't', roundId: 'r1', prUrls: ['https://github.com/o/fe/pull/1'], since: '2026-11-30T08:00:00Z', blocks: ['x'], autoReply: true, skill: 'review-message', reviewers: ['Aken Setiawan'] });
   assert.match(prompt, /Reviewer temuan ini Aken Setiawan: sapa "mas /);
   assert.doesNotMatch(findingsPrompt({ key: 'QRD-1702', threadUrl: 'https://discord.com/channels/g/t', threadId: 't', roundId: 'r1', prUrls: [], since: '', blocks: ['x'], autoReply: true }), /Reviewer temuan ini/);
+});
+
+test('a reviewer with a Pass label, a merged ticket, or a pull request GitHub cannot answer for gets no reminder (QRD-1684)', async () => {
+  assert.deepStrictEqual([...passedReviewers([{ id: '1', name: 'Alvin Theofilus' }, { id: '2', name: 'Aken Setiawan' }, { id: '3', name: 'Shovian' }], ['QRD28', 'alvinPass', 'kenPass'])], ['1', '2']);
+  const FIX = T0 + 3 * 3600_000;
+  const SHOV = '562151672151801857';
+  const messages = [
+    POST(),
+    message(SHOV, 'Shovian', ECHOPE_ON_IT, 'on it'),
+    message(SHOV, 'Shovian', ECHOPE_BLOCKERS, '1. ikon Code belum ada di judul editor'),
+    message(WEBHOOK, 'M Danu Seta W (DOCK)', FIX, 'fixed' + String.fromCharCode(10) + 'DOCK-FIX round 1 · head 1b0e6bb55', { webhookId: WEBHOOK }),
+  ];
+  const run = async (ticket: { status: string | null; labels: string[] } | null, pull: PullState | null = { open: true, headSha: 'b71e0d4aa' }) => {
+    const w = world({ rows: [row(messages)] });
+    w.state.now = new Date(FIX + 25 * 3600_000);
+    w.state.pull = pull;
+    w.deps.ticketState = async () => ticket;
+    await w.findings.tick();
+    return w.state.posts.length;
+  };
+  assert.strictEqual(await run({ status: 'PR Review', labels: [] }), 1, 'open and not passed: reminded');
+  assert.strictEqual(await run({ status: 'PR Review', labels: ['shovianPass'] }), 0, 'the reviewer passed it in Jira');
+  assert.strictEqual(await run({ status: 'UAT MERGED', labels: [] }), 0, 'the ticket is merged');
+  assert.strictEqual(await run(null), 0, 'Jira could not say');
+  assert.strictEqual(await run({ status: 'PR Review', labels: [] }, null), 0, 'GitHub could not say');
 });

@@ -490,6 +490,8 @@ export interface CronStatus { enabled: boolean; slots: CronSlots; parallel: numb
 export interface CronRun {
   key: string; machine: string; title: string; waiting: string | null; activity: string; stalled?: boolean; stalledDetail?: string | null;
   engine?: string | null;
+  /** The ticket status in Jira as DOCK last saw it. */
+  jiraStatus?: string | null;
   prBe?: string | null;
   prFe?: string | null;
   review?: string | null;
@@ -730,7 +732,9 @@ export class OrchestratorCron {
   private async releaseDeadStarts(settings: CronSettings, now: Date, date: string): Promise<string[]> {
     const dead = new Set(await this.deps.deadStarts());
     if (!dead.size) return [];
-    const runs = (await this.deps.runs()).filter((run) => dead.has(run.key) && !run.waiting);
+    // Only a ticket the cron itself moved to In Progress goes back to To Do; a merged or tested one never moves backwards.
+    const inProgress = settings.inProgressStatus.toLowerCase();
+    const runs = (await this.deps.runs()).filter((run) => dead.has(run.key) && !run.waiting && (!run.jiraStatus || run.jiraStatus.toLowerCase() === inProgress));
     if (!runs.length) return [];
     const day = await this.dayCount(date);
     for (const run of runs) {
