@@ -93,6 +93,10 @@ export const orchestratorCron = new OrchestratorCron({
   lastTaskSession: async (key) => (await storage.getChatSessions('dock', SESSIONS_LOOKED_AT))
     .filter((session) => session.ticketKey === key && isTaskTitle(session.title, key))
     .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime())[0] ?? null,
+  sessionById: async (sessionId) => {
+    const session = await storage.getChatSession(sessionId).catch(() => null);
+    return session ? { id: session.id, machine: session.machine, status: session.status } : null;
+  },
   runningSessions: async () => (await chatService.sessions('dock', SESSIONS_LOOKED_AT)).filter((session) => session.status !== 'idle').map((session) => session.id),
   stopTurn: (sessionId) => chatService.stopTurn(sessionId),
   hasPushDevices: async () => (await pushService.subscriptions()).length > 0,
