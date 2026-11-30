@@ -178,6 +178,13 @@ export const qaAuto = new QaAuto({
     const run = (await orchestratorService.list()).find((item) => item.kind === 'build' && item.key === key);
     return run ? runPullRequests(run, true) : [];
   },
+  prOpen: async (prUrl) => {
+    const match = PULL.exec(prUrl);
+    const client = match ? await github.client() : null;
+    if (!match || !client) return null;
+    const pr = await client.getPRStatus(match[1], match[2], Number(match[3]));
+    return typeof pr?.state === 'string' ? pr.state === 'open' && !pr.merged : null;
+  },
   lessonsFile: (key) => lessonsFileFor(key),
 });
 
