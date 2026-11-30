@@ -217,8 +217,16 @@ export const plainText = (text: string) => text.trim().replace(/\]\(/g, ']\u200B
 const isFixReply = (message: Pick<ThreadMessage, 'text' | 'at' | 'webhookId'>, since: number) =>
   Boolean(message.webhookId) && Date.parse(message.at) > since && /\bDOCK-FIX\b/.test(message.text);
 
-function authorReplied(row: ThreadRow, since: number, people: DiscordPerson[], roster: string[]): boolean {
-  const humans = row.messages.filter((message) => !message.webhookId && !message.mine);
+/**
+ * An author's answer on the same head: a message long enough to argue a finding, not "ok mas" or a thanks, and naming no
+ * commit; "udah difix di 1de48f7" is a fix that waits for its head, not an answer.
+ */
+const ANSWER_MIN = 40;
+const COMMIT = /\b[0-9a-f]{7,40}\b/;
+const answerText = (text: string) => text.replace(/<[@#][!&]?\d+>|@\S+/g, ' ').replace(/\s+/g, ' ').trim();
+
+function authorReplied(row: ThreadRow, since: number, people: DiscordPerson[], roster: string[], answersOnly = false): boolean {
+  const humans = row.messages.filter((message) => !message.webhookId && !message.mine && (!answersOnly || (answerText(message.text).length >= ANSWER_MIN && !COMMIT.test(message.text))));
   const poster = row.messages.find((message) => message.authorId === row.createdById);
   const named = poster?.webhookId ? webhookReviewer(poster.author, [...new Map(humans.map((message) => [message.authorId, { id: message.authorId, name: message.author }])).values()]) : undefined;
   const learned = poster?.webhookId ? webhookPersonId(poster.author, people, roster) : undefined;
@@ -470,7 +478,7 @@ export class AutoReview {
         else due.push({ url, headSha: state.headSha, round: arena ? arena.round : 1, retry: last, free: limited });
         continue;
       }
-      if (last && last.headSha === state.headSha && !retrigger && !(arena && this.answeredOnSameHead(row, arena, state.headSha))) {
+      if (last && last.headSha === state.headSha && !retrigger && !(arena && await this.answeredOnSameHead(row, arena, state.headSha, learned))) {
         reasons.push('same head commit, already reviewed');
         continue;
       }
@@ -600,14 +608,17 @@ export class AutoReview {
   }
 
   /**
-   * The author answered the last round's blockers without a new commit: a DOCK-FIX for this same head came after that round
-   * settled. The next round then judges the answers, so a reviewer never goes quiet on "tidak diubah karena ...".
+   * The author answered the last round's blockers without a new commit: a DOCK-FIX for this same head, or the author's own
+   * written answer, came after that round settled. The next round then judges the answers, so a reviewer never goes quiet
+   * on "tidak diubah karena ..." or on "PO bilang syntax di AC cuma contoh" typed by hand (QRD-1679).
    */
-  private answeredOnSameHead(row: ThreadRow, arena: AutoReviewRecord, headSha: string): boolean {
+  private async answeredOnSameHead(row: ThreadRow, arena: AutoReviewRecord, headSha: string, learned: DiscordPerson[]): Promise<boolean> {
     if (arena.status !== 'blockers') return false;
     const settled = (arena.finishedAt ?? arena.startedAt).getTime();
     const short = headSha.slice(0, 7);
-    return row.messages.some((message) => isFixReply(message, settled) && message.text.includes(short));
+    if (row.messages.some((message) => isFixReply(message, settled) && message.text.includes(short))) return true;
+    const roster = this.deps.people ? await this.deps.people().catch(() => [] as string[]) : [];
+    return authorReplied(row, settled, learned, roster, true);
   }
 
   /** When DOCK first saw a head commit; a commit date can be set to anything, the moment it showed up cannot. */

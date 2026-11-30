@@ -496,6 +496,12 @@ test("the PR author's own reply after a blocker round counts as a DOCK-FIX for a
   assert.strictEqual(await sameHead.review.tick(), 0);
   assert.strictEqual(sameHead.review.skipReason('t1'), 'same head commit, already reviewed');
 
+  const argued = await byPoster(arena({ messages: [message('m5', new Date(NOW.getTime() - 5 * 60_000), 'mas @danu ada update : PO konfirmasi syntax di AC hanya contoh, implementasi boleh beda. AC1 dinilai dari hasilnya.')] }), 'u2');
+  argued.records[0].finishedAt = new Date(NOW.getTime() - 40 * 60_000);
+  argued.deps.pull = async () => ({ open: true, headSha: 'abc1234' });
+  assert.strictEqual(await argued.review.tick(), 1, 'a written answer to the blockers on the same head starts the next round (QRD-1679)');
+  assert.deepStrictEqual(argued.records.map((record) => [record.headSha, record.round]), [['abc1234', 2]]);
+
   const someoneElse = await byPoster(arena({ messages: handWritten({ authorId: 'u3', author: 'Aken' }) }), 'u2');
   assert.strictEqual(await someoneElse.review.tick(), 0);
   assert.strictEqual(someoneElse.review.skipReason('t1'), 'waiting for DOCK-FIX or a reply from the author');
