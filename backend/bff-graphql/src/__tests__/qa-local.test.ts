@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 import test from 'node:test';
-import { MAX_FIX_ROUNDS, QaAuto, isRunVideo, newestRun, parseProgress, parseQaFix, parseResults, qaFixText, qaLocalRows, qaNotRunRows, qaPrompt, readTrigger, revisionPrompt, runPullRequests, type QaAutoDeps, type QaRun, type QaTrigger } from '../integrations/qa-local';
+import { DEAD_RUN, MAX_FIX_ROUNDS, QaAuto, isRunVideo, newestRun, parseProgress, parseQaFix, parseResults, qaFixText, qaLocalRows, qaNotRunRows, qaPrompt, readTrigger, revisionPrompt, runPullRequests, type QaAutoDeps, type QaRun, type QaTrigger } from '../integrations/qa-local';
 import type { RunPullRequest } from '../integrations/orchestrator';
 
 const NOW = new Date('2026-11-04T08:00:00.000Z');
@@ -481,4 +481,24 @@ test('Run again carries the previous QA-FIX: not-a-bug specs get fixed, waits on
   const plain = world({ last: trig() });
   await plain.auto.runAgain('QRD-1286', [BE]);
   assert.doesNotMatch(plain.opened[0].prompt, /Ronde sebelumnya/);
+});
+
+test('a run that died before it wrote a result starts QA again once, same round, and nothing else does', async () => {
+  const dead = parseProgress(progress({ startedAt: '2026-11-04T07:30:00.000Z' }), () => false)!;
+  assert.strictEqual(dead.error, DEAD_RUN);
+  const { auto, opened, saved } = world({ last: trig({ round: 1 }), run: dead, open: [BE] });
+  await auto.tick();
+  assert.strictEqual(opened.length, 1);
+  assert.deepStrictEqual(saved[0].trigger.prs, [BE]);
+  assert.strictEqual(saved[0].trigger.round, 1);
+  assert.strictEqual(saved[0].trigger.at, NOW.toISOString(), 'the new trigger is newer than the dead run, so the next tick leaves it');
+  const again = world({ last: trig({ at: NOW.toISOString() }), run: dead });
+  assert.strictEqual(await again.auto.resumeDead('QRD-1286'), false);
+  for (const run of [finished('LOLOS'), parseProgress(progress(), () => true)!, parseProgress(progress({ state: 'failed', error: 'stack did not start' }), () => true)!]) {
+    const other = world({ last: trig(), run });
+    assert.strictEqual(await other.auto.resumeDead('QRD-1286'), false, run.error ?? run.state);
+  }
+  const off = world({ enabled: false, last: trig(), run: dead });
+  await off.auto.tick();
+  assert.strictEqual(off.opened.length, 0);
 });

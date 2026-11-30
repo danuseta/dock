@@ -71,7 +71,10 @@ export function latestQaRun(key: string): QaRun | null {
   return null;
 }
 
-/** Tickets whose sprints are all closed: their run videos are already reviewed, so the local copies go. */
+/**
+ * Tickets whose sprints are all closed: their run videos are already reviewed, so the local copies go, with Playwright's
+ * pw-output (per-test videos, traces and screenshots, most of a run's size). summary.md, results.json and logs stay.
+ */
 export function pruneSprintVideos(tickets: Array<{ key: string; sprintStates?: string[] | null }>): number {
   if (!qaAvailable()) return 0;
   let removed = 0;
@@ -82,6 +85,7 @@ export function pruneSprintVideos(tickets: Array<{ key: string; sprintStates?: s
     let ids: string[] = [];
     try { ids = fs.readdirSync(dir).filter((name) => RUN_ID.test(name)); } catch { continue; }
     for (const runId of ids) {
+      fs.rmSync(path.join(dir, runId, 'pw-output'), { recursive: true, force: true });
       const videos = path.join(dir, runId, 'videos');
       if (!fs.existsSync(videos)) continue;
       removed += fs.readdirSync(videos).filter((file) => file.endsWith('.webm')).length;
