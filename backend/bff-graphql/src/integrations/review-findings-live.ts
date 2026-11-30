@@ -22,7 +22,7 @@ const PULL = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/;
 
 const setting = async (key: string) => (await storage.getSettingValues([key]))[0]?.value ?? null;
 
-export const REVIEW_FINDINGS_KEYS = ['reviewFindingsAutoReply', 'reviewPostDelayMinutes', 'reviewMaxRounds', ...Object.values(MESSAGE_KEYS.reply), ...LIGHT_KEYS];
+export const REVIEW_FINDINGS_KEYS = ['reviewFindingsAutoReply', 'reviewPostDelayMinutes', 'reviewMaxRounds', 'reviewReminder', 'reviewReminderHours', ...Object.values(MESSAGE_KEYS.reply), ...LIGHT_KEYS];
 
 export const reviewFindings = new ReviewFindings({
   enabled: async () => findingsEnabled(await setting('reviewFindingsToTask')),
@@ -61,6 +61,8 @@ export const reviewFindings = new ReviewFindings({
       maxRounds: arenaSetting('reviewMaxRounds', values.get('reviewMaxRounds')),
       reply: messageFormat('reply', values),
       light: lightForFindings(lightSettings(values)),
+      reminder: values.get('reviewReminder') !== 'false',
+      reminderHours: arenaSetting('reviewReminderHours', values.get('reviewReminderHours')),
     };
   },
   pull: async (prUrl) => {

@@ -102,6 +102,7 @@ export const ARENA_SETTINGS = {
   reviewReReviewWaitMinutes: { fallback: 10, min: 0, max: 240 },
   reviewMaxRounds: { fallback: 3, min: 1, max: 10 },
   reviewOnItRetriggerHours: { fallback: 24, min: 1, max: 168 },
+  reviewReminderHours: { fallback: 24, min: 1, max: 168 },
 } as const;
 export type ArenaSettingKey = keyof typeof ARENA_SETTINGS;
 
