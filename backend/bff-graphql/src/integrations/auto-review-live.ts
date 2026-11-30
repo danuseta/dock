@@ -98,6 +98,7 @@ export const autoReview = new AutoReview({
   updatePending: (id, data) => storage.updatePendingAutoReview(id, data),
   updateWaitingSkill: (id, data) => storage.updatePendingAutoReview(id, data, WAITING_SKILL),
   openReview: (key, prompt) => orchestratorCron.openReview(key, prompt),
+  continueReview: (sessionId, prompt) => orchestratorCron.continueReview(sessionId, prompt),
   lessonsFile: (key) => lessonsFileFor(key),
   approve: async (key) => {
     const steps = await lgtmReview(key);

@@ -562,6 +562,8 @@ export interface CronDeps {
   ownerReplySession(): Promise<'new' | 'last'>;
   /** The newest Task session the cron or an owner answer opened for the ticket, or null. */
   lastTaskSession(key: string): Promise<{ id: string; machine?: string } | null>;
+  /** A chat session by id with its machine and status, or null when it is gone. */
+  sessionById?(sessionId: string): Promise<{ id: string; machine?: string | null; status: string } | null>;
   runningSessions(): Promise<string[]>;
   stopTurn(sessionId: string): Promise<unknown>;
   hasPushDevices(): Promise<boolean>;
@@ -1028,6 +1030,16 @@ export class OrchestratorCron {
    * A message for the ticket's last Task session, queued behind its running turn; without one, a new `Task-<key>` session
    * on the cron's machine, removed again when its first message is refused.
    */
+  /** The next round of an auto review, in the review session that ran the last one; false when it is gone or in error, so a new one opens. */
+  async continueReview(sessionId: string, prompt: string): Promise<boolean> {
+    const session = this.deps.sessionById ? await this.deps.sessionById(sessionId).catch(() => null) : null;
+    if (!session || session.status === 'error') return false;
+    const settings = await this.settings();
+    const options = await this.deps.machineOptions(session.machine ?? settings.machine, this.turnOptions(settings));
+    await this.deps.send(session.id, prompt, options, { cronSlot: false, queue: true });
+    return true;
+  }
+
   async taskMessage(key: string, prompt: string): Promise<{ sessionId: string; opened: boolean }> {
     const settings = await this.settings();
     const last = await this.deps.lastTaskSession(key);
