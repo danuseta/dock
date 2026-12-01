@@ -107,7 +107,7 @@ export const autoReview = new AutoReview({
   push: (message) => eventPush.send('needsYou', message),
   owner: reviewOwner,
   postDiscord: (webhookUrl, content, options) => poster.post(webhookUrl, content, options),
-  newestReply: async (sessionId) => (await storage.getNewestChatMessage(sessionId, 'assistant', DISCORD_OPEN))?.text ?? null,
+  newestReply: async (sessionId, since) => (await storage.getNewestChatMessage(sessionId, 'assistant', DISCORD_OPEN, since))?.text ?? null,
   skills: () => installedSkills(),
   imageRoot: screenshotsOf,
   people: async () => (await sprintDashboardService.roster()).map((member) => member.full),
