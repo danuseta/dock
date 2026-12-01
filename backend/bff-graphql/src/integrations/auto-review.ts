@@ -165,8 +165,11 @@ export interface AutoReviewDeps {
   owner(): Promise<AutoReviewOwner>;
   /** Posts to a thread through the owner's webhook; the message id and the image names left out. */
   postDiscord(webhookUrl: string, content: string, options: { threadId: string; username: string; files?: DiscordPostFiles }): Promise<DiscordPostResult>;
-  /** The text of the session's newest assistant message with a Discord block, or null; a later reply without one, such as a saved note, does not hide it. */
-  newestReply(sessionId: string): Promise<string | null>;
+  /**
+   * The text of the session's newest assistant message with a Discord block written since the round started, or null; a later reply
+   * without one, such as a saved note, does not hide it. A reused session keeps the blocks of earlier rounds, which are not this round's.
+   */
+  newestReply(sessionId: string, since: Date): Promise<string | null>;
   /** The names of the skills installed where the sessions read them. */
   skills(): Promise<string[]>;
   /** The folder a ticket's review screenshots are uploaded from; null when the key is not one of this DOCK's blackboard tickets. */
@@ -739,7 +742,7 @@ export class AutoReview {
    * waits for the skill, so an owner's edit is never overwritten and goes out as it is. False while it waits.
    */
   private async takeSkillMessage(record: AutoReviewRecord, settings: AutoReviewSettings): Promise<boolean> {
-    const block = parseDiscordBlock(record.sessionId ? await this.deps.newestReply(record.sessionId) : null);
+    const block = parseDiscordBlock(record.sessionId ? await this.deps.newestReply(record.sessionId, record.startedAt) : null);
     const marker = record.postText?.split('\n').pop() ?? '';
     const now = this.deps.now().getTime();
     if (block && textDisagrees(block.body, marker)) {

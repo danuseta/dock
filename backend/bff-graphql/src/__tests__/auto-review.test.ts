@@ -880,6 +880,20 @@ test('the marker carries the ledger verdict; a skill post waits at least a minut
   assert.strictEqual(markerVerdict({ key: 'QRD-1473', verdict: 'approve', findings: [finding('non-blocking', 'x')] } as unknown as Orchestration), 'Approve with comments · 0 blocker');
 });
 
+test('the skill message is read only from the round, so a reused session never posts the text of an earlier round', async () => {
+  const w = world({ rows: [row({ url: THREAD })] });
+  w.deps.settings = async () => ({ ...SKILL_SETTINGS, postDelayMinutes: 0 });
+  await w.review.tick();
+  await w.review.ledger(verdict({ verdict: 'approve', findings: [] } as Partial<Orchestration>));
+  const record = w.records[0];
+  const asked: Date[] = [];
+  w.deps.newestReply = async (_sessionId, since) => { asked.push(since); return null; };
+  w.deps.now = at(1);
+  await w.review.tick();
+  assert.deepStrictEqual(asked, [record.startedAt]);
+  assert.notStrictEqual(record.postDetail, 'Review text and verdict disagree');
+});
+
 test('a skill message that says no blocker over a request-change verdict, or blockers over an approve, is held with one push until the owner edits it', async () => {
   const w = world({ rows: [row({ url: THREAD })] });
   w.deps.settings = async () => ({ ...SKILL_SETTINGS, postDelayMinutes: 0 });
