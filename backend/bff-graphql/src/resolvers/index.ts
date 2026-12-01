@@ -34,7 +34,7 @@ import { discordGateway, discordReader } from '../integrations/discord-reader-li
 import { isTeamChannel } from '../integrations/discord-team';
 import { ChannelInputError, channelStore, isChannelKind, threadService, withJira } from '../integrations/discord-threads';
 import { DiscordReaderError, ROW_VERSION } from '../integrations/discord-reader';
-import { HOLD_NEW_SPRINT_KEY, OpsRulesInputError, STATUS_AFTER_MERGE_KEY, WORKTREE_MERGED_KEY, parseHoldNewSprint, parseStatusAfterMerge, parseWorktreeMerged, readHoldNewSprint, readStatusAfterMerge, readWorktreeMerged } from '../integrations/ops-rules';
+import { HOLD_NEW_SPRINT_KEY, OpsRulesInputError, STATUS_AFTER_MERGE_KEY, UAT_BUG_FIX_KEY, WORKTREE_MERGED_KEY, parseHoldNewSprint, parseStatusAfterMerge, parseUatBugFix, parseWorktreeMerged, readHoldNewSprint, readStatusAfterMerge, readUatBugFix, readWorktreeMerged } from '../integrations/ops-rules';
 import { ResourcesInputError } from '../integrations/workspace-resources';
 import { workspaceResources } from '../integrations/workspace-resources-live';
 import { qaQueueService } from '../integrations/qa-queue-live';
@@ -510,11 +510,12 @@ export const resolvers = {
       return { lines, prompt: sousStartPrompt(key?.trim().toUpperCase() || 'QRD-…', null, lines) };
     },
     opsRules: async () => {
-      const rows = new Map((await storageService.getSettingValues([STATUS_AFTER_MERGE_KEY, WORKTREE_MERGED_KEY, HOLD_NEW_SPRINT_KEY])).map((row) => [row.key, row.value]));
+      const rows = new Map((await storageService.getSettingValues([STATUS_AFTER_MERGE_KEY, WORKTREE_MERGED_KEY, HOLD_NEW_SPRINT_KEY, UAT_BUG_FIX_KEY])).map((row) => [row.key, row.value]));
       return {
         statusAfterMerge: JSON.stringify(readStatusAfterMerge(rows.get(STATUS_AFTER_MERGE_KEY))),
         worktreeMerged: JSON.stringify(readWorktreeMerged(rows.get(WORKTREE_MERGED_KEY))),
         holdNewSprint: JSON.stringify(readHoldNewSprint(rows.get(HOLD_NEW_SPRINT_KEY))),
+        uatBugFix: JSON.stringify(readUatBugFix(rows.get(UAT_BUG_FIX_KEY))),
       };
     },
     sprintStart: (_: unknown, { sprint }: { sprint?: string | null }) => orchestratorCron.sprintStart(sprint),
@@ -960,6 +961,7 @@ export const resolvers = {
     setStatusAfterMerge: (_: unknown, { value }: { value: string }) => saveOpsRule(STATUS_AFTER_MERGE_KEY, value, parseStatusAfterMerge),
     setWorktreeMerged: (_: unknown, { value }: { value: string }) => saveOpsRule(WORKTREE_MERGED_KEY, value, parseWorktreeMerged),
     setHoldNewSprint: (_: unknown, { value }: { value: string }) => saveOpsRule(HOLD_NEW_SPRINT_KEY, value, parseHoldNewSprint),
+    setUatBugFix: (_: unknown, { value }: { value: string }) => saveOpsRule(UAT_BUG_FIX_KEY, value, parseUatBugFix),
     startSprintWork: (_: unknown, { sprint }: { sprint: string }) => {
       requireAgentControls();
       return orchestratorCron.startSprintWork(sprint).catch((error) => {
@@ -1533,6 +1535,7 @@ export const protectedMutations = [
   'setStatusAfterMerge',
   'setWorktreeMerged',
   'setHoldNewSprint',
+  'setUatBugFix',
   'startSprintWork',
   'stopWorktreeServers',
   'cancelAutoReviewPost',

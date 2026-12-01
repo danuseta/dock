@@ -299,6 +299,7 @@ test('🛡️ [BFF GraphQL] Schema & Resolver Integrity Verification', async (t)
       'setTicketManual',
       'setTicketSousFlow',
       'setTicketWorkOrder',
+      'setUatBugFix',
       'setWorktreeMerged',
       'sprintDriftAction',
       'sprintPlanEdgeAction',

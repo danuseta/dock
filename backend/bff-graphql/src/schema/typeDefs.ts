@@ -2045,6 +2045,8 @@ export const typeDefs = gql`
     worktreeMerged: String!
     "{ enabled }: the cron takes no ticket of a new sprint until the owner starts its work."
     holdNewSprint: String!
+    "{ enabled, postDiscord }: a REVISION QA comment in UAT BUG / Improvement goes to the Task session, and its fix PR to Discord."
+    uatBugFix: String!
   }
 
   "A ticket in the Start sprint work preview. orderSource is owner, jira or null (the ticket number decides)."
@@ -3294,6 +3296,8 @@ export const typeDefs = gql`
     setWorktreeMerged(value: String!): String!
     "Saves the hold-new-sprint rule JSON after validation and returns it normalized; an empty string resets it."
     setHoldNewSprint(value: String!): String!
+    "Saves the UAT bug fix rule JSON after validation and returns it normalized; an empty string resets it."
+    setUatBugFix(value: String!): String!
     "Start sprint work: the cron may take the sprint's tickets from now on."
     startSprintWork(sprint: String!): SprintStart!
     "SIGTERM to the dev servers left running in the ticket's worktrees; refused while it is In Progress. Returns how many were told to stop."

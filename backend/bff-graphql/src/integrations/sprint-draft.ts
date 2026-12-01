@@ -598,7 +598,8 @@ function segments(content: unknown[]): unknown[][] {
   return parts;
 }
 
-function adfLines(node: any, out: string[] = []): string[] {
+/** The text lines of an ADF node: one per text block, split at hard breaks. */
+export function adfLines(node: any, out: string[] = []): string[] {
   if (!node || typeof node !== 'object') return out;
   if (TEXT_BLOCKS.has(node.type)) {
     for (const part of segments(Array.isArray(node.content) ? node.content : [])) out.push(part.map(inlineText).join(''));
