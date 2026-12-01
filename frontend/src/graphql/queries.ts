@@ -1953,13 +1953,19 @@ export const WORKSPACE_DELETE = gql`
 
 export const GET_OPS_RULES = gql`
   query GetOpsRules {
-    opsRules { statusAfterMerge worktreeMerged holdNewSprint }
+    opsRules { statusAfterMerge worktreeMerged holdNewSprint uatBugFix }
   }
 `;
 
 export const SET_HOLD_NEW_SPRINT = gql`
   mutation SetHoldNewSprint($value: String!) {
     setHoldNewSprint(value: $value)
+  }
+`;
+
+export const SET_UAT_BUG_FIX = gql`
+  mutation SetUatBugFix($value: String!) {
+    setUatBugFix(value: $value)
   }
 `;
 

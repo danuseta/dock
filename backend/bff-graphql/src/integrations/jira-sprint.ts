@@ -370,12 +370,12 @@ export class JiraSprintClient {
   }
 
   /** The ticket's comments, oldest first, as Jira returned their bodies. */
-  async comments(key: string): Promise<Array<{ created: string; body: unknown }>> {
-    const comments: Array<{ created: string; body: unknown }> = [];
+  async comments(key: string): Promise<Array<{ id: string; created: string; body: unknown }>> {
+    const comments: Array<{ id: string; created: string; body: unknown }> = [];
     for (let startAt = 0; startAt < 1000; ) {
       const page = await this.http.get(`/rest/api/3/issue/${encodeURIComponent(key)}/comment`, { startAt, maxResults: PAGE_SIZE, orderBy: 'created' });
       const values = page?.comments || [];
-      comments.push(...values.map((comment: any) => ({ created: String(comment.created ?? ''), body: comment.body ?? null })));
+      comments.push(...values.map((comment: any) => ({ id: String(comment.id ?? ''), created: String(comment.created ?? ''), body: comment.body ?? null })));
       if (!values.length || startAt + values.length >= (page.total ?? 0)) return comments;
       startAt += values.length;
     }

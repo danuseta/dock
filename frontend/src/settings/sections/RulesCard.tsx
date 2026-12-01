@@ -1,13 +1,13 @@
 import { useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client';
 import { AlertTriangle, Lock } from 'lucide-react';
-import { GET_OPS_RULES, GET_ORCHESTRATOR_CRON_SETTINGS, SET_HOLD_NEW_SPRINT, SET_STATUS_AFTER_MERGE, SET_WORKTREE_MERGED } from '../../graphql/queries';
+import { GET_OPS_RULES, GET_ORCHESTRATOR_CRON_SETTINGS, SET_HOLD_NEW_SPRINT, SET_STATUS_AFTER_MERGE, SET_UAT_BUG_FIX, SET_WORKTREE_MERGED } from '../../graphql/queries';
 import { UPDATE_ORCHESTRATOR_CRON_SETTINGS } from '../../graphql/mutations';
 import { Button, Checkbox, Input, Select } from '../../components/ui';
 import { cn } from '../../lib/cn';
 import {
-  NEXT_STATUSES, readCronRules, readHoldNewSprint, readStatusAfterMerge, readWorktreeMerged, withCronRules,
-  type BlockedManualMode, type CronRules, type StatusAfterMerge, type WorktreeMerged, type WorktreeMode,
+  NEXT_STATUSES, readCronRules, readHoldNewSprint, readStatusAfterMerge, readUatBugFix, readWorktreeMerged, withCronRules,
+  type BlockedManualMode, type CronRules, type StatusAfterMerge, type UatBugFix, type WorktreeMerged, type WorktreeMode,
 } from '../../lib/opsRules';
 import { SettingRow, SettingsCard } from '../SettingsParts';
 
@@ -29,25 +29,28 @@ const WORKTREE_HELP: Record<WorktreeMode, string> = {
  */
 export const RulesCard = ({ scope = 'all', onOpenWorktrees }: { scope?: 'all' | 'merge'; onOpenWorktrees?: () => void }) => {
   const all = scope === 'all';
-  const { data: opsData, loading: opsLoading } = useQuery<{ opsRules: { statusAfterMerge: string; worktreeMerged: string; holdNewSprint: string } }>(GET_OPS_RULES, { fetchPolicy: 'cache-and-network' });
+  const { data: opsData, loading: opsLoading } = useQuery<{ opsRules: { statusAfterMerge: string; worktreeMerged: string; holdNewSprint: string; uatBugFix: string } }>(GET_OPS_RULES, { fetchPolicy: 'cache-and-network' });
   const { data: cronData, loading: cronLoading } = useQuery<{ orchestratorCronSettings: { config: string } }>(GET_ORCHESTRATOR_CRON_SETTINGS, { fetchPolicy: 'cache-and-network', skip: !all });
   const [saveStatus, statusSaving] = useMutation(SET_STATUS_AFTER_MERGE, { refetchQueries: [GET_OPS_RULES], awaitRefetchQueries: true });
   const [saveWorktree, worktreeSaving] = useMutation(SET_WORKTREE_MERGED, { refetchQueries: [GET_OPS_RULES], awaitRefetchQueries: true });
   const [saveHold, holdSaving] = useMutation(SET_HOLD_NEW_SPRINT, { refetchQueries: [GET_OPS_RULES], awaitRefetchQueries: true });
+  const [saveUatBug, uatBugSaving] = useMutation(SET_UAT_BUG_FIX, { refetchQueries: [GET_OPS_RULES], awaitRefetchQueries: true });
   const [saveCron, cronSaving] = useMutation(UPDATE_ORCHESTRATOR_CRON_SETTINGS, { refetchQueries: [GET_ORCHESTRATOR_CRON_SETTINGS], awaitRefetchQueries: true });
   const [error, setError] = useState<string | null>(null);
   const status = readStatusAfterMerge(opsData?.opsRules.statusAfterMerge);
   const worktree = readWorktreeMerged(opsData?.opsRules.worktreeMerged);
   const hold = readHoldNewSprint(opsData?.opsRules.holdNewSprint);
+  const uatBug = readUatBugFix(opsData?.opsRules.uatBugFix);
   const config = cronData?.orchestratorCronSettings.config ?? null;
   const cron = readCronRules(config);
-  const busy = opsLoading || (all && cronLoading) || statusSaving.loading || worktreeSaving.loading || holdSaving.loading || cronSaving.loading;
+  const busy = opsLoading || (all && cronLoading) || statusSaving.loading || worktreeSaving.loading || holdSaving.loading || uatBugSaving.loading || cronSaving.loading;
 
   const store = (work: () => Promise<unknown>) => {
     setError(null);
     work().catch((failure: unknown) => setError(errorText(failure)));
   };
   const setStatus = (next: Partial<StatusAfterMerge>) => store(() => saveStatus({ variables: { value: JSON.stringify({ ...status, ...next }) } }));
+  const setUatBug = (next: Partial<UatBugFix>) => store(() => saveUatBug({ variables: { value: JSON.stringify({ ...uatBug, ...next }) } }));
   const setWorktree = (next: Partial<WorktreeMerged>) => store(() => saveWorktree({ variables: { value: JSON.stringify({ ...worktree, ...next }) } }));
   const setCron = (next: Partial<CronRules>) => config && store(() => saveCron({ variables: { config: withCronRules(config, next) } }));
   const nextOptions = [...new Set([...NEXT_STATUSES, status.next])].map((value) => ({ value, label: `PR Review → ${value}` }));
@@ -77,6 +80,12 @@ export const RulesCard = ({ scope = 'all', onOpenWorktrees }: { scope?: 'all' | 
       <SettingRow label="Also run on laptop DOCK" help="Usually only the workspace DOCK. When both are on, the Jira status is checked again before the move, so the ticket does not move twice.">
         <label className="flex items-center gap-2 text-sm"><Checkbox checked={status.laptop} disabled={busy || !status.enabled} onChange={(event) => setStatus({ laptop: event.target.checked })} />On for laptop</label>
       </SettingRow>
+      {all && <SettingRow label="UAT bug to Task session" help="A REVISION QA comment on your ticket in UAT BUG / Improvement goes to its Task session, which fixes valid TCs in a new fix PR. DOCK never merges.">
+        <label className="flex items-center gap-2 text-sm"><Checkbox checked={uatBug.enabled} disabled={busy} onChange={(event) => setUatBug({ enabled: event.target.checked })} />Send</label>
+      </SettingRow>}
+      {all && <SettingRow label="Post UAT Fix to Discord" help="The fix PR is posted as a new [UAT Fix] thread in the PR forum, with -1 for one approval.">
+        <label className="flex items-center gap-2 text-sm"><Checkbox checked={uatBug.postDiscord} disabled={busy || !uatBug.enabled} onChange={(event) => setUatBug({ postDiscord: event.target.checked })} />Post</label>
+      </SettingRow>}
       {all && <SettingRow label="Worktree merged" help="What DOCK does with worktrees whose ticket is merged.">
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Worktree merged">

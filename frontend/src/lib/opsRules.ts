@@ -6,6 +6,7 @@ export interface WorktreeMerged { mode: WorktreeMode; days: number }
 export type BlockedManualMode = 'tell' | 'stop' | 'off';
 export interface CronRules { blockedManual: BlockedManualMode; stackedAllowed: boolean }
 export interface HoldNewSprint { enabled: boolean }
+export interface UatBugFix { enabled: boolean; postDiscord: boolean }
 
 export const DEFAULT_STATUS_AFTER_MERGE: StatusAfterMerge = { enabled: true, next: 'UAT MERGED', ignoreDocsSync: true, laptop: false };
 export const DEFAULT_WORKTREE_MERGED: WorktreeMerged = { mode: 'auto', days: 1 };
@@ -50,4 +51,10 @@ export function readCronRules(configJson: string | null | undefined): CronRules 
 /** The saved cron config with the Aturan fields changed and every other field as it was. */
 export function withCronRules(configJson: string, rules: Partial<CronRules>): string {
   return JSON.stringify({ ...object(configJson), ...rules });
+}
+
+/** Both parts are on unless the owner turned them off. */
+export function readUatBugFix(json: string | null | undefined): UatBugFix {
+  const value = object(json);
+  return { enabled: value.enabled !== false, postDiscord: value.postDiscord !== false };
 }

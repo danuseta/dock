@@ -17,6 +17,7 @@ import { autoReview } from './integrations/auto-review-live';
 import { reviewFindings } from './integrations/review-findings-live';
 import { qaAuto, qaPruneVideos } from './integrations/qa-local-live';
 import { uatMerged } from './integrations/uat-merged';
+import { uatBugFix } from './integrations/uat-bug-live';
 import { sprintDraftService } from './integrations/sprint-draft-live';
 import { worktrees } from './integrations/worktrees-live';
 import { autoBroadcast } from './integrations/broadcast';
@@ -86,6 +87,8 @@ export async function startServer(): Promise<void> {
         await orchestratorService.syncJira(dockMode(), tickets);
         // The laptop DOCK moves tickets only when Settings › Sous flow › Aturan says so; statusNow keeps it to one move.
         await uatMerged.tick(tickets, dockMode()).catch((error) => console.error('[UatMerged]', error));
+        // A REVISION QA comment on a ticket in UAT BUG / Improvement goes to its Task session, on the workspace DOCK only.
+        await uatBugFix.tick(tickets, dockMode()).catch((error) => console.error('[UatBugFix]', error));
         // Tickets added to a sprint after its draft was loaded join the draft once an hour, on the planner's DOCK only.
         await sprintDraftService.refreshNewTickets().catch((error) => console.warn('[SprintDraft] refresh failed:', error instanceof Error ? error.message : 'unknown error'));
       })
