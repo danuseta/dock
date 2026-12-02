@@ -714,3 +714,149 @@ model SprintDraftVisual {
 
   @@index([sprint])
 }
+
+/// One Duet (lead agent) per developer on this DOCK.
+model DuetSession {
+  id            String    @id @default(uuid())
+  developer     String    @unique
+  chatSessionId String?
+  /// WIB date (YYYY-MM-DD) the chat session was opened for; a new day opens a new session with the handoff.
+  sessionDate   String?
+  paused        Boolean   @default(false)
+  handoff       String?
+  handoffAt     DateTime?
+  seenAt        DateTime?
+  lastWakeAt    DateTime?
+  /// WIB date the turn count is for; Duet stops at the daily cap.
+  turnsDay      String?
+  turns         Int       @default(0)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+}
+
+model DuetEvent {
+  id            String    @id @default(uuid())
+  developer     String
+  /// GitHub | Jira | Discord | Session | QA | Machine | You | Duet
+  source        String
+  kind          String
+  ticketKey     String?
+  summary       String
+  payload       String?
+  dedupKey      String    @unique
+  /// Only for the DOCK lead (teammate review requests): never planned by Duet.
+  forLead       Boolean   @default(false)
+  receivedAt    DateTime  @default(now())
+  /// Reminders Duet set for itself.
+  dueAt         DateTime?
+  readAt        DateTime?
+  turnMessageId Int?
+
+  @@index([developer, readAt])
+  @@index([dueAt])
+}
+
+model DuetPlanItem {
+  id         String   @id @default(uuid())
+  developer  String
+  date       String
+  position   Int
+  /// Fix UAT | QA | Merge | Waiting | Fix | Follow-up
+  kind       String
+  ticketKey  String?
+  title      String
+  why        String   @default("")
+  after      String?
+  /// heavy | light
+  weight     String   @default("heavy")
+  /// running | queued | blocked | done
+  state      String   @default("queued")
+  locked     Boolean  @default(false)
+  session    String?
+  sessionId  String?
+  gate       String?
+  mergeOrder Int?
+  mergeText  String?
+  removed    Boolean  @default(false)
+  /// duet | developer
+  updatedBy  String   @default("duet")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([developer, date, position])
+}
+
+model DuetMessage {
+  id        String   @id @default(uuid())
+  developer String
+  /// duet | user
+  role      String
+  /// info | important | need-you
+  level     String   @default("info")
+  text      String
+  /// JSON array of { id, label, primary, href?, op? }
+  actions   String?
+  resolved  String?
+  /// Set by DOCK on the message it built after an impact hit: its merge runs with the impact override.
+  override  String?
+  at        DateTime @default(now())
+
+  @@index([developer, at])
+}
+
+/// "Duet did on its own": what it saw, what it did, how it ended.
+model DuetAction {
+  id        String   @id @default(uuid())
+  developer String
+  at        DateTime @default(now())
+  source    String
+  saw       String
+  did       String
+  result    String
+  ticketKey String?
+  jobId     String?
+
+  @@index([developer, at])
+}
+
+model DuetDecision {
+  id         String    @id @default(uuid())
+  developer  String
+  ticketKey  String?
+  question   String
+  /// JSON string[]
+  choices    String    @default("[]")
+  answer     String?
+  answeredAt DateTime?
+  validUntil DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([developer, answeredAt])
+}
+
+model ConductorJob {
+  id         String    @id @default(uuid())
+  /// task | qa | resume | merge | status | jira-comment | discord-post | guess | notify
+  kind       String
+  ticketKey  String?
+  /// heavy | qa | light
+  weight     String    @default("light")
+  /// queued | held | running | done | failed | dropped
+  state      String    @default("queued")
+  holdReason String?
+  /// "Heavy 1" | "QA sandbox 2" | null for light jobs
+  slot       String?
+  payload    String    @default("{}")
+  dedupKey   String?   @unique
+  planItemId String?
+  sessionId  String?
+  attempts   Int       @default(0)
+  result     String?
+  createdAt  DateTime  @default(now())
+  startedAt  DateTime?
+  finishedAt DateTime?
+  updatedAt  DateTime  @updatedAt
+
+  @@index([state, createdAt])
+  @@index([ticketKey, kind])
+}

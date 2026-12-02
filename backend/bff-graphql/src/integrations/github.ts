@@ -237,6 +237,14 @@ export class GitHubClient {
     await this.client.post(`/repos/${owner}/${repo}/pulls/${pullNumber}/reviews`, { event: 'APPROVE' });
   }
 
+  /** Merges a pull request at the head SHA the gate saw; GitHub's refusal comes back as the message, never a throw. */
+  async mergePullRequest(owner: string, repo: string, pullNumber: number, method: 'merge' | 'squash' | 'rebase', sha: string): Promise<{ merged: boolean; message: string }> {
+    const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${encodeURIComponent(String(pullNumber))}/merge`;
+    const response = await this.client.put(path, { merge_method: method, sha }, { validateStatus: () => true });
+    const merged = response.status >= 200 && response.status < 300 && response.data?.merged === true;
+    return { merged, message: String(response.data?.message ?? (merged ? 'merged' : `GitHub answered ${response.status}`)) };
+  }
+
   /** Marks a draft pull request ready for review (GraphQL only); false when it was not a draft. */
   async markReadyForReview(owner: string, repo: string, pullNumber: number): Promise<boolean> {
     const { data } = await this.client.get(`/repos/${owner}/${repo}/pulls/${pullNumber}`);

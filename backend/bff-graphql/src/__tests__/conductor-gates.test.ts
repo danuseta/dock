@@ -1,0 +1,144 @@
+import assert from 'node:assert';
+import test from 'node:test';
+import { ConductorGates, prSide, wibStamp, type ConductorGatesDeps, type ImpactResult, type PullLive, type TicketPull } from '../integrations/conductor-gates';
+import { GitHubClient } from '../integrations/github';
+import type { PullRequestSignal } from '../integrations/pr-signals';
+import type { QaRun } from '../integrations/qa-local';
+
+const BE = 'https://github.com/qonekid/ms-admin-worker-backend/pull/1552';
+const FE = 'https://github.com/qonekid/ms-client-dashboard-frontend/pull/1348';
+const OTHER_BE = 'https://github.com/qonekid/ms-admin-worker-backend/pull/1568';
+
+const ticketPull = (url: string, status: string): TicketPull => {
+  const [, owner, repo, number] = /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(url)!;
+  return { url, status, owner, repo, number: Number(number) };
+};
+
+const run = (over: Partial<QaRun> = {}): QaRun => ({
+  key: 'QRD-1', runId: '20261202T040000Z', state: 'done', step: 'judge', steps: [], tcs: [], verdict: 'LOLOS', rule: null, followsFe: null, smoke: false,
+  passed: 5, failed: 0, blocked: 0, error: null, startedAt: '2026-12-02T04:00:00.000Z', updatedAt: null, finishedAt: null, ...over,
+});
+
+function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; live?: Record<string, Partial<PullLive>>; signal?: Record<string, PullRequestSignal>; conflict?: string[]; blockers?: string[]; impact?: ImpactResult; latest?: QaRun | null; deployed?: boolean; complete?: boolean } = {}) {
+  const pulls = over.pulls ?? { 'QRD-1': [ticketPull(BE, 'open'), ticketPull(FE, 'open')] };
+  const deps: ConductorGatesDeps = {
+    ticketPulls: async (key) => ({ prs: pulls[key] ?? [], complete: over.complete ?? true }),
+    owners: async () => over.owners ?? ['qonekid'],
+    pull: async (owner, repo, number) => {
+      const url = `https://github.com/${owner}/${repo}/pull/${number}`;
+      const listed = Object.values(pulls).flat().find((pr) => pr.url === url);
+      return { state: listed?.status === 'merged' ? 'merged' : 'open', draft: false, headSha: `sha-${number}`, mergedAt: listed?.status === 'merged' ? '2026-12-02T03:14:00.000Z' : null, ...over.live?.[url] };
+    },
+    conflict: async (owner, repo, number) => (over.conflict ?? []).includes(`https://github.com/${owner}/${repo}/pull/${number}`),
+    signal: async (owner, repo, number) => over.signal?.[`https://github.com/${owner}/${repo}/pull/${number}`] ?? { checks: 'passing', reviewDecision: 'approved' },
+    blockers: async () => over.blockers ?? [],
+    impact: async () => over.impact ?? { status: 'pass', hits: [] },
+    latestRun: () => (over.latest === undefined ? run() : over.latest),
+    deployed: async () => ({ ready: over.deployed ?? true, summary: over.deployed === false ? 'ms-admin-worker-backend#1552 deploying' : 'deployed' }),
+    ignoreDocsSync: async () => true,
+    isDocsSync: (pull) => /docs-sync/.test(pull.headBranch ?? ''),
+  };
+  return new ConductorGates(deps);
+}
+
+test('BE or FE from the repository name; an unknown repository has no side', () => {
+  assert.strictEqual(prSide(BE), 'be');
+  assert.strictEqual(prSide(FE), 'fe');
+  assert.strictEqual(prSide('https://github.com/qonekid/qonflo-chat-widget/pull/1'), 'fe');
+  assert.strictEqual(prSide('https://github.com/qonekid/ms-admin-cf-backend/pull/1'), 'be');
+  assert.strictEqual(prSide('https://github.com/qonekid/wastaging/pull/1'), null);
+  assert.strictEqual(prSide('not a link'), null);
+  assert.strictEqual(prSide('ms-admin-worker-backend'), 'be', 'a bare repository name');
+  assert.strictEqual(prSide('qonekid/ms-client-dashboard-frontend'), 'fe');
+  assert.strictEqual(prSide('https://github.com/qonekid/../ms-admin-worker-backend/pull/1'), null);
+});
+
+test('merge gate: a link outside the ticket, outside the Settings owners, or with odd characters is refused', async () => {
+  assert.deepStrictEqual(await world().mergeGate('QRD-1', [OTHER_BE]), { ok: false, reason: 'ms-admin-worker-backend #1568 is not a pull request of QRD-1' });
+  const evil = 'https://github.com/evil/ms-admin-worker-backend/pull/1552';
+  assert.strictEqual((await world({ pulls: { 'QRD-1': [ticketPull(evil, 'open')] } }).mergeGate('QRD-1', [evil])).reason, 'evil/ms-admin-worker-backend is outside the GitHub owners set in Settings');
+  assert.strictEqual((await world({ complete: false }).mergeGate('QRD-1', [BE, FE])).reason, 'could not read every pull request of QRD-1');
+  assert.match((await world().mergeGate('QRD-1', ['https://github.com/qonekid/ms-admin%2fworker-backend/pull/1'])).reason!, /^not a pull request link/);
+  assert.match((await world().mergeGate('QRD-1', ['https://github.com/../ms-admin-worker-backend/pull/1'])).reason!, /^not a pull request link/);
+  assert.strictEqual((await world().mergeGate('QRD-1', [`${BE}/files`, FE])).ok, true, 'a /files link is the same pull request');
+});
+
+test('merge gate: BE then FE when every pull request is green and approved', async () => {
+  const result = await world().mergeGate('QRD-1', [FE, BE]);
+  assert.strictEqual(result.ok, true);
+  assert.deepStrictEqual((result.detail as { order: Array<{ url: string; headSha: string }> }).order.map((pull) => [pull.url, pull.headSha]), [[BE, 'sha-1552'], [FE, 'sha-1348']]);
+});
+
+test('merge gate: an FE pull request is held while its BE is open and not in the merge', async () => {
+  assert.deepStrictEqual(await world().mergeGate('QRD-1', [FE]), { ok: false, reason: 'FE waits for BE #1552' });
+});
+
+test('merge gate: an FE pull request is held while a blocker ticket still has its BE open', async () => {
+  const gates = world({ pulls: { 'QRD-1': [ticketPull(FE, 'open')], 'QRD-2': [ticketPull(OTHER_BE, 'open')] }, blockers: ['QRD-2'] });
+  assert.deepStrictEqual(await gates.mergeGate('QRD-1', [FE]), { ok: false, reason: 'FE waits for BE QRD-2 #1568' });
+  const viaDepends = world({ pulls: { 'QRD-1': [ticketPull(FE, 'open')], 'QRD-3': [ticketPull(OTHER_BE, 'open')] } });
+  assert.strictEqual((await viaDepends.mergeGate('QRD-1', [FE], { dependsOn: ['QRD-3'] })).reason, 'FE waits for BE QRD-3 #1568');
+  const merged = world({ pulls: { 'QRD-1': [ticketPull(FE, 'open')], 'QRD-2': [ticketPull(OTHER_BE, 'merged')] }, blockers: ['QRD-2'] });
+  assert.strictEqual((await merged.mergeGate('QRD-1', [FE])).ok, true);
+});
+
+test('merge gate: failing or pending checks, no approval, a conflict or a draft hold the merge', async () => {
+  assert.strictEqual((await world({ signal: { [BE]: { checks: 'failing', reviewDecision: 'approved' } } }).mergeGate('QRD-1', [BE, FE])).reason, 'CI failing on BE #1552');
+  assert.strictEqual((await world({ signal: { [FE]: { checks: 'pending', reviewDecision: 'approved' } } }).mergeGate('QRD-1', [BE, FE])).reason, 'CI pending on FE #1348');
+  assert.strictEqual((await world({ signal: { [BE]: { checks: 'passing', reviewDecision: 'none' } } }).mergeGate('QRD-1', [BE, FE])).reason, 'BE #1552 is not approved');
+  assert.strictEqual((await world({ conflict: [FE] }).mergeGate('QRD-1', [BE, FE])).reason, 'FE #1348 has a conflict');
+  assert.strictEqual((await world({ live: { [BE]: { draft: true } } }).mergeGate('QRD-1', [BE, FE])).reason, 'BE #1552 is a draft');
+});
+
+test('merge gate: an impact hit holds; Merge anyway skips only the impact check; unknown impact holds', async () => {
+  const hit: ImpactResult = { status: 'hit', hits: [{ ticketKey: 'QRD-1583', files: ['src/a.ts'], acLines: ['AC 2'] }] };
+  assert.strictEqual((await world({ impact: hit }).mergeGate('QRD-1', [BE, FE])).reason, 'impact QRD-1583');
+  assert.strictEqual((await world({ impact: hit }).mergeGate('QRD-1', [BE, FE], { override: 'impact' })).ok, true);
+  assert.strictEqual((await world({ impact: hit, signal: { [BE]: { checks: 'failing', reviewDecision: 'approved' } } }).mergeGate('QRD-1', [BE, FE], { override: 'impact' })).reason, 'CI failing on BE #1552', 'the override never skips CI');
+  assert.strictEqual((await world({ impact: { status: 'unknown', hits: [] } }).mergeGate('QRD-1', [BE, FE])).reason, 'impact check could not run');
+});
+
+test('merge gate: an unknown side or no pull request holds and asks', async () => {
+  assert.match((await world().mergeGate('QRD-1', ['https://github.com/qonekid/wastaging/pull/9'])).reason!, /cannot tell whether wastaging #9 is BE or FE/);
+  assert.strictEqual((await world().mergeGate('QRD-1', [])).reason, 'no pull request to merge');
+});
+
+test('status gate: UAT MERGED needs every counted pull request merged', async () => {
+  assert.deepStrictEqual(await world().statusGate('QRD-1', 'UAT MERGED'), { ok: false, reason: 'BE #1552 is not merged' });
+  const done = world({ pulls: { 'QRD-1': [ticketPull(BE, 'merged'), ticketPull(FE, 'merged'), { ...ticketPull(OTHER_BE, 'open'), headBranch: 'docs-sync/x' }] } });
+  assert.deepStrictEqual(await done.statusGate('QRD-1', 'uat merged'), { ok: true, reason: null }, 'a docs-sync pull request does not count');
+  assert.strictEqual((await world({ complete: false }).statusGate('QRD-1', 'UAT MERGED')).reason, 'could not read every pull request');
+  assert.strictEqual((await world().statusGate('QRD-1', 'Done')).reason, 'Done is not a status Duet may move to');
+});
+
+test('status gate: UAT CHECK needs a finished LOLOS run that started after the last merge, deployed', async () => {
+  const merged = { 'QRD-1': [ticketPull(BE, 'merged'), ticketPull(FE, 'merged')] };
+  assert.deepStrictEqual(await world({ pulls: merged }).statusGate('QRD-1', 'UAT CHECK'), { ok: true, reason: null });
+  assert.strictEqual((await world({ pulls: merged, latest: run({ verdict: 'REVISION' }) }).statusGate('QRD-1', 'UAT CHECK')).reason, 'latest QA run is REVISION');
+  assert.strictEqual((await world({ pulls: merged, latest: run({ startedAt: '2026-12-01T02:10:00.000Z' }) }).statusGate('QRD-1', 'UAT CHECK')).reason, 'latest QA run 01 Dec 09:10 is older than merge 02 Dec 10:14');
+  assert.strictEqual((await world({ pulls: merged, latest: run({ smoke: true }) }).statusGate('QRD-1', 'UAT CHECK')).reason, 'latest QA run is a smoke run');
+  assert.strictEqual((await world({ pulls: merged, latest: run({ state: 'running' }) }).statusGate('QRD-1', 'UAT CHECK')).reason, 'latest QA run is running');
+  assert.strictEqual((await world({ pulls: merged, latest: null }).statusGate('QRD-1', 'UAT CHECK')).reason, 'no QA run');
+  assert.match((await world({ pulls: merged, deployed: false }).statusGate('QRD-1', 'UAT CHECK')).reason!, /^not deployed to UAT/);
+  assert.deepStrictEqual(await world({ pulls: merged, deployed: false }).statusGate('QRD-1', 'Ready for Production'), { ok: true, reason: null }, 'RFP does not wait on the UAT deploy');
+});
+
+test('last merge time is the newest merged_at; WIB stamps read as day, month and time', async () => {
+  const gates = world({ pulls: { 'QRD-1': [ticketPull(BE, 'merged'), ticketPull(FE, 'merged')] }, live: { [FE]: { state: 'merged', mergedAt: '2026-12-02T05:00:00.000Z' } } });
+  assert.strictEqual((await gates.lastMergeAt('QRD-1'))!.toISOString(), '2026-12-02T05:00:00.000Z');
+  assert.strictEqual(await world().lastMergeAt('QRD-1'), null);
+  assert.strictEqual(wibStamp(Date.parse('2026-12-01T02:10:00.000Z')), '01 Dec 09:10');
+});
+
+test('mergePullRequest sends the merge method and the head SHA, and returns GitHub refusals as the message', async () => {
+  const client = new GitHubClient('pat');
+  const calls: Array<{ url: string; body: unknown }> = [];
+  let answer = { status: 200, data: { merged: true, message: 'Pull Request successfully merged' } };
+  (client as unknown as { client: unknown }).client = { put: async (url: string, body: unknown) => { calls.push({ url, body }); return answer; } };
+  assert.deepStrictEqual(await client.mergePullRequest('o', 'r', 5, 'squash', 'abc123'), { merged: true, message: 'Pull Request successfully merged' });
+  assert.deepStrictEqual(calls, [{ url: '/repos/o/r/pulls/5/merge', body: { merge_method: 'squash', sha: 'abc123' } }]);
+  await client.mergePullRequest('o/x', 'r?y', 5, 'merge', 'abc123');
+  assert.strictEqual(calls[1].url, '/repos/o%2Fx/r%3Fy/pulls/5/merge');
+  answer = { status: 409, data: { merged: false, message: 'Head branch was modified. Review and try the merge again.' } };
+  assert.deepStrictEqual(await client.mergePullRequest('o', 'r', 5, 'merge', 'old'), { merged: false, message: 'Head branch was modified. Review and try the merge again.' });
+});

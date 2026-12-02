@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { DuetGuess, quoteFound, stripHtml, type DuetGuessDeps, type GuessJob } from '../integrations/duet-guess';
+
+const AC = '- The list shows ten rows per page\n- An empty list shows   "No data yet"';
+const run = { key: 'QRD-1', decisions: [{ n: 2, status: 'GUESS', text: 'Ten rows per page' }] };
+
+function setup(over: Partial<DuetGuessDeps> = {}) {
+  const calls: string[] = [];
+  const deps: DuetGuessDeps = {
+    acText: async () => AC,
+    contractText: async () => ({ text: stripHtml('<p>Rows: <strong>ten</strong> per page.</p>'), id: '123', version: 4, title: 'Contract' }),
+    artifactText: async () => null,
+    run: async () => run,
+    confirm: async (_run, ns, auto) => { calls.push(`confirm:${ns.join(',')}:${auto}`); },
+    answerTicket: async (key, text) => { calls.push(`answer:${key}:${text.split('\n')[0]}`); },
+    askDeveloper: async (key, n, why) => { calls.push(`ask:${key}:${n}:${why}`); },
+    askChange: async (job, source) => { calls.push(`confirm-change:${job.n}:${source}`); },
+    ...over,
+  };
+  return { guess: new DuetGuess(deps), calls };
+}
+const job = (text: string, extra: Partial<GuessJob> = {}): GuessJob => ({ ticketKey: 'QRD-1', n: 2, answer: 'keep', text: null, quote: { source: 'ac', ref: 'QRD-1', text }, ...extra });
+
+describe('Duet GUESS answers', () => {
+  it('quote check normalises whitespace and quotes, needs a real substring', () => {
+    assert.ok(quoteFound(AC, 'an empty list shows "No data yet"'));
+    assert.ok(quoteFound(AC, '- The list shows ten rows'));
+    assert.equal(quoteFound(AC, 'The list shows twenty rows'), false);
+    assert.equal(quoteFound(AC, 'ten'), false);
+    assert.equal(quoteFound(null, 'The list shows ten rows'), false);
+  });
+
+  it('a quote absent from the AC asks the developer', async () => {
+    const t = setup();
+    const out = await t.guess.run(job('The list shows twenty rows per page'));
+    assert.equal(out.ok, false);
+    assert.match(out.result, /^No source for D-2/);
+    assert.deepEqual(t.calls, ['ask:QRD-1:2:the quote is not in ac QRD-1']);
+  });
+
+  it('a quote present in the AC confirms with "Duet: ac"', async () => {
+    const t = setup();
+    const out = await t.guess.run(job('The list shows ten rows per page'));
+    assert.equal(out.ok, true);
+    assert.deepEqual(t.calls, ['confirm:2:Duet: ac QRD-1']);
+  });
+
+  it('a change from Duet is never applied: the developer is asked to confirm it', async () => {
+    const t = setup();
+    const out = await t.guess.run(job('Rows: ten per page.', { answer: 'change', text: 'Use ten rows', quote: { source: 'contract', ref: '123', text: 'Rows: ten per page.' } }));
+    assert.equal(out.ok, true);
+    assert.deepEqual(t.calls, ['confirm-change:2:contract 123 v4']);
+  });
+
+  it('a change the developer confirmed goes to the session with the page id and version', async () => {
+    const t = setup();
+    const out = await t.guess.run(job('Rows: ten per page.', { answer: 'change', text: 'Use ten rows', approvedBy: 'developer', quote: { source: 'contract', ref: '123', text: 'Rows: ten per page.' } }));
+    assert.equal(out.ok, true);
+    assert.deepEqual(t.calls, ['answer:QRD-1:D-2: change to: Use ten rows']);
+    assert.match(out.result, /contract 123 v4/);
+  });
+
+  it('a contract page other than the sprint contract is no source', async () => {
+    const t = setup({ contractText: async (_key, ref) => (ref === '123' ? { text: 'Rows: ten per page.', id: '123', version: 4, title: 'Contract' } : null) });
+    await t.guess.run(job('Rows: ten per page.', { quote: { source: 'contract', ref: '999', text: 'Rows: ten per page.' } }));
+    assert.deepEqual(t.calls, ['ask:QRD-1:2:contract 999 could not be read']);
+  });
+
+  it('ledger, decisions and prompts files are never artifact sources', async () => {
+    const read: string[] = [];
+    const t = setup({ artifactText: async (_key, ref) => { read.push(ref); return 'The list shows ten rows per page'; } });
+    for (const ref of ['ledger.md', 'decisions/D-2.md', 'prompts/S1.md', 'decisions\\D-2.md', 'status.json', 'ledger-old.md', 'decision-log.html', 'notes/../ledger.md', 'notes.txt']) {
+      await t.guess.run(job('The list shows ten rows per page', { quote: { source: 'artifact', ref, text: 'The list shows ten rows per page' } }));
+    }
+    assert.deepEqual(read, []);
+    assert.equal(t.calls.filter((call) => call.startsWith('ask:')).length, 9);
+    assert.equal(t.calls.some((call) => call.startsWith('confirm:')), false);
+  });
+
+  it('a .md or .html artifact of the blackboard is a source', async () => {
+    const t = setup({ artifactText: async () => 'The list shows ten rows per page' });
+    for (const ref of ['wireframe.html', 'notes\\plan.md']) await t.guess.run(job('The list shows ten rows per page', { quote: { source: 'artifact', ref, text: 'The list shows ten rows per page' } }));
+    assert.equal(t.calls.filter((call) => call.startsWith('confirm:')).length, 2);
+  });
+
+  it('a quote that only repeats the decision text is refused', async () => {
+    const t = setup({ acText: async () => 'Ten rows per page, as decided' });
+    await t.guess.run(job('Ten rows per page'));
+    assert.deepEqual(t.calls, ['ask:QRD-1:2:the quote repeats the decision itself']);
+  });
+
+  it('an unreadable source asks the developer', async () => {
+    const t = setup();
+    await t.guess.run(job('anything long enough here', { quote: { source: 'artifact', ref: 'ac.md', text: 'anything long enough here' } }));
+    assert.deepEqual(t.calls, ['ask:QRD-1:2:artifact ac.md could not be read']);
+  });
+});

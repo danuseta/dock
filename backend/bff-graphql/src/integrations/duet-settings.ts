@@ -1,0 +1,59 @@
+import { OrchestratorInputError } from './orchestrator';
+
+export interface DuetSettings { model: string; effort: string; pushNotify: boolean; discordDm: boolean; discordUserId: string | null }
+
+export const DUET_SETTINGS_KEY = 'duetSettings';
+export const DUET_MEMORY_KEY = 'duetMemory';
+export const DEFAULT_DUET_SETTINGS: DuetSettings = { model: 'opus', effort: 'high', pushNotify: true, discordDm: true, discordUserId: null };
+
+const MODELS = ['opus', 'sonnet', 'haiku'];
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const USER_ID = /^\d{5,25}$/;
+const MAX_RULES = 40;
+const MAX_RULE_CHARS = 300;
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+function parse(raw: string | null | undefined): unknown {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function readDuetSettings(raw: string | null | undefined): DuetSettings {
+  const value = parse(raw);
+  if (!isRecord(value)) return { ...DEFAULT_DUET_SETTINGS };
+  const id = typeof value.discordUserId === 'string' && USER_ID.test(value.discordUserId.trim()) ? value.discordUserId.trim() : null;
+  return {
+    model: typeof value.model === 'string' && MODELS.includes(value.model) ? value.model : DEFAULT_DUET_SETTINGS.model,
+    effort: typeof value.effort === 'string' && EFFORTS.includes(value.effort) ? value.effort : DEFAULT_DUET_SETTINGS.effort,
+    pushNotify: typeof value.pushNotify === 'boolean' ? value.pushNotify : DEFAULT_DUET_SETTINGS.pushNotify,
+    discordDm: typeof value.discordDm === 'boolean' ? value.discordDm : DEFAULT_DUET_SETTINGS.discordDm,
+    discordUserId: id,
+  };
+}
+
+export function validateDuetSettings(input: unknown): DuetSettings {
+  if (!isRecord(input)) throw new OrchestratorInputError('Duet settings are required');
+  const model = typeof input.model === 'string' ? input.model.trim() : '';
+  if (!MODELS.includes(model)) throw new OrchestratorInputError(`model must be one of ${MODELS.join(', ')}`);
+  const effort = typeof input.effort === 'string' ? input.effort.trim() : '';
+  if (!EFFORTS.includes(effort)) throw new OrchestratorInputError(`effort must be one of ${EFFORTS.join(', ')}`);
+  if (typeof input.pushNotify !== 'boolean' || typeof input.discordDm !== 'boolean') throw new OrchestratorInputError('pushNotify and discordDm must be true or false');
+  const rawId = input.discordUserId == null ? '' : String(input.discordUserId).trim();
+  if (rawId && !USER_ID.test(rawId)) throw new OrchestratorInputError('discordUserId must be a Discord user id');
+  return { model, effort, pushNotify: input.pushNotify, discordDm: input.discordDm, discordUserId: rawId || null };
+}
+
+export function readMemory(raw: string | null | undefined): string[] {
+  const value = parse(raw);
+  const list = Array.isArray(value) ? value : isRecord(value) && Array.isArray(value.rules) ? value.rules : [];
+  return list
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim().slice(0, MAX_RULE_CHARS))
+    .filter(Boolean)
+    .slice(0, MAX_RULES);
+}

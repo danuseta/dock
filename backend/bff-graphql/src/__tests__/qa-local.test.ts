@@ -111,6 +111,28 @@ test('the QA prompt names the ticket, the command and what it must not touch', (
   assert.match(prompt, /UAT CHECK setelah QA lokal lolos DAN deploy-gate menjawab ready/);
 });
 
+test('with a QA sandbox the run commands carry QA_SANDBOX_SLOT; without one they stay as they were', () => {
+  const prompt = qaPrompt('QRD-1286', [BE], null, false, null, 2);
+  assert.match(prompt, /2\. Jalankan: QA_SANDBOX_SLOT=2 qonflo-qa-local QRD-1286 /);
+  assert.match(prompt, /QA_SANDBOX_SLOT=2 setsid nohup qonflo-qa-local QRD-1286/);
+  assert.match(prompt, /QA_SANDBOX_SLOT=2 qonflo-qa-local QRD-1286 --smoke/);
+  assert.strictEqual(qaPrompt('QRD-1286', [BE], null, false, null, null), qaPrompt('QRD-1286', [BE]));
+  assert.doesNotMatch(qaPrompt('QRD-1286', [BE]), /QA_SANDBOX_SLOT/);
+});
+
+test('a QA session opens with the sandbox the Conductor gives the ticket', async () => {
+  const opened: string[] = [];
+  const auto = new QaAuto({
+    available: () => true, enabled: async () => true, machine: async () => 'workspace', last: async () => null, save: async () => undefined,
+    open: async (_key, prompt) => { opened.push(prompt); return 's-1'; },
+    now: () => NOW, latest: () => null, runDir: (key, runId) => `/r/${key}/${runId}`, head: async () => null,
+    message: async () => undefined, tickets: async () => [], openPrs: async () => [],
+    sandbox: async () => 2,
+  });
+  assert.strictEqual(await auto.start('QRD-1286', [BE]), true);
+  assert.match(opened[0], /QA_SANDBOX_SLOT=2 qonflo-qa-local QRD-1286/);
+});
+
 const trig = (extra: Partial<QaTrigger> = {}): QaTrigger => ({ prs: [BE, FE], sessionId: 'old', at: '2026-11-04T07:00:00.000Z', error: null, round: 0, fixFor: null, heads: {}, ...extra });
 
 function world(options: { available?: boolean; enabled?: boolean; machine?: string; last?: QaTrigger | null; failOpen?: boolean; run?: QaRun | null; heads?: Record<string, string | null>; failMessage?: boolean; open?: string[]; github?: Record<string, boolean | null> } = {}) {

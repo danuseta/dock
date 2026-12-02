@@ -16,6 +16,8 @@ import { channelStore } from './integrations/discord-threads';
 import { autoReview } from './integrations/auto-review-live';
 import { reviewFindings } from './integrations/review-findings-live';
 import { qaAuto, qaPruneVideos } from './integrations/qa-local-live';
+import { startConductor } from './integrations/conductor-live';
+import { duetSources, startDuet } from './integrations/duet-live';
 import { uatMerged } from './integrations/uat-merged';
 import { uatBugFix } from './integrations/uat-bug-live';
 import { sprintDraftService } from './integrations/sprint-draft-live';
@@ -89,6 +91,7 @@ export async function startServer(): Promise<void> {
         await uatMerged.tick(tickets, dockMode()).catch((error) => console.error('[UatMerged]', error));
         // A REVISION QA comment on a ticket in UAT BUG / Improvement goes to its Task session, on the workspace DOCK only.
         await uatBugFix.tick(tickets, dockMode()).catch((error) => console.error('[UatBugFix]', error));
+        if (dockMode() === 'workspace') await duetSources.jiraTick(tickets).catch((error) => console.warn('[Duet] Jira tick failed:', error instanceof Error ? error.message : 'unknown error'));
         // Tickets added to a sprint after its draft was loaded join the draft once an hour, on the planner's DOCK only.
         await sprintDraftService.refreshNewTickets().catch((error) => console.warn('[SprintDraft] refresh failed:', error instanceof Error ? error.message : 'unknown error'));
       })
@@ -101,6 +104,8 @@ export async function startServer(): Promise<void> {
     // One DOCK reads Discord, so the bot does not read the forums twice. Discord pushes changes over the Gateway; each
     // new session reads everything once.
     if (dockMode() === 'workspace') {
+      startConductor();
+      startDuet();
       const followToken = () => ensureTeamChannels(channelStore, discordTeam())
         .then(() => discordReader.config())
         .then((config) => discordGateway.ensure(config?.token ?? null))

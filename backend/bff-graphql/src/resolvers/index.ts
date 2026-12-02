@@ -75,6 +75,9 @@ import { kitMergeReports, kitResolveSha, skillPutSha } from '../integrations/kit
 import type { AnswerInput } from '../integrations/chat-interactions';
 import { SprintBusyError, SprintInputError, sprintDashboardService } from '../integrations/sprint-dashboard';
 import { dockMode, ownRuns } from '../mode';
+import { conductor } from '../integrations/conductor-live';
+import { duetService } from '../integrations/duet-live';
+import { createDuetResolvers, withDuetEntry } from './duet';
 import { buildIssueBody, currentBuild, dockIssueError, draftUrl, issueEnvironment, issueTitle, issuesRepo, reporterName, type IssueDraft } from '../integrations/dock-issues';
 import { ChangesInputError } from '../integrations/pull-changes';
 import { pullChangesService } from '../integrations/pull-changes-live';
@@ -473,6 +476,8 @@ async function requireUnlocked(context: AuthContext): Promise<void> {
   }
 }
 
+const duet = createDuetResolvers({ duet: () => duetService, conductor: () => conductor, mode: dockMode });
+
 export const resolvers = {
   Query: {
     authStatus: async (_: unknown, __: unknown, context: AuthContext) => {
@@ -713,7 +718,7 @@ export const resolvers = {
     agentLooks: async () => agentLooks.list(),
     libraryAgents: async (_: unknown, { machine }: { machine?: string | null }) => {
       requireAgents();
-      return agentBridge.list(machine || CHAT_MACHINE).catch(orchestratorInputError);
+      return withDuetEntry(await agentBridge.list(machine || CHAT_MACHINE).catch(orchestratorInputError), dockMode(), () => duetService.libraryEntry());
     },
     libraryAgent: async (_: unknown, { slug, machine }: { slug: string; machine?: string | null }) => {
       requireAgents();
@@ -803,6 +808,7 @@ export const resolvers = {
         throw new GraphQLError('Container logs are unavailable', { extensions: { code: 'SERVICE_UNAVAILABLE' } });
       }
     },
+    ...duet.Query,
   },
   
   Ticket: {
@@ -1449,7 +1455,9 @@ export const resolvers = {
         throw dockIssueError(error);
       });
     },
+    ...duet.Mutation,
   },
+  WorkspaceResources: duet.WorkspaceResources,
   ChatSession: {
     judge: (session: { id: string }) => sessionJudge(session.id),
     gmProposal: (session: { id: string; mode?: string }) => (session.mode === 'gm' ? chatService.gmProposal(session.id) : null),
@@ -1495,6 +1503,7 @@ export const protectedQueries = [
   'planningSprints', 'sprintDraft', 'sprintDraftVisuals', 'planningChatPrompt', 'sprintPlanSignal', 'planningFlow', 'planningSplitPage', 'previewSprintDraftPublish', 'sprintDrift', 'acIncoming', 'ticketSummary', 'ticketReadiness',
   'checkpoints', 'sousFlow', 'ticketSousFlow', 'sousFlowPrompt', 'opsRules', 'sprintStart', 'workspaceResources', 'qaQueue', 'qaQueuePosition', 'worktrees',
   'judgeDays', 'judgeDay', 'judgeWaiting', 'judgeSettings', 'lessons',
+  'duetStatus', 'duetPlan', 'duetMessages', 'duetActions', 'duetEvents', 'duetAgent', 'conductorStatus',
 ] as const;
 export const protectedMutations = [
   'saveKamus',
@@ -1636,6 +1645,18 @@ export const protectedMutations = [
   'unsubscribePush',
   'sendTestPush',
   'reportDockIssue',
+  'startDuet',
+  'setDuetPaused',
+  'setDuetSettings',
+  'sendDuetMessage',
+  'answerDuet',
+  'markDuetSeen',
+  'movePlanItem',
+  'lockPlanItem',
+  'addPlanItem',
+  'removePlanItem',
+  'setPlanItemState',
+  'setConductorLimits',
 ] as const;
 
 for (const field of protectedQueries) {

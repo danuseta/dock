@@ -1,0 +1,283 @@
+import net from 'node:net';
+import { GitHubAPI } from '../datasources/GitHubAPI';
+import { JiraAPI } from '../datasources/JiraAPI';
+import { dockMode } from '../mode';
+import { StorageService } from '../storage/service';
+import { chatService } from './chat';
+import { Conductor, type MachineSample, type SessionLite, type StoredJob, resumePrompt, staleApproval } from './conductor';
+import { ConductorGates } from './conductor-gates';
+import { LIMITS_KEY, readLimits, type ConductorLimits } from './conductor-limits';
+import { conductorStore, duetActive } from './conductor-store';
+import { deployGateFor } from './deploy-gate-live';
+import { isClosed } from './duet-plan';
+import { impactCheck } from './impact-check';
+import { isDocsSyncPull } from './merge-state';
+import { STATUS_AFTER_MERGE_KEY, readStatusAfterMerge } from './ops-rules';
+import { orchestratorService } from './orchestrator';
+import { orchestratorCron } from './orchestrator-cron-live';
+import type { QaRun } from './qa-local';
+import { workspaceResources } from './workspace-resources-live';
+
+const storage = new StorageService();
+const github = new GitHubAPI();
+const jira = new JiraAPI();
+const SAMPLE_TTL_MS = 30_000;
+const ACTIVE_TTL_MS = 10_000;
+const GATE_TTL_MS = 3_000;
+const INTERRUPTED_MS = 10 * 60 * 1000;
+const LOAD_CLEAR_MARGIN = 2;
+const GB = 1024 ** 3;
+
+const probe = (port: number) => new Promise<boolean>((resolve) => {
+  const socket = net.connect({ host: '127.0.0.1', port });
+  const done = (up: boolean) => { socket.destroy(); resolve(up); };
+  socket.setTimeout(1500, () => done(false));
+  socket.once('connect', () => done(true));
+  socket.once('error', () => done(false));
+});
+
+let cachedSample: MachineSample | null = null;
+let sampling: Promise<MachineSample> | null = null;
+async function readSample(): Promise<MachineSample> {
+  const view = await workspaceResources.view().catch(() => null);
+  const max = view?.memory.max ?? null;
+  const [mongoUp, redisUp] = await Promise.all([probe(27017), probe(6379)]);
+  return {
+    load1: view?.cpu.load1 ?? null,
+    freeRamGb: view && max !== null ? Math.max(0, max - view.memory.current) / GB : null,
+    mongoUp,
+    redisUp,
+    at: Date.now(),
+  };
+}
+const sample = (): Promise<MachineSample> => {
+  if (cachedSample && Date.now() - cachedSample.at < SAMPLE_TTL_MS) return Promise.resolve(cachedSample);
+  if (!sampling) sampling = readSample().then((value) => { cachedSample = value; return value; }).finally(() => { sampling = null; });
+  return sampling;
+};
+
+let activeAt = 0;
+let activeValue = false;
+export const conductorActive = async () => {
+  if (dockMode() !== 'workspace') return false;
+  if (Date.now() - activeAt < ACTIVE_TTL_MS) return activeValue;
+  activeValue = await duetActive().catch(() => false);
+  activeAt = Date.now();
+  return activeValue;
+};
+
+const readSessions = async (): Promise<SessionLite[]> => (await storage.getChatSessions('dock', 200)).map((session) => ({
+  id: session.id, title: session.title ?? '', ticketKey: session.ticketKey, status: session.status, statusDetail: session.statusDetail,
+  mode: session.mode, origin: session.origin, claudeSessionId: session.claudeSessionId, updatedAt: session.updatedAt,
+}));
+
+let sessionsCache: { at: number; value: Promise<SessionLite[]> } | null = null;
+const sessions = (): Promise<SessionLite[]> => {
+  if (sessionsCache && Date.now() - sessionsCache.at < GATE_TTL_MS) return sessionsCache.value;
+  const value = readSessions();
+  sessionsCache = { at: Date.now(), value };
+  value.catch(() => { if (sessionsCache?.value === value) sessionsCache = null; });
+  return value;
+};
+
+let limitsCache: { at: number; value: Promise<ConductorLimits> } | null = null;
+const limits = (): Promise<ConductorLimits> => {
+  if (limitsCache && Date.now() - limitsCache.at < GATE_TTL_MS) return limitsCache.value;
+  const value = storage.getSettingValues([LIMITS_KEY]).then((rows) => readLimits(rows.find((row) => row.key === LIMITS_KEY)?.value));
+  limitsCache = { at: Date.now(), value };
+  value.catch(() => { if (limitsCache?.value === value) limitsCache = null; });
+  return value;
+};
+
+let myKeys: () => Promise<Set<string>> = async () => {
+  const rows = await jira.getTickets();
+  return new Set((Array.isArray(rows) ? rows : []).map((ticket: { key?: unknown }) => String(ticket?.key ?? '').toUpperCase()));
+};
+/** duet-live hands over the developer's ticket keys (its cached Jira read), since this file may not import it. */
+export const useMyKeys = (read: () => Promise<Set<string>>) => { myKeys = read; };
+
+async function ghClient() {
+  const client = await github.client();
+  if (!client) throw new Error('GitHub token is not configured in Settings');
+  return client;
+}
+
+let qaRuns: (key: string) => QaRun | null = () => null;
+/** qa-local-live hands over its run reader, since this file may not import it. */
+export const useQaRuns = (read: (key: string) => QaRun | null) => { qaRuns = read; };
+
+type MergeAsk = (op: { type: 'merge'; ticketKey: string; prs: string[]; dependsOn: string[] }, why: string, override: string | null) => Promise<unknown>;
+let askMerge: MergeAsk = async () => undefined;
+/** duet-live hands over the Duet runner's merge question, since this file may not import it. */
+export const useMergeAsk = (ask: MergeAsk) => { askMerge = ask; };
+
+export const conductorGates = new ConductorGates({
+  ticketPulls: (key) => github.freshPullRequestsForTicket(key),
+  owners: () => github.repoOwners(),
+  pull: async (owner, repo, number) => {
+    const pull = await (await ghClient()).getPRStatus(owner, repo, number);
+    return {
+      state: pull?.merged_at ? 'merged' : pull?.state === 'open' ? 'open' : 'closed',
+      draft: pull?.draft === true,
+      headSha: String(pull?.head?.sha ?? ''),
+      mergedAt: pull?.merged_at ?? null,
+    };
+  },
+  conflict: async (owner, repo, number) => (await github.checkConflicts(owner, repo, number)).hasConflict === true,
+  signal: async (owner, repo, number, headSha) => (await ghClient()).getPRSignal(owner, repo, number, headSha),
+  blockers: async (key) => {
+    const ticket = await jira.getTicket(key);
+    const links = Array.isArray(ticket?.links) ? ticket.links : [];
+    const pairs = Array.isArray(ticket?.pairLinks) ? ticket.pairLinks : [];
+    return [...new Set([
+      ...links.filter((link: { relation: string }) => link.relation === 'blockedBy').map((link: { key: string }) => link.key),
+      ...pairs.filter((link: { relation: string }) => link.relation === 'tests').map((link: { key: string }) => link.key),
+    ])];
+  },
+  impact: (key, prs) => impactCheck(key, prs),
+  latestRun: (key) => qaRuns(key),
+  deployed: async (key) => {
+    const gate = await deployGateFor(key);
+    return { ready: gate.ready, summary: gate.summary };
+  },
+  ignoreDocsSync: async () => readStatusAfterMerge((await storage.getSettingValues([STATUS_AFTER_MERGE_KEY]))[0]?.value).ignoreDocsSync,
+  isDocsSync: (pull) => isDocsSyncPull(pull),
+});
+
+export const conductor = new Conductor({
+  limits,
+  saveLimits: async (value) => {
+    limitsCache = null;
+    return storage.upsertSetting(LIMITS_KEY, JSON.stringify(value), 'Conductor limits: heavy slots, QA sandboxes, load and RAM gates, merge rules');
+  },
+  sample,
+  sessions,
+  active: conductorActive,
+  ticketClosed: async (key) => isClosed((await jira.getTicket(key))?.status),
+  store: conductorStore,
+  gates: conductorGates,
+  now: () => new Date(),
+});
+
+const payloadOf = (job: StoredJob): Record<string, unknown> => {
+  try {
+    const value = JSON.parse(job.payload || '{}');
+    return value && typeof value === 'object' ? value as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+};
+const strings = (value: unknown) => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []);
+
+conductor.register('task', async (job) => {
+  const prompt = payloadOf(job).prompt;
+  if (!job.ticketKey || typeof prompt !== 'string' || !prompt.trim()) return { ok: false, result: 'a task needs a ticket and a prompt' };
+  const sent = await orchestratorCron.taskMessage(job.ticketKey, prompt);
+  return { ok: true, result: sent.opened ? 'opened a Task session' : 'sent to the Task session', sessionId: sent.sessionId };
+});
+
+conductor.register('resume', async (job) => {
+  const payload = payloadOf(job);
+  const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId : null;
+  const prompt = resumePrompt(typeof payload.detail === 'string' ? payload.detail : 'the turn was closed');
+  if (!sessionId) return { ok: false, result: 'no session to resume' };
+  if (typeof payload.title === 'string' && /^Task-/.test(payload.title) && job.ticketKey) {
+    const sent = await orchestratorCron.taskMessage(job.ticketKey, prompt);
+    return { ok: true, result: 'resumed the Task session', sessionId: sent.sessionId };
+  }
+  await chatService.sendMessage(sessionId, prompt, await orchestratorService.machines(), { cronSlot: false, mode: 'queue' });
+  return { ok: true, result: 'resumed the QA session', sessionId };
+});
+
+conductor.register('merge', async (job) => {
+  const payload = payloadOf(job);
+  const key = job.ticketKey;
+  const prs = strings(payload.prs);
+  if (!key) return { ok: false, result: 'a merge needs a ticket' };
+  if (!(await myKeys()).has(key.toUpperCase())) return { ok: false, result: `${key} is not assigned to you` };
+  const override = payload.override === 'impact' ? 'impact' : null;
+  const gate = await conductorGates.mergeGate(key, prs, { override, dependsOn: strings(payload.dependsOn) });
+  if (!gate.ok) return { ok: false, result: gate.reason ?? 'held', held: gate.reason ?? 'held' };
+  if (staleApproval(job, payload, new Date())) {
+    await askMerge({ type: 'merge', ticketKey: key, prs, dependsOn: strings(payload.dependsOn) }, 'The merge you approved over 2 h ago is ready now. ', override);
+    return { ok: false, result: 'approved over 2 h ago: asked the developer again' };
+  }
+  const order = ((gate.detail as { order?: Array<{ url: string; owner: string; repo: string; number: number; headSha: string }> } | undefined)?.order) ?? [];
+  const { mergeMethod } = await conductor.limits();
+  const merged: string[] = [];
+  for (const pull of order) {
+    const answer = await github.mergePullRequest(pull.owner, pull.repo, pull.number, mergeMethod, pull.headSha);
+    if (!answer.merged) {
+      const reason = `GitHub refused ${pull.repo} #${pull.number}: ${answer.message}`;
+      return { ok: false, result: merged.length ? `merged ${merged.join(', ')}; ${reason}` : reason, held: reason };
+    }
+    merged.push(`${pull.repo} #${pull.number}`);
+    await conductor.emitEvent({ source: 'Machine', kind: 'github.merged', ticketKey: key, summary: `Merged ${pull.repo} #${pull.number}`, dedupKey: `merged:${pull.url}` });
+  }
+  await conductor.enqueue({ kind: 'status', ticketKey: key, payload: { target: 'UAT MERGED' }, reason: `${key} merged` });
+  return { ok: true, result: merged.length ? `merged ${merged.join(', ')}` : 'every pull request was already merged' };
+});
+
+conductor.register('status', async (job) => {
+  const target = String(payloadOf(job).target ?? '');
+  if (!job.ticketKey) return { ok: false, result: 'a status move needs a ticket' };
+  if (!(await myKeys()).has(job.ticketKey.toUpperCase())) return { ok: false, result: `${job.ticketKey} is not assigned to you` };
+  const gate = await conductorGates.statusGate(job.ticketKey, target);
+  if (!gate.ok) return { ok: false, result: gate.reason ?? 'held', held: gate.reason ?? 'held' };
+  const moved = await jira.tryTransition(job.ticketKey, target);
+  if (moved !== 'moved') return { ok: false, result: moved === 'not-offered' ? `Jira offers no move to ${target}` : `Jira refused the move to ${target}` };
+  await orchestratorService.recordEvent(job.ticketKey, 'JIRA', `${target}: moved by Duet through the Conductor status gate`).catch(() => undefined);
+  return { ok: true, result: `moved to ${target}` };
+});
+
+chatService.conductorGate = async (session, message) => {
+  const held = await conductor.startGate(session, message);
+  if (!held) sessionsCache = null;
+  return held;
+};
+
+const turnEndedBefore = chatService.onTurnEnded;
+chatService.onTurnEnded = (turn) => {
+  turnEndedBefore(turn);
+  void conductor.onTurnEnded(turn).catch((error) => console.warn('[Conductor] turn end failed:', error instanceof Error ? error.message : 'unknown error'));
+};
+
+let timer: NodeJS.Timeout | null = null;
+let loadHigh = false;
+let servicesDown: string | null = null;
+
+/**
+ * The machine ear: running jobs a restart cut off fail at start, then every 30 s a sample, a quiet load event when the load
+ * crosses the limit (it clears only under the limit minus 2), service events on a change, closed turns resumed and a pump.
+ */
+export function startConductor(): void {
+  if (timer) return;
+  const interrupted = () => conductor.failInterrupted(INTERRUPTED_MS).catch((error) => {
+    console.warn('[Conductor] restart cleanup failed:', error instanceof Error ? error.message : 'unknown error');
+    return 0;
+  });
+  void interrupted();
+  timer = setInterval(() => {
+    void (async () => {
+      if (!(await conductorActive())) return;
+      await interrupted();
+      const reading = await sample();
+      const { maxLoad } = await conductor.limits();
+      const high = reading.load1 === null ? loadHigh : loadHigh ? reading.load1 >= maxLoad - LOAD_CLEAR_MARGIN : reading.load1 >= maxLoad;
+      if (high !== loadHigh) {
+        await conductor.emitEvent(high
+          ? { source: 'Machine', kind: 'machine.load-high', summary: `Load ${reading.load1} ≥ ${maxLoad}: new work waits`, dedupKey: `load-high:${reading.at}`, payload: { quiet: true } }
+          : { source: 'Machine', kind: 'machine.load-ok', summary: `Load back under ${maxLoad - LOAD_CLEAR_MARGIN}`, dedupKey: `load-ok:${reading.at}`, payload: { quiet: true } });
+        loadHigh = high;
+      }
+      const down = [reading.mongoUp === false ? 'Mongo' : null, reading.redisUp === false ? 'Redis' : null].filter(Boolean).join(' and ') || null;
+      if (down !== servicesDown) {
+        if (down) await conductor.emitEvent({ source: 'Machine', kind: 'machine.service-down', summary: `${down} down on the workspace`, dedupKey: `service-down:${down}:${reading.at}` });
+        servicesDown = down;
+      }
+      await conductor.sweep();
+    })().catch((error) => console.warn('[Conductor] tick failed:', error instanceof Error ? error.message : 'unknown error'));
+  }, SAMPLE_TTL_MS);
+  timer.unref();
+}
+

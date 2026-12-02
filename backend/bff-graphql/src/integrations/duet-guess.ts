@@ -1,0 +1,87 @@
+import type { GuessQuote } from './duet-protocol';
+
+export const normalise = (text: string) => text.replace(/[‘’]/g, '\'').replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase();
+export const stripHtml = (html: string) => html
+  .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
+  .replace(/<br\s*\/?>|<\/(p|li|h\d|tr|div)>/gi, '\n')
+  .replace(/<[^>]+>/g, ' ')
+  .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, '\'').replace(/&amp;/g, '&');
+
+const MIN_QUOTE = 12;
+
+export function quoteFound(source: string | null | undefined, quote: string): boolean {
+  const wanted = normalise(quote).replace(/^[-*\s]+/, '');
+  if (wanted.length < MIN_QUOTE || !source) return false;
+  return normalise(source).includes(wanted);
+}
+
+const ARTIFACT_FILE = /\.(md|html)$/i;
+const PRIVATE_PART = /^(ledger|decision|prompt|status)/i;
+
+/** Only *.md and *.html artifacts of the blackboard are sources; ledger, decisions, prompts and status are not. */
+export function artifactAllowed(ref: string): boolean {
+  const parts = ref.replace(/\\/g, '/').split('/').filter(Boolean);
+  const file = parts.at(-1) ?? '';
+  return ARTIFACT_FILE.test(file) && !parts.some((part) => part === '..' || PRIVATE_PART.test(part));
+}
+
+export interface GuessJob { ticketKey: string; n: number; answer: 'keep' | 'change'; text: string | null; quote: GuessQuote; approvedBy?: string | null }
+export interface GuessRun { key: string; decisions: Array<{ n: number; status: string; text: string }> }
+
+export interface DuetGuessDeps {
+  acText(key: string): Promise<string | null>;
+  /** The contract page found for the ticket's sprint, when the ref names that page; null for any other page. */
+  contractText(key: string, ref: string): Promise<{ text: string; id: string; version: number; title: string } | null>;
+  artifactText(key: string, ref: string): Promise<string | null>;
+  run(key: string): Promise<(GuessRun & Record<string, unknown>) | null>;
+  confirm(run: GuessRun & Record<string, unknown>, ns: number[], auto: string): Promise<unknown>;
+  answerTicket(key: string, text: string): Promise<unknown>;
+  askDeveloper(key: string, n: number, why: string): Promise<unknown>;
+  /** A change is never applied by Duet: the developer confirms it first. */
+  askChange(job: GuessJob, source: string): Promise<unknown>;
+}
+
+export interface GuessOutcome { ok: boolean; result: string }
+
+export class DuetGuess {
+  constructor(private readonly deps: DuetGuessDeps) {}
+
+  async source(job: GuessJob): Promise<{ text: string | null; label: string }> {
+    const { source, ref } = job.quote;
+    if (source === 'ac') return { text: await this.deps.acText(job.ticketKey), label: `ac ${job.ticketKey}` };
+    if (source === 'contract') {
+      const page = await this.deps.contractText(job.ticketKey, ref);
+      return { text: page?.text ?? null, label: page ? `contract ${page.id} v${page.version}` : `contract ${ref}` };
+    }
+    if (!artifactAllowed(ref)) return { text: null, label: `artifact ${ref} (only .md and .html artifacts; ledger, decisions, prompts and status are not sources)` };
+    return { text: await this.deps.artifactText(job.ticketKey, ref), label: `artifact ${ref}` };
+  }
+
+  async run(job: GuessJob): Promise<GuessOutcome> {
+    const run = await this.deps.run(job.ticketKey);
+    if (!run) {
+      await this.deps.askDeveloper(job.ticketKey, job.n, 'the ticket has no ledger on this DOCK');
+      return { ok: false, result: `No ledger for ${job.ticketKey}` };
+    }
+    const decision = run.decisions.find((item) => item.n === job.n);
+    if (!decision) return { ok: false, result: `D-${job.n} is not a decision of ${job.ticketKey}` };
+    const found = await this.source(job).catch(() => ({ text: null, label: `${job.quote.source} ${job.quote.ref}` }));
+    const echo = normalise(decision.text).includes(normalise(job.quote.text).replace(/^[-*\s]+/, ''));
+    if (echo || !quoteFound(found.text, job.quote.text)) {
+      const why = echo ? 'the quote repeats the decision itself' : found.text === null ? `${found.label} could not be read` : `the quote is not in ${found.label}`;
+      await this.deps.askDeveloper(job.ticketKey, job.n, why);
+      return { ok: false, result: `No source for D-${job.n}: ${why}` };
+    }
+    if (job.answer === 'keep') {
+      await this.deps.confirm(run, [job.n], `Duet: ${found.label}`);
+      return { ok: true, result: `Kept D-${job.n} (Duet: ${found.label})` };
+    }
+    if (job.approvedBy !== 'developer') {
+      await this.deps.askChange(job, found.label);
+      return { ok: true, result: `Asked the developer to confirm the change of D-${job.n} (${found.label})` };
+    }
+    const text = `D-${job.n}: change to: ${job.text}\nSource (${found.label}): "${job.quote.text}"\nConfirmed by the developer in Duet.`;
+    await this.deps.answerTicket(job.ticketKey, text);
+    return { ok: true, result: `Changed D-${job.n} (developer confirmed, ${found.label})` };
+  }
+}

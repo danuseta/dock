@@ -9,6 +9,10 @@ import { StorageService } from '../storage/service';
 import { orchestratorService } from './orchestrator';
 import { orchestratorCron } from './orchestrator-cron-live';
 import { chatService } from './chat';
+import { QA_PASS } from './conductor-gates';
+import { conductor, conductorActive, useQaRuns } from './conductor-live';
+import { RETENTION_DEFAULTS, retentionPlan } from './qa-video-retention';
+import { workspaceResources } from './workspace-resources-live';
 import { QA_FIX, QaAuto, RUN_ID, isRunVideo, isTicketKey, parseProgress, parseResults, qaLocalRows, qaNotRunRows, readTrigger, runPullRequests, type QaLocalRow, type QaNotRunRow, type QaRun } from './qa-local';
 
 const storage = new StorageService();
@@ -151,7 +155,32 @@ export async function qaPruneVideos(): Promise<number> {
     const ticket = await jira.getTicket(key).catch(() => null);
     return { key, sprintStates: Array.isArray(ticket?.sprintStates) ? ticket.sprintStates.map(String) : null };
   }));
-  return pruneSprintVideos(tickets);
+  return pruneSprintVideos(tickets) + await pruneOldRunVideos(keys);
+}
+
+/** With Duet on: the videos and pw-output of all but each ticket's newest runs (fewer when the disk is nearly full) and of week-old runs. */
+async function pruneOldRunVideos(keys: string[]): Promise<number> {
+  if (!(await conductorActive())) return 0;
+  const disk = (await workspaceResources.view().catch(() => null))?.disk ?? null;
+  const runs = keys.flatMap((key) => {
+    const dir = path.join(qaDir(), 'runs', key);
+    try {
+      return fs.readdirSync(dir).filter((name) => RUN_ID.test(name)).map((runId) => {
+        const run = readRun(dir, runId);
+        return { key, runId, pass: !!run && run.state === 'done' && !run.smoke && run.verdict === QA_PASS };
+      });
+    } catch { return []; }
+  });
+  let removed = 0;
+  for (const { key, runId } of retentionPlan(runs, { keepNewest: RETENTION_DEFAULTS.keepNewest, maxAgeDays: RETENTION_DEFAULTS.maxAgeDays, diskUsedPct: disk && disk.total > 0 ? (disk.used / disk.total) * 100 : null, now: new Date() })) {
+    const dir = path.join(qaDir(), 'runs', key, runId);
+    fs.rmSync(path.join(dir, 'pw-output'), { recursive: true, force: true });
+    const videos = path.join(dir, 'videos');
+    if (!fs.existsSync(videos)) continue;
+    removed += fs.readdirSync(videos).filter((file) => file.endsWith('.webm')).length;
+    fs.rmSync(videos, { recursive: true, force: true });
+  }
+  return removed;
 }
 
 export const qaEnabled = async () => (await storage.getSettingValues([QA_SETTING])).some((row) => row.key === QA_SETTING && row.value === 'true');
@@ -186,13 +215,29 @@ export const qaAuto = new QaAuto({
     return typeof pr?.state === 'string' ? pr.state === 'open' && !pr.merged : null;
   },
   lessonsFile: (key) => lessonsFileFor(key),
-  qaBusy: async (exceptKey) => (await storage.getChatSessions('dock', 200)).some((session) => /^QA-/.test(session.title ?? '')
-    && (session.status === 'running' || session.status === 'queued') && session.ticketKey !== exceptKey),
+  qaBusy: (exceptKey) => conductor.qaFull(exceptKey),
+  sandbox: async (key) => {
+    const slot = await conductor.qaSlotFor(key);
+    if (slot !== null && slot > 1) void qaPruneVideos().catch(() => 0);
+    return slot;
+  },
   queuedKeys: async () => (await storage.listCache(CACHE).catch(() => []))
     .map((entry) => ({ key: entry.key, trigger: readTrigger(entry.value) }))
     .filter((item) => isTicketKey(item.key) && item.trigger?.queued && !item.trigger.sessionId)
     .sort((a, b) => Date.parse(a.trigger!.at) - Date.parse(b.trigger!.at))
     .map((item) => item.key),
+});
+
+useQaRuns(latestQaRun);
+conductor.register('qa', async (job) => {
+  if (!job.ticketKey) return { ok: false, result: 'a QA run needs a ticket' };
+  let prs: string[] = [];
+  try {
+    const payload = JSON.parse(job.payload || '{}');
+    prs = Array.isArray(payload?.prs) ? payload.prs.filter((url: unknown): url is string => typeof url === 'string') : [];
+  } catch { /* no pull requests named: the ones of the last trigger */ }
+  const refused = await qaAuto.runAgain(job.ticketKey, prs);
+  return refused ? { ok: false, result: refused } : { ok: true, result: 'QA session started or queued' };
 });
 
 const previous = orchestratorService.onLedger;
