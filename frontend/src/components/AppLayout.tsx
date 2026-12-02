@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, BookOpen, Bot, Box, Bug, CalendarDays, CalendarRange, ClipboardList, ChevronLeft, ChevronRight, FlaskConical, History, Home as HomeIcon, LayoutDashboard, ListChecks, MessagesSquare, MoreHorizontal, Settings as SettingsIcon, Clapperboard, FolderTree } from 'lucide-react';
+import { Activity, BookOpen, Bot, Box, Bug, CalendarDays, CalendarRange, ClipboardList, ChevronLeft, ChevronRight, FlaskConical, History, Home as HomeIcon, LayoutDashboard, ListChecks, MessagesSquare, MoreHorizontal, Settings as SettingsIcon, Sparkles, Clapperboard, FolderTree } from 'lucide-react';
 import { useQuery } from '@apollo/client';
-import { GET_DISCORD_THREADS, GET_NEEDS_ATTENTION, GET_OWNER_QUESTIONS } from '../graphql/queries';
+import { GET_DISCORD_THREADS, GET_DUET_STATUS, GET_NEEDS_ATTENTION, GET_OWNER_QUESTIONS } from '../graphql/queries';
 import { ticketAttention, ticketQuestions } from '../lib/attention';
 import { questionCount } from '../decisions/questions';
 import { discordAttention, needsYou, type DiscordThread } from '../lib/discordThreads';
@@ -35,6 +35,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ currentPath, onNavigate, u
   const [preferences, setPreferences] = useState(readNavigationPreferences);
   const { data, loading: attentionLoading } = useQuery(GET_NEEDS_ATTENTION, { ...CACHED_QUERY_OPTIONS, pollInterval: 30000 });
   const { data: questionsData } = useQuery(GET_OWNER_QUESTIONS, { ...CACHED_QUERY_OPTIONS, pollInterval: 30000 });
+  const { data: duetData } = useQuery<{ duetStatus: { needsYou: number } }>(GET_DUET_STATUS, { ...CACHED_QUERY_OPTIONS, pollInterval: 30000, skip: locked || !hasPage(mode, '/duet') });
   const decisionCount = questionCount(questionsData?.orchestrations ?? []);
   const { data: discordData, loading: discordLoading } = useQuery(GET_DISCORD_THREADS, { ...CACHED_QUERY_OPTIONS, pollInterval: 60000, skip: !hasPage(mode, '/discord') });
   const discordCount = (discordData?.discordThreads?.rows ?? []).filter((row: DiscordThread) => needsYou(row) && !row.older).length;
@@ -79,6 +80,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ currentPath, onNavigate, u
 
   const navItems = [
     { path: '/', label: 'Home', icon: HomeIcon, badge: attentionCount, group: 'Work' },
+    { path: '/duet', label: 'Duet', icon: Sparkles, badge: duetData?.duetStatus?.needsYou ?? 0, group: 'Work' },
     { path: '/dashboard', label: 'Board', icon: LayoutDashboard, badge: 0, group: 'Work' },
     { path: '/agents', label: 'Agents', icon: Bot, badge: 0, group: 'Work' },
     { path: '/blackboard', label: 'Blackboard', icon: ClipboardList, badge: 0, group: 'Work' },

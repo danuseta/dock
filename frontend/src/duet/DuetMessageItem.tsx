@@ -1,0 +1,27 @@
+import React from 'react';
+import { AlertTriangle, Check } from 'lucide-react';
+import { Button } from '../components/ui';
+import { MessageShell, MessageTime } from '../chat/activity/TranscriptParts';
+import type { DuetMessage, MessageAction } from './types';
+
+export const DuetMessageItem: React.FC<{ message: DuetMessage; onAct: (message: DuetMessage, action: MessageAction) => void }> = ({ message, onAct }) => {
+  if (message.role === 'user') {
+    return (
+      <li className="flex min-w-0 max-w-[80%] flex-col items-end gap-1 self-end">
+        <p className="max-w-full whitespace-pre-wrap break-words rounded-[12px] rounded-br-xs border border-accent/30 bg-accent-dim px-3.5 py-2.5 text-[0.95rem] leading-relaxed [overflow-wrap:anywhere]"><span className="sr-only">You: </span>{message.text}</p>
+        <MessageTime at={message.at} />
+      </li>
+    );
+  }
+  return (
+    <MessageShell name="duet" title="Duet" at={message.at} className="max-w-[760px]">
+      <p className="min-w-0 whitespace-pre-wrap break-words text-[0.95rem] leading-relaxed text-foreground [overflow-wrap:anywhere]">{message.text}</p>
+      {message.actions.length > 0 && !message.resolved && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {message.actions.map((action) => <Button key={action.id} size="sm" variant={action.id === 'merge-anyway' ? 'danger' : action.primary ? 'primary' : 'default'} className="h-9 px-4 text-sm" onClick={() => onAct(message, action)}>{action.id === 'merge-anyway' && <AlertTriangle size={14} aria-hidden="true" />}{action.label}</Button>)}
+        </div>
+      )}
+      {message.resolved && <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-status-merged"><Check size={14} aria-hidden="true" />{message.resolved}</p>}
+    </MessageShell>
+  );
+};

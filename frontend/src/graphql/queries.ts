@@ -1643,7 +1643,7 @@ export const GET_KIT_CONFLICT_FILE = gql`
 export const GET_LIBRARY_AGENTS = gql`
   query GetLibraryAgents($machine: String) {
     libraryAgents(machine: $machine) {
-      slug source description model tools guardProfile hasHooks dispatchable
+      slug source kind description model tools guardProfile hasHooks dispatchable
       locked { slug tools hooks }
     }
   }
@@ -2009,6 +2009,7 @@ export const GET_WORKSPACE_RESOURCES = gql`
       tickets { key bytes count worktrees kinds { kind bytes count } }
       base { key bytes count worktrees kinds { kind bytes count } }
       leftovers { ticketKey status bytes count worktrees }
+      conductor { holding reason slots { name holder sessionId ticketKey state } queue limits gates }
     }
   }
 `;
@@ -2081,6 +2082,73 @@ export const GET_LESSONS = gql`
         id targetKind targetName text textId cause count ignored ticketKeys sessionIds status cardKey cardState cardSessionId writtenTo createdAt updatedAt
         sources { id kind ref sessionId messageId ticketKey text cause status createdAt }
       }
+    }
+  }
+`;
+
+export const GET_DUET_STATUS = gql`
+  query GetDuetStatus {
+    duetStatus { developer state sessionId paused since unseen needsYou promptVersion actionsToday }
+  }
+`;
+
+export const DUET_PLAN_ITEM_FIELDS = gql`
+  fragment DuetPlanItemFields on DuetPlanItem {
+    id date position kind ticketKey title why after weight state locked session sessionId gate mergeOrder mergeText updatedBy updatedAt
+  }
+`;
+
+export const GET_DUET_PLAN = gql`
+  ${DUET_PLAN_ITEM_FIELDS}
+  query GetDuetPlan($date: String) {
+    duetPlan(date: $date) {
+      date workable held changes updatedAt
+      items { ...DuetPlanItemFields }
+    }
+  }
+`;
+
+export const GET_DUET_MESSAGES = gql`
+  query GetDuetMessages($limit: Int) {
+    duetMessages(limit: $limit) {
+      id role level text at resolved unseen
+      actions { id label primary href }
+    }
+  }
+`;
+
+export const GET_DUET_ACTIONS = gql`
+  query GetDuetActions($limit: Int) {
+    duetActions(limit: $limit) { id at source saw did result ticketKey }
+  }
+`;
+
+export const GET_DUET_EVENTS = gql`
+  query GetDuetEvents($limit: Int) {
+    duetEvents(limit: $limit) { id at source kind ticketKey summary readAt }
+  }
+`;
+
+export const GET_DUET_AGENT = gql`
+  query GetDuetAgent {
+    duetAgent {
+      slug model effort guardProfile promptVersion prompt events paused
+      gates { name detail }
+      authority { may gate }
+      instances { developer state detail }
+      settings { model effort pushNotify discordDm discordUserId }
+      limits { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
+    }
+  }
+`;
+
+export const GET_CONDUCTOR_STATUS = gql`
+  query GetConductorStatus {
+    conductorStatus {
+      load1 freeRamGb mongoUp redisUp
+      conductor { holding reason queue limits gates slots { name holder sessionId ticketKey state } }
+      limits { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
+      jobs { id kind ticketKey state slot holdReason sessionId attempts result createdAt startedAt finishedAt }
     }
   }
 `;

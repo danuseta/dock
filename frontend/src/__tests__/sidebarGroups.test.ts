@@ -11,7 +11,7 @@ const labelsOf = (group: string) => [...layout.matchAll(new RegExp(`label: '([^'
 
 test('the sidebar titles three groups with the pages the owner assigned', () => {
   assert.match(layout, /\['Work', 'Team', 'System'\]\.map\(\(title\)/);
-  assert.deepEqual(labelsOf('Work'), ['Home', 'Board', 'Agents', 'Blackboard', 'Sessions', 'Decisions', 'Demo Videos', 'Calendar']);
+  assert.deepEqual(labelsOf('Work'), ['Home', 'Duet', 'Board', 'Agents', 'Blackboard', 'Sessions', 'Decisions', 'Demo Videos', 'Calendar']);
   assert.deepEqual(labelsOf('Team'), ['Planning', 'QA queue', 'Discord']);
   assert.deepEqual(labelsOf('System'), ['Monitoring', 'Docker Services', 'Workspace', 'System Settings']);
 });
@@ -21,4 +21,8 @@ test('a group with no page in this mode is dropped, and a collapsed sidebar show
   assert.match(layout, /<ul aria-label=\{group\.title\}/);
   assert.match(layout, /\{!preferences\.collapsed && <p [^>]*uppercase[^>]*>\{group\.title\}<\/p>\}/);
   assert.match(layout, /index > 0 && \(preferences\.collapsed \? '[^']*min-\[761px\]:border-t[^']*' : 'min-\[761px\]:mt-4'\)/);
+});
+
+test('the Duet badge poll is skipped where the mode has no Duet page', () => {
+  assert.match(layout, /GET_DUET_STATUS, \{[^}]*skip: locked \|\| !hasPage\(mode, '\/duet'\)/);
 });

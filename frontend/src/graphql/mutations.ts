@@ -1,5 +1,5 @@
 import { gql } from '@apollo/client';
-import { CHAT_INTERACTION_FIELDS, CHAT_MESSAGE_FIELDS, CHAT_SESSION_FIELDS, CLAUDE_ACCOUNTS_FIELDS, DISCORD_THREAD_FIELDS, QA_LOCAL_FIELDS } from './queries';
+import { DUET_PLAN_ITEM_FIELDS, CHAT_INTERACTION_FIELDS, CHAT_MESSAGE_FIELDS, CHAT_SESSION_FIELDS, CLAUDE_ACCOUNTS_FIELDS, DISCORD_THREAD_FIELDS, QA_LOCAL_FIELDS } from './queries';
 
 export const SAVE_DEMO_LINK = gql`
   mutation SaveDemoLink($ticketKey: String!, $url: String!) {
@@ -635,5 +635,82 @@ export const DELETE_LESSON = gql`
 export const APPROVE_LESSON_CODE = gql`
   mutation ApproveLessonCode($id: ID!) {
     approveLessonCode(id: $id) { ${LESSON_FIELDS} }
+  }
+`;
+
+export const START_DUET = gql`
+  mutation StartDuet {
+    startDuet { developer state sessionId paused since unseen needsYou promptVersion actionsToday }
+  }
+`;
+
+export const SET_DUET_PAUSED = gql`
+  mutation SetDuetPaused($paused: Boolean!) {
+    setDuetPaused(paused: $paused) { developer state sessionId paused since unseen needsYou promptVersion actionsToday }
+  }
+`;
+
+export const SET_DUET_SETTINGS = gql`
+  mutation SetDuetSettings($input: DuetSettingsInput!) {
+    setDuetSettings(input: $input) { model effort pushNotify discordDm discordUserId }
+  }
+`;
+
+export const SEND_DUET_MESSAGE = gql`
+  mutation SendDuetMessage($text: String!) {
+    sendDuetMessage(text: $text) { id role level text at resolved unseen actions { id label primary href } }
+  }
+`;
+
+export const ANSWER_DUET = gql`
+  mutation AnswerDuet($messageId: ID!, $actionId: String!) {
+    answerDuet(messageId: $messageId, actionId: $actionId) { id role level text at resolved unseen actions { id label primary href } }
+  }
+`;
+
+export const MARK_DUET_SEEN = gql`
+  mutation MarkDuetSeen {
+    markDuetSeen
+  }
+`;
+
+export const MOVE_PLAN_ITEM = gql`
+  ${DUET_PLAN_ITEM_FIELDS}
+  mutation MovePlanItem($id: ID!, $toIndex: Int!) {
+    movePlanItem(id: $id, toIndex: $toIndex) { date workable held changes updatedAt items { ...DuetPlanItemFields } }
+  }
+`;
+
+export const LOCK_PLAN_ITEM = gql`
+  ${DUET_PLAN_ITEM_FIELDS}
+  mutation LockPlanItem($id: ID!, $locked: Boolean!) {
+    lockPlanItem(id: $id, locked: $locked) { ...DuetPlanItemFields }
+  }
+`;
+
+export const ADD_PLAN_ITEM = gql`
+  ${DUET_PLAN_ITEM_FIELDS}
+  mutation AddPlanItem($input: DuetPlanItemInput!) {
+    addPlanItem(input: $input) { date workable held changes updatedAt items { ...DuetPlanItemFields } }
+  }
+`;
+
+export const REMOVE_PLAN_ITEM = gql`
+  ${DUET_PLAN_ITEM_FIELDS}
+  mutation RemovePlanItem($id: ID!) {
+    removePlanItem(id: $id) { date workable held changes updatedAt items { ...DuetPlanItemFields } }
+  }
+`;
+
+export const SET_PLAN_ITEM_STATE = gql`
+  ${DUET_PLAN_ITEM_FIELDS}
+  mutation SetPlanItemState($id: ID!, $state: String!) {
+    setPlanItemState(id: $id, state: $state) { ...DuetPlanItemFields }
+  }
+`;
+
+export const SET_CONDUCTOR_LIMITS = gql`
+  mutation SetConductorLimits($input: ConductorLimitsInput!) {
+    setConductorLimits(input: $input) { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
   }
 `;
