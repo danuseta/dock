@@ -3,6 +3,7 @@ import { useMutation, useQuery } from '@apollo/client';
 import { AlertTriangle, Square } from 'lucide-react';
 import { GET_SETTINGS, GET_WORKSPACE_RESOURCES, STOP_WORKTREE_SERVERS } from '../graphql/queries';
 import { Button } from './ui';
+import { ConductorSection } from './ConductorSection';
 import { cn } from '../lib/cn';
 import { announce } from '../lib/notificationEvents';
 import { parseNotificationPrefs } from '../lib/notificationPrefs';
@@ -94,6 +95,7 @@ export const WorkspaceResourcesCard: React.FC<{ className?: string; onTicketClic
           <p className="mt-2 text-[0.7rem] text-muted-foreground">{view.worktrees} {view.worktrees === 1 ? 'worktree' : 'worktrees'}</p>
         </div>
       </div>
+      {view.conductor && <ConductorSection conductor={view.conductor} />}
       <section aria-label="Per ticket" className="border-t border-border px-4 py-2.5">
         <h3 className={head}>Per ticket (session + MCP + worktree servers + tests)</h3>
         <ul className="mt-1">

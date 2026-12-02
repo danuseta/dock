@@ -1755,6 +1755,7 @@ export const typeDefs = gql`
     hasHooks: Boolean!
     dispatchable: Boolean!
     locked: LibraryAgentLock!
+    kind: String
   }
 
   type GuildMasterProposal {
@@ -2147,6 +2148,204 @@ export const typeDefs = gql`
     tickets: [ResourceGroup!]!
     base: ResourceGroup!
     leftovers: [ResourceLeftover!]!
+    conductor: Conductor
+  }
+
+  type ConductorSlot {
+    name: String!
+    holder: String
+    sessionId: String
+    ticketKey: String
+    state: String!
+  }
+
+  type Conductor {
+    holding: Boolean!
+    reason: String!
+    slots: [ConductorSlot!]!
+    queue: Int!
+    limits: String!
+    gates: String
+  }
+
+  type ConductorLimits {
+    heavy: Int!
+    qaSandboxes: Int!
+    maxLoad: Float!
+    minFreeRamGb: Float!
+    askBeforeMerge: Boolean!
+    mergeMethod: String!
+  }
+
+  input ConductorLimitsInput {
+    heavy: Int!
+    qaSandboxes: Int!
+    maxLoad: Float!
+    minFreeRamGb: Float!
+    askBeforeMerge: Boolean!
+    mergeMethod: String
+  }
+
+  type ConductorJob {
+    id: ID!
+    kind: String!
+    ticketKey: String
+    state: String!
+    slot: String
+    holdReason: String
+    sessionId: String
+    attempts: Int!
+    result: String
+    createdAt: String!
+    startedAt: String
+    finishedAt: String
+  }
+
+  type ConductorStatus {
+    conductor: Conductor!
+    limits: ConductorLimits!
+    load1: Float
+    freeRamGb: Float
+    mongoUp: Boolean
+    redisUp: Boolean
+    jobs: [ConductorJob!]!
+  }
+
+  type DuetPlanItem {
+    id: ID!
+    date: String!
+    position: Int!
+    kind: String!
+    ticketKey: String
+    title: String!
+    why: String!
+    after: String
+    weight: String!
+    state: String!
+    locked: Boolean!
+    session: String
+    sessionId: String
+    gate: String
+    mergeOrder: Int
+    mergeText: String
+    updatedBy: String!
+    updatedAt: String!
+  }
+
+  type DuetPlan {
+    date: String!
+    items: [DuetPlanItem!]!
+    workable: Int!
+    held: [String!]!
+    changes: [String!]!
+    updatedAt: String
+  }
+
+  type DuetMessageAction {
+    id: String!
+    label: String!
+    primary: Boolean!
+    href: String
+  }
+
+  type DuetMessage {
+    id: ID!
+    role: String!
+    level: String!
+    text: String!
+    at: String!
+    actions: [DuetMessageAction!]!
+    resolved: String
+    unseen: Boolean!
+  }
+
+  type DuetAction {
+    id: ID!
+    at: String!
+    source: String!
+    saw: String!
+    did: String!
+    result: String!
+    ticketKey: String
+  }
+
+  type DuetEvent {
+    id: ID!
+    at: String!
+    source: String!
+    kind: String!
+    ticketKey: String
+    summary: String!
+    readAt: String
+  }
+
+  type DuetStatus {
+    developer: String!
+    state: String!
+    sessionId: String
+    paused: Boolean!
+    since: String
+    unseen: Int!
+    needsYou: Int!
+    promptVersion: String!
+    actionsToday: Int!
+  }
+
+  type DuetSettings {
+    model: String!
+    effort: String!
+    pushNotify: Boolean!
+    discordDm: Boolean!
+    discordUserId: String
+  }
+
+  input DuetSettingsInput {
+    model: String!
+    effort: String!
+    pushNotify: Boolean!
+    discordDm: Boolean!
+    discordUserId: String
+  }
+
+  type DuetGate {
+    name: String!
+    detail: String!
+  }
+
+  type DuetAuthorityRow {
+    may: String!
+    gate: String!
+  }
+
+  type DuetInstance {
+    developer: String!
+    state: String!
+    detail: String!
+  }
+
+  type DuetAgentInfo {
+    slug: String!
+    model: String!
+    effort: String!
+    guardProfile: String!
+    promptVersion: String!
+    prompt: String!
+    events: [String!]!
+    gates: [DuetGate!]!
+    authority: [DuetAuthorityRow!]!
+    instances: [DuetInstance!]!
+    settings: DuetSettings!
+    limits: ConductorLimits!
+    paused: Boolean!
+  }
+
+  input DuetPlanItemInput {
+    kind: String!
+    ticketKey: String
+    title: String!
+    why: String
+    weight: String
+    after: String
   }
 
   type QaQueueRow {
@@ -3102,6 +3301,13 @@ export const typeDefs = gql`
     workspaceDir(path: String): WorkspaceDir!
     """The text of a file under the home of the workspace."""
     workspaceFile(path: String!): WorkspaceFile!
+    duetStatus: DuetStatus!
+    duetPlan(date: String): DuetPlan!
+    duetMessages(limit: Int): [DuetMessage!]!
+    duetActions(limit: Int): [DuetAction!]!
+    duetEvents(limit: Int): [DuetEvent!]!
+    duetAgent: DuetAgentInfo!
+    conductorStatus: ConductorStatus!
   }
 
   type Mutation {
@@ -3319,5 +3525,17 @@ export const typeDefs = gql`
     unsubscribePush(endpoint: String!): Boolean!
     sendTestPush: Int!
     reportDockIssue(title: String!, happened: String!, steps: String, expected: String, imageLinks: [String!], page: String!): PostedDockIssue!
+    startDuet: DuetStatus!
+    setDuetPaused(paused: Boolean!): DuetStatus!
+    setDuetSettings(input: DuetSettingsInput!): DuetSettings!
+    sendDuetMessage(text: String!): DuetMessage!
+    answerDuet(messageId: ID!, actionId: String!): DuetMessage!
+    markDuetSeen: Boolean!
+    movePlanItem(id: ID!, toIndex: Int!): DuetPlan!
+    lockPlanItem(id: ID!, locked: Boolean!): DuetPlanItem!
+    addPlanItem(input: DuetPlanItemInput!): DuetPlan!
+    removePlanItem(id: ID!): DuetPlan!
+    setPlanItemState(id: ID!, state: String!): DuetPlanItem!
+    setConductorLimits(input: ConductorLimitsInput!): ConductorLimits!
   }
 `;

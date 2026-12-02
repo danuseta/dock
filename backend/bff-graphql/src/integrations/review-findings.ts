@@ -263,8 +263,8 @@ const REMIND_HEAD = /DOCK-FIX round \d+ · head ([\da-f]+(?: [\da-f]+)*)/;
 
 /**
  * Who to remind in an own pull request thread, or null: the owner's DOCK (or the owner) wrote last at least `hours` ago,
- * fewer than MAX_REMINDERS reminders followed the last reviewer message, and a reviewer who said on it has not approved
- * since. A reviewer whose newest message is an approval is done; one who only said on it still owes a review.
+ * fewer than MAX_REMINDERS reminders followed the last reviewer message, our last message that is not a reminder does not
+ * wait on the owner (DOCK-WAIT), and a reviewer who said on it has not approved since. A reviewer whose newest message is an approval is done; one who only said on it still owes a review.
  */
 export function reminderDue(row: ThreadRow, webhookId: string | null, now: Date, hours: number): { reviewers: string[]; since: string; heads: string[] } | null {
   if (row.kind !== 'pr' || row.state === 'CLOSED' || !row.messages.length) return null;
@@ -273,11 +273,15 @@ export function reminderDue(row: ThreadRow, webhookId: string | null, now: Date,
   if (!ours(last) || now.getTime() - Date.parse(last.at) < hours * 3600 * 1000) return null;
   let reminders = 0;
   let since = last.at;
+  let lastOwn: ThreadMessage | undefined;
   for (let index = row.messages.length - 1; index >= 0 && ours(row.messages[index]); index -= 1) {
     if (row.messages[index].text.trim().endsWith(REMIND_LINE)) reminders += 1;
-    else since = row.messages[index].at;
+    else {
+      since = row.messages[index].at;
+      lastOwn ??= row.messages[index];
+    }
   }
-  if (reminders >= MAX_REMINDERS) return null;
+  if (reminders >= MAX_REMINDERS || isWaitReply(lastOwn?.text)) return null;
   const newest = new Map<string, boolean>();
   for (const item of reviewerMessages(row, -Infinity, webhookId)) newest.set(item.message.authorId, item.approval);
   for (const message of row.messages) {

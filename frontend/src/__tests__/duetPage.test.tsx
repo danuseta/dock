@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { DuetMessageItem } from '../duet/DuetMessageItem';
+import type { DuetMessage } from '../duet/types';
+import { AgentCard } from '../agents/library/AgentCard';
+import type { LibraryAgent } from '../agents/library/libraryLogic';
+
+const message = (over: Partial<DuetMessage> = {}): DuetMessage => ({
+  id: 'm1', role: 'duet', level: 'need-you', text: 'FE #1348 is green. Merge it?', at: '2026-12-03T12:52:00+07:00', resolved: null, unseen: false,
+  actions: [{ id: 'merge', label: 'Merge', primary: true, href: null }, { id: 'open', label: 'Open QRD-1647', primary: false, href: '/blackboard?ticket=QRD-1647' }], ...over,
+});
+
+test('a Duet message shows its action buttons until it is resolved', () => {
+  const open = renderToStaticMarkup(<DuetMessageItem message={message()} onAct={() => undefined} />);
+  assert.match(open, />Merge</);
+  assert.match(open, />Open QRD-1647</);
+});
+
+test('a resolved message drops the buttons and shows the done mark with the answer', () => {
+  const done = renderToStaticMarkup(<DuetMessageItem message={message({ resolved: 'Merge · 13:05' })} onAct={() => undefined} />);
+  assert.match(done, /Merge · 13:05/);
+  assert.doesNotMatch(done, /<button/);
+  assert.match(done, /<svg/);
+});
+
+test('your own message sits on the right and carries no buttons', () => {
+  const mine = renderToStaticMarkup(<DuetMessageItem message={message({ role: 'user', text: 'Hold FE #1254', actions: [] })} onAct={() => undefined} />);
+  assert.match(mine, /Hold FE #1254/);
+  assert.match(mine, /self-end/);
+  assert.doesNotMatch(mine, /<button/);
+});
+
+test('the Duet card in the library carries the lead badge and the lead bypass profile', () => {
+  const duet: LibraryAgent = { slug: 'duet', source: 'custom', kind: 'lead', description: 'Lead agent.', model: 'opus', tools: ['Read'], guardProfile: 'duet-read-only', hasHooks: true, dispatchable: false, locked: { slug: true, tools: false, hooks: true } };
+  const markup = renderToStaticMarkup(<AgentCard agent={duet} onOpen={() => undefined} />);
+  assert.match(markup, /Lead · 1 per developer/);
+  assert.match(markup, /Read-only · actions through Conductor gates/);
+  const plain = renderToStaticMarkup(<AgentCard agent={{ ...duet, slug: 'sous-verifier', kind: null, guardProfile: 'read', source: 'kit' }} onOpen={() => undefined} />);
+  assert.doesNotMatch(plain, /Lead · 1 per developer/);
+});

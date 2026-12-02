@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { forbiddenTool, guardDuetChat, type DuetGuardChat } from '../integrations/duet-guard';
+import { DUET_PROTOCOL } from '../integrations/duet-prompt';
+
+function setup() {
+  const calls: string[] = [];
+  const chat: DuetGuardChat = {
+    activity: async () => { calls.push('activity'); return { accepted: 1 }; },
+    delta: async () => { calls.push('delta'); return { id: 'x' }; },
+    ask: async () => { calls.push('ask'); return { id: 1 }; },
+    stopTurn: async (id) => { calls.push(`stop:${id}`); return null; },
+  };
+  guardDuetChat(chat, {
+    title: async (id) => (id === 'duet' ? 'Duet-Danu-20261203' : id === 'task' ? 'Task-QRD-1' : null),
+    refused: async (id, what, stopped) => { calls.push(`refused:${id}:${what}:${stopped}`); },
+    refuseAsk: () => new Error('Duet sessions are read-only'),
+  });
+  return { chat, calls };
+}
+
+describe('Duet read-only guard', () => {
+  it('lets Read, Grep and Glob through and flags every other tool, agent or skill', () => {
+    assert.equal(forbiddenTool({ events: [{ kind: 'tool', name: 'Read' }, { kind: 'tool', name: 'Grep' }, { kind: 'note', name: 'x' }] }), null);
+    for (const name of ['Bash', 'Write', 'Edit', 'NotebookEdit', 'WebFetch', 'WebSearch', 'mcp__atlassian__editJiraIssue']) {
+      assert.equal(forbiddenTool({ events: [{ kind: 'tool', name }] }), name);
+    }
+    assert.equal(forbiddenTool({ events: [{ kind: 'agent', name: 'Task' }] }), 'Task');
+    assert.equal(forbiddenTool({ items: [{ role: 'tool', text: 'Bash · rm -rf /' }] }), 'Bash');
+    assert.equal(forbiddenTool({ items: [{ role: 'tool', text: 'Glob · **/*.ts' }, { role: 'assistant', text: 'Bash is fine' }] }), null);
+  });
+
+  it('stops a Duet turn that uses a forbidden tool, after recording it', async () => {
+    const t = setup();
+    await t.chat.activity({ sessionId: 'duet', replyTo: 1, events: [{ kind: 'tool', name: 'Bash' }] }, 'dock');
+    assert.deepEqual(t.calls, ['refused:duet:Bash:true', 'activity', 'stop:duet']);
+    t.calls.length = 0;
+    await t.chat.delta({ sessionId: 'duet', replyTo: 1, items: [{ role: 'tool', text: 'WebFetch · https://x' }] }, 'dock');
+    assert.deepEqual(t.calls, ['refused:duet:WebFetch:true', 'delta', 'stop:duet']);
+  });
+
+  it('leaves other sessions and read-only Duet turns alone', async () => {
+    const t = setup();
+    await t.chat.activity({ sessionId: 'task', replyTo: 1, events: [{ kind: 'tool', name: 'Bash' }] }, 'dock');
+    await t.chat.activity({ sessionId: 'duet', replyTo: 1, events: [{ kind: 'tool', name: 'Read' }] }, 'dock');
+    await t.chat.ask({ sessionId: 'task', kind: 'permission' }, 'dock');
+    assert.deepEqual(t.calls, ['activity', 'activity', 'ask']);
+  });
+
+  it('ExitPlanMode and TodoWrite neither stop nor discard a Duet turn', async () => {
+    const t = setup();
+    assert.equal(forbiddenTool({ events: [{ kind: 'tool', name: 'ExitPlanMode' }, { kind: 'tool', name: 'TodoWrite' }] }), null);
+    assert.equal(forbiddenTool({ items: [{ role: 'tool', text: 'TodoWrite · plan' }] }), null);
+    await t.chat.activity({ sessionId: 'duet', replyTo: 1, events: [{ kind: 'tool', name: 'ExitPlanMode' }] }, 'dock');
+    await t.chat.delta({ sessionId: 'duet', replyTo: 1, items: [{ role: 'tool', text: 'TodoWrite · plan' }] }, 'dock');
+    assert.deepEqual(t.calls, ['activity', 'delta']);
+    assert.match(DUET_PROTOCOL, /Never call ExitPlanMode or TodoWrite; just answer with the duet block./);
+    await assert.rejects(() => t.chat.ask({ sessionId: 'duet', kind: 'plan' }, 'dock'), /read-only/);
+  });
+
+  it('refuses every permission or plan request of a Duet session', async () => {
+    const t = setup();
+    await assert.rejects(() => t.chat.ask({ sessionId: 'duet', kind: 'permission' }, 'dock'), /read-only/);
+    await assert.rejects(() => t.chat.ask({ sessionId: 'duet', kind: 'plan' }, 'dock'), /read-only/);
+    assert.deepEqual(t.calls, ['refused:duet:a permission request:false', 'refused:duet:a plan request:false']);
+  });
+});

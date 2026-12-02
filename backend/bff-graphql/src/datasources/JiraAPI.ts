@@ -95,6 +95,13 @@ export class JiraAPI {
     await this.jiraService.addLabel(credentials, key, label);
   }
 
+  /** Throws with Jira's answer; resolves to the comment id. */
+  async addComment(key: string, text: string): Promise<string | null> {
+    const { credentials } = await this.getConfiguration();
+    if (!credentials.domain || !credentials.email || !credentials.apiToken) throw new Error('Jira is not configured in Settings');
+    return this.jiraService.addComment(credentials, key, text);
+  }
+
   /** The display name of the Jira account configured in Settings. */
   async displayName(): Promise<string> {
     const { credentials } = await this.getConfiguration();

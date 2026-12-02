@@ -1,0 +1,172 @@
+import type { ChecksState, PullRequestSignal } from './pr-signals';
+import type { QaRun } from './qa-local';
+
+export interface GateResult { ok: boolean; reason: string | null; detail?: unknown }
+export type ImpactResult = { status: 'pass' | 'hit' | 'unknown'; hits: Array<{ ticketKey: string; files: string[]; acLines: string[] }> };
+
+export interface TicketPull { url: string; status: string; owner: string; repo: string; number: number; title?: string; headBranch?: string }
+export interface PullLive { state: 'open' | 'merged' | 'closed'; draft: boolean; headSha: string; mergedAt: string | null }
+
+export interface ConductorGatesDeps {
+  /** Every pull request of a ticket, read fresh; `complete` is false when one could not be read. */
+  ticketPulls(key: string): Promise<{ prs: TicketPull[]; complete: boolean }>;
+  /** The GitHub owners of the repositories set in Settings; a merge outside them is refused. */
+  owners(): Promise<string[]>;
+  pull(owner: string, repo: string, number: number): Promise<PullLive>;
+  conflict(owner: string, repo: string, number: number): Promise<boolean>;
+  signal(owner: string, repo: string, number: number, headSha: string): Promise<PullRequestSignal>;
+  /** The tickets whose BE has to merge first: Jira "is blocked by" and the BE ticket an FE ticket tests. */
+  blockers(key: string): Promise<string[]>;
+  impact(key: string, prs: string[]): Promise<ImpactResult>;
+  latestRun(key: string): QaRun | null;
+  deployed(key: string): Promise<{ ready: boolean; summary: string }>;
+  /** Whether a docs-sync pull request of the bot is left out (Settings › Sous flow › Aturan). */
+  ignoreDocsSync(): Promise<boolean>;
+  isDocsSync(pull: TicketPull): boolean;
+}
+
+export const STATUS_TARGETS = ['UAT MERGED', 'UAT CHECK', 'Ready for Production'] as const;
+export const QA_PASS = 'LOLOS';
+const PULL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#]|$)/;
+const WIB_OFFSET_MS = 7 * 3600 * 1000;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+export const parsePull = (url: string) => {
+  const match = PULL.exec(url);
+  if (!match || [match[1], match[2]].some((part) => part.includes('..') || /^\.+$/.test(part))) return null;
+  const [owner, repo, number] = [match[1], match[2], Number(match[3])];
+  return { url: `https://github.com/${owner}/${repo}/pull/${number}`, owner, repo, number };
+};
+const sameUrl = (url: string) => parsePull(url)?.url.toLowerCase() ?? null;
+
+const label = (pull: { repo: string; number: number }, side: 'be' | 'fe' | null) => `${side ? side.toUpperCase() : pull.repo} #${pull.number}`;
+const isOpen = (status: string) => status === 'open' || status === 'draft';
+
+/** "01 Dec 09:10" in WIB. */
+export function wibStamp(time: number): string {
+  const date = new Date(time + WIB_OFFSET_MS);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(date.getUTCDate())} ${MONTHS[date.getUTCMonth()]} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
+}
+
+/** BE or FE from a repository name or a pull request link; null when the name says neither, so the merge waits for a person. */
+export function prSide(repoOrUrl: string): 'be' | 'fe' | null {
+  const pull = parsePull(repoOrUrl);
+  if (!pull && /^https?:/i.test(repoOrUrl)) return null;
+  const repo = (pull ? pull.repo : repoOrUrl.split('/').pop() ?? '').toLowerCase();
+  if (!repo) return null;
+  if (/(^|[-_.])(backend|be|api|server)$/.test(repo) || /backend/.test(repo)) return 'be';
+  if (/(^|[-_.])(frontend|fe|web|widget|dashboard)$/.test(repo) || /frontend/.test(repo)) return 'fe';
+  return null;
+}
+
+const checksText = (checks: ChecksState) => (checks === 'none' ? 'no checks' : `CI ${checks}`);
+
+/** The code rules a Duet merge or status move has to pass; a refusal says why in one line. */
+export class ConductorGates {
+  constructor(private readonly deps: ConductorGatesDeps) {}
+
+  prSide(url: string): 'be' | 'fe' | null {
+    return prSide(url);
+  }
+
+  /** The newest merge time over the ticket's merged pull requests, or null. */
+  async lastMergeAt(key: string): Promise<Date | null> {
+    const { prs } = await this.deps.ticketPulls(key);
+    let latest: number | null = null;
+    for (const pr of prs.filter((item) => item.status === 'merged')) {
+      const live = await this.deps.pull(pr.owner, pr.repo, pr.number);
+      const at = live.mergedAt ? Date.parse(live.mergedAt) : NaN;
+      if (Number.isFinite(at) && (latest === null || at > latest)) latest = at;
+    }
+    return latest === null ? null : new Date(latest);
+  }
+
+  /**
+   * Every pull request open, not a draft, without a conflict, CI passing and approved; an FE pull request only once every
+   * BE pull request of the ticket, of its blocker tickets and of `dependsOn` is merged or merges first in this job; the impact
+   * check passing unless the developer chose Merge anyway. `detail.order` is the merge order: BE first, then FE.
+   */
+  async mergeGate(key: string, prs: string[], opts: { override?: 'impact' | null; dependsOn?: string[] } = {}): Promise<GateResult> {
+    if (!prs.length) return { ok: false, reason: 'no pull request to merge' };
+    const pulls = [];
+    for (const url of prs) {
+      const pull = parsePull(url);
+      if (!pull) return { ok: false, reason: `not a pull request link: ${url}` };
+      const side = prSide(url);
+      if (!side) return { ok: false, reason: `cannot tell whether ${pull.repo} #${pull.number} is BE or FE; say which` };
+      pulls.push({ ...pull, side });
+    }
+    const owners = new Set((await this.deps.owners()).map((owner) => owner.toLowerCase()));
+    const outside = pulls.find((pull) => !owners.has(pull.owner.toLowerCase()));
+    if (outside) return { ok: false, reason: `${outside.owner}/${outside.repo} is outside the GitHub owners set in Settings` };
+    const own = await this.deps.ticketPulls(key);
+    if (!own.complete) return { ok: false, reason: `could not read every pull request of ${key}` };
+    const listed = new Set(own.prs.map((pr) => sameUrl(pr.url)).filter(Boolean));
+    const stranger = pulls.find((pull) => !listed.has(pull.url.toLowerCase()));
+    if (stranger) return { ok: false, reason: `${stranger.repo} #${stranger.number} is not a pull request of ${key}` };
+    const toMerge: Array<(typeof pulls)[number] & { headSha: string }> = [];
+    for (const pull of pulls) {
+      const live = await this.deps.pull(pull.owner, pull.repo, pull.number);
+      const name = label(pull, pull.side);
+      if (live.state === 'merged') continue;
+      if (live.state === 'closed') return { ok: false, reason: `${name} is closed` };
+      if (live.draft) return { ok: false, reason: `${name} is a draft` };
+      if (await this.deps.conflict(pull.owner, pull.repo, pull.number)) return { ok: false, reason: `${name} has a conflict` };
+      const signal = await this.deps.signal(pull.owner, pull.repo, pull.number, live.headSha);
+      if (signal.checks !== 'passing') return { ok: false, reason: `${checksText(signal.checks)} on ${name}` };
+      if (signal.reviewDecision !== 'approved') return { ok: false, reason: `${name} is ${signal.reviewDecision === 'changes_requested' ? 'waiting on requested changes' : 'not approved'}` };
+      toMerge.push({ ...pull, headSha: live.headSha });
+    }
+    if (toMerge.some((pull) => pull.side === 'fe')) {
+      const inJob = new Set(pulls.filter((pull) => pull.side === 'be').map((pull) => pull.url.toLowerCase()));
+      const tickets = [key, ...new Set([...(await this.deps.blockers(key)), ...(opts.dependsOn ?? [])].filter((ticket) => ticket !== key))];
+      for (const ticket of tickets) {
+        const read = await this.deps.ticketPulls(ticket);
+        if (!read.complete) return { ok: false, reason: `could not read every pull request of ${ticket}` };
+        const waiting = read.prs.find((pr) => isOpen(pr.status) && prSide(pr.url) === 'be' && !inJob.has(sameUrl(pr.url) ?? pr.url));
+        if (waiting) return { ok: false, reason: `FE waits for BE ${ticket === key ? '' : `${ticket} `}#${waiting.number}` };
+      }
+    }
+    if (toMerge.length) {
+      const impact = await this.deps.impact(key, prs);
+      if (impact.status === 'unknown') return { ok: false, reason: 'impact check could not run' };
+      if (impact.status === 'hit' && opts.override !== 'impact') return { ok: false, reason: `impact ${[...new Set(impact.hits.map((hit) => hit.ticketKey))].join(', ')}`, detail: { impact } };
+    }
+    const order = [...toMerge.filter((pull) => pull.side === 'be'), ...toMerge.filter((pull) => pull.side === 'fe')];
+    return { ok: true, reason: null, detail: { order } };
+  }
+
+  /**
+   * UAT MERGED once every counted pull request is merged. UAT CHECK and Ready for Production once the newest QA run is a
+   * finished LOLOS (not smoke) that started after the last merge; UAT CHECK also needs the merge deployed to UAT.
+   */
+  async statusGate(key: string, target: string): Promise<GateResult> {
+    const status = STATUS_TARGETS.find((item) => item.toLowerCase() === String(target ?? '').trim().toLowerCase());
+    if (!status) return { ok: false, reason: `${target} is not a status Duet may move to` };
+    if (status === 'UAT MERGED') {
+      const read = await this.deps.ticketPulls(key);
+      if (!read.complete) return { ok: false, reason: 'could not read every pull request' };
+      const counted = (await this.deps.ignoreDocsSync()) ? read.prs.filter((pr) => !this.deps.isDocsSync(pr)) : read.prs;
+      const open = counted.find((pr) => isOpen(pr.status));
+      if (open) return { ok: false, reason: `${label(open, prSide(open.url))} is not merged` };
+      if (!counted.some((pr) => pr.status === 'merged')) return { ok: false, reason: 'no merged pull request' };
+      return { ok: true, reason: null };
+    }
+    const run = this.deps.latestRun(key);
+    if (!run) return { ok: false, reason: 'no QA run' };
+    if (run.smoke) return { ok: false, reason: 'latest QA run is a smoke run' };
+    if (run.state !== 'done') return { ok: false, reason: `latest QA run is ${run.state}` };
+    if (run.verdict !== QA_PASS) return { ok: false, reason: `latest QA run is ${run.verdict ?? 'without a verdict'}` };
+    const merged = await this.lastMergeAt(key);
+    if (!merged) return { ok: false, reason: 'no merged pull request' };
+    const started = Date.parse(run.startedAt ?? '');
+    if (!Number.isFinite(started)) return { ok: false, reason: 'latest QA run has no start time' };
+    if (started <= merged.getTime()) return { ok: false, reason: `latest QA run ${wibStamp(started)} is older than merge ${wibStamp(merged.getTime())}` };
+    if (status === 'UAT CHECK') {
+      const deploy = await this.deps.deployed(key);
+      if (!deploy.ready) return { ok: false, reason: `not deployed to UAT: ${deploy.summary}` };
+    }
+    return { ok: true, reason: null };
+  }
+}

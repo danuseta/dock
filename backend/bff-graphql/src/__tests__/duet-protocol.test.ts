@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { DUET_OP_TYPES, parseDuetReply, validateOp } from '../integrations/duet-protocol';
+
+const block = (data: unknown) => `Thinking done.\n\n\`\`\`duet\n${JSON.stringify(data)}\n\`\`\``;
+const PR = 'https://github.com/o/ms-admin-cf-backend/pull/1348';
+
+describe('duet protocol', () => {
+  it('has no settings, review or shell op', () => {
+    for (const type of DUET_OP_TYPES) assert.doesNotMatch(type, /setting|review|shell|bash|exec/);
+    for (const type of ['settings', 'set-settings', 'review', 'shell', 'bash']) {
+      const checked = validateOp({ type, ticketKey: 'QRD-1' });
+      assert.equal(checked.ok, false);
+      assert.equal(!checked.ok && checked.error, `Refused op ${type}`);
+    }
+  });
+
+  it('refuses unknown ops and keeps the valid ones', () => {
+    const parsed = parseDuetReply(block({ do: [{ type: 'settings', key: 'x' }, { type: 'qa', ticketKey: 'qrd-1641' }] }));
+    assert.ok(parsed.ok);
+    assert.deepEqual(parsed.reply.do, [{ type: 'qa', ticketKey: 'QRD-1641', prs: [] }]);
+    assert.deepEqual(parsed.reply.refused, ['Refused op settings']);
+  });
+
+  it('checks status targets, jira evidence and guess quotes', () => {
+    assert.equal(validateOp({ type: 'status', ticketKey: 'QRD-1', target: 'Done' }).ok, false);
+    assert.deepEqual(validateOp({ type: 'status', ticketKey: 'QRD-1', target: 'uat check' }), { ok: true, value: { type: 'status', ticketKey: 'QRD-1', target: 'UAT CHECK' } });
+    assert.equal(validateOp({ type: 'jira-comment', ticketKey: 'QRD-1', text: 'Fixed' }).ok, false);
+    assert.equal(validateOp({ type: 'jira-comment', ticketKey: 'QRD-1', text: 'Fixed', evidence: PR }).ok, true);
+    assert.equal(validateOp({ type: 'guess', ticketKey: 'QRD-1', n: 2, answer: 'keep' }).ok, false);
+    assert.equal(validateOp({ type: 'guess', ticketKey: 'QRD-1', n: 2, answer: 'keep', quote: { source: 'wiki', ref: 'x', text: 'y' } }).ok, false);
+    assert.equal(validateOp({ type: 'guess', ticketKey: 'QRD-1', n: 2, answer: 'change', quote: { source: 'ac', ref: 'QRD-1', text: 'The list shows ten rows' } }).ok, false);
+    assert.equal(validateOp({ type: 'guess', ticketKey: 'QRD-1', n: 2, answer: 'keep', quote: { source: 'ac', ref: 'QRD-1', text: 'The list shows ten rows' } }).ok, true);
+  });
+
+  it('needs urls for merge and an id for ping', () => {
+    assert.equal(validateOp({ type: 'merge', ticketKey: 'QRD-1', prs: ['#1348'] }).ok, false);
+    assert.equal(validateOp({ type: 'merge', ticketKey: 'QRD-1', prs: [PR] }).ok, true);
+    assert.equal(validateOp({ type: 'ping', ticketKey: 'QRD-1', text: 'Can you merge BE?' }).ok, false);
+    assert.equal(validateOp({ type: 'ping', ticketKey: 'QRD-1', text: 'Can you merge BE?', users: ['123456789'] }).ok, true);
+  });
+
+  it('fails without a block or with bad JSON, and reads the last block', () => {
+    assert.equal(parseDuetReply('no block here').ok, false);
+    assert.equal(parseDuetReply('```duet\n{nope\n```').ok, false);
+    const parsed = parseDuetReply(`${block({ say: [{ text: 'old' }] })}\n${block({ say: [{ text: 'new', level: 'need-you' }] })}`);
+    assert.ok(parsed.ok);
+    assert.deepEqual(parsed.reply.say, [{ text: 'new', level: 'need-you', actions: [] }]);
+  });
+
+  it('keeps DOCK links and safe ops on actions, refuses outside links', () => {
+    const parsed = parseDuetReply(block({ say: [{ text: 'QA?', level: 'need-you', actions: [
+      { id: 'remind-me', label: 'Remind me', primary: true, op: { type: 'remind', inMinutes: 30, text: 'Check CI' } },
+      { id: 'run', label: 'Open run', href: '/qa-queue?key=QRD-1641' },
+      { id: 'evil', label: 'Evil', href: 'https://example.com' },
+      { id: 'bad', label: 'Bad', op: { type: 'shell', cmd: 'rm -rf /' } },
+    ] }] }));
+    assert.ok(parsed.ok);
+    assert.deepEqual(parsed.reply.say[0].actions.map((action) => action.id), ['remind-me', 'run']);
+    assert.equal(parsed.reply.refused.length, 2);
+  });
+
+  it('refuses reserved action ids and merge, status, jira-comment, discord-post and ping on buttons', () => {
+    const parsed = parseDuetReply(block({ say: [{ text: 'Do it?', level: 'need-you', actions: [
+      { id: 'merge', label: 'Merge', primary: true, op: { type: 'qa', ticketKey: 'QRD-1647' } },
+      { id: 'merge-anyway', label: 'Anyway' },
+      { id: 'later', label: 'Later' },
+      { id: 'choice-1', label: 'Yes' },
+      { id: 'ok1', label: 'Merge it', op: { type: 'merge', ticketKey: 'QRD-1647', prs: [PR] } },
+      { id: 'ok2', label: 'Move', op: { type: 'status', ticketKey: 'QRD-1647', target: 'UAT CHECK' } },
+      { id: 'ok3', label: 'Comment', op: { type: 'jira-comment', ticketKey: 'QRD-1647', text: 'x', evidence: 'y' } },
+      { id: 'ok4', label: 'Post', op: { type: 'discord-post', ticketKey: 'QRD-1647', text: 'x' } },
+    ] }] }));
+    assert.ok(parsed.ok);
+    assert.deepEqual(parsed.reply.say[0].actions, []);
+  });
+
+  it('refuses task, qa and guess on buttons: DOCK builds their confirmation', () => {
+    const quote = { source: 'ac', ref: 'QRD-1647', text: 'some long quote text' };
+    const ops = [
+      { type: 'task', ticketKey: 'QRD-1647', prompt: 'Fix it' },
+      { type: 'qa', ticketKey: 'QRD-1647' },
+      { type: 'guess', ticketKey: 'QRD-1647', n: 2, answer: 'change', text: 'Ten rows', quote },
+      { type: 'ping', ticketKey: 'QRD-1647', text: 'x', users: ['123456789'] },
+    ];
+    const parsed = parseDuetReply(block({ say: ops.map((op, index) => ({ text: `Do ${index}?`, level: 'need-you', actions: [{ id: `go${index}`, label: 'Run QA', op }] })) }));
+    assert.ok(parsed.ok);
+    assert.deepEqual(parsed.reply.say.map((item) => item.actions.length), [0, 0, 0, 0]);
+    assert.deepEqual(parsed.reply.refused.map((why) => /put (\S+) in "do"/.exec(why)?.[1]), ['task', 'qa', 'guess', 'ping']);
+  });
+
+  it('a reminder is at least 5 minutes ahead', () => {
+    const parsed = parseDuetReply(block({ do: [{ type: 'remind', inMinutes: 1, text: 'check CI' }] }));
+    assert.ok(parsed.ok);
+    assert.deepEqual(parsed.reply.do[0], { type: 'remind', at: '+5', text: 'check CI', ticketKey: null });
+  });
+
+  it('refuses unknown plan ops and kinds', () => {
+    const parsed = parseDuetReply(block({ plan: [{ op: 'lock', id: 'a' }, { op: 'upsert', kind: 'Party', title: 'x' }, { op: 'upsert', kind: 'QA', title: 'QA 1641', ticketKey: 'QRD-1641' }] }));
+    assert.ok(parsed.ok);
+    assert.equal(parsed.reply.plan.length, 1);
+    assert.equal(parsed.reply.refused.length, 2);
+  });
+});

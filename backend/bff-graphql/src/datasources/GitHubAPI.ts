@@ -93,6 +93,13 @@ export class GitHubAPI {
     return { prs, complete };
   }
 
+  /** The owners of the repositories set in Settings (`owner/repo,owner/repo`). */
+  async repoOwners(): Promise<string[]> {
+    const auth = await this.getAuth();
+    const owners: string[] = String(auth.repos).split(',').filter((repo) => repo.includes('/')).map((repo) => repo.trim().split('/')[0].trim()).filter(Boolean);
+    return [...new Set(owners)];
+  }
+
   /** The state of one pull request, read live; throws when there is no token or GitHub refuses. */
   async pullStatus(owner: string, repo: string, pullNumber: number): Promise<'open' | 'merged' | 'closed'> {
     const auth = await this.getAuth();
@@ -188,6 +195,21 @@ export class GitHubAPI {
     const auth = await this.getAuth();
     if (!auth.hasToken) throw new Error('GitHub token is not configured in Settings');
     await new GitHubClient(auth.headers.Authorization.replace('Bearer ', ''), { priority: true }).approvePullRequest(owner, repo, pullNumber);
+  }
+
+  /** Merges a pull request at `sha`; GitHub's refusal is the message. Throws when there is no token. */
+  async mergePullRequest(owner: string, repo: string, pullNumber: number, method: 'merge' | 'squash' | 'rebase', sha: string): Promise<{ merged: boolean; message: string }> {
+    const auth = await this.getAuth();
+    if (!auth.hasToken) throw new Error('GitHub token is not configured in Settings');
+    return new GitHubClient(auth.headers.Authorization.replace('Bearer ', ''), { priority: true }).mergePullRequest(owner, repo, pullNumber, method, sha);
+  }
+
+  /** When a pull request merged; null when it has not. Throws when there is no token or GitHub refuses. */
+  async mergedAt(owner: string, repo: string, pullNumber: number): Promise<Date | null> {
+    const auth = await this.getAuth();
+    if (!auth.hasToken) throw new Error('GitHub token is not configured in Settings');
+    const pull = await new GitHubClient(auth.headers.Authorization.replace('Bearer ', '')).getPRStatus(owner, repo, pullNumber);
+    return pull?.merged_at ? new Date(pull.merged_at) : null;
   }
 
   /** Marks a draft pull request ready for review; false when it was not a draft. Throws when there is no token or GitHub refuses. */

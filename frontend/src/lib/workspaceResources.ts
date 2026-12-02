@@ -4,8 +4,11 @@ import type { NotifyEvent } from './notificationEvents';
 export interface ResourceKind { kind: string; bytes: number; count: number }
 export interface ResourceGroup { key: string | null; bytes: number; count: number; kinds: ResourceKind[]; worktrees: string[] }
 export interface ResourceLeftover { ticketKey: string; status: string | null; bytes: number; count: number; worktrees: string[] }
+export interface ConductorSlot { name: string; holder: string | null; sessionId?: string | null; ticketKey?: string | null; state: string }
+export interface Conductor { holding: boolean; reason: string; slots: ConductorSlot[]; queue: number; limits: string; gates?: string | null }
 export interface WorkspaceResources {
   at: string;
+  conductor?: Conductor | null;
   memory: { current: number; max: number | null; anon: number | null; samples: Array<{ at: string; bytes: number }> };
   cpu: { percent: number | null; limit: number | null; load1: number | null };
   disk: { total: number; used: number } | null;
