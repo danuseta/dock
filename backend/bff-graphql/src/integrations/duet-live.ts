@@ -11,8 +11,8 @@ import type { LibraryAgent } from './agents';
 import { blackboard } from './blackboard';
 import { STALE_TEXT, SILENT_TEXT, chatService } from './chat';
 import { TAKEN_HARD_TEXT } from './chat-interactions';
-import { prSide } from './conductor-gates';
-import { conductor, conductorActive, useMergeAsk, useMyKeys } from './conductor-live';
+import { parsePull, prSide } from './conductor-gates';
+import { conductor, conductorActive, conductorGates, useMergeAsk, useMyKeys } from './conductor-live';
 import type { JobInput } from './conductor';
 import { confluenceFrom } from './confluence';
 import { decisionGate } from './decision-gate';
@@ -36,7 +36,8 @@ import { DuetSenders, type SenderPr } from './duet-senders';
 import { DUET_MEMORY_KEY, DUET_SETTINGS_KEY, readDuetSettings, readMemory, validateDuetSettings, type DuetSettings } from './duet-settings';
 import { DuetSources } from './duet-sources';
 import { duetStore, type DuetMessageRow } from './duet-store';
-import { impactCheck, recentImpactHits } from './impact-check';
+import { UatReady, uatReadyFacts, type MergedPull, type UatReadyRow } from './duet-uat-ready';
+import { impactCheck, pullChangedFiles, recentImpactHits } from './impact-check';
 import { discordApiBase } from './mock-base';
 import { UAT_BUG_FIX_KEY, readUatBugFix } from './ops-rules';
 import { OrchestratorInputError, orchestratorService } from './orchestrator';
@@ -168,6 +169,7 @@ function qaRunIds(key: string): string[] {
 }
 
 const POSTED_KEY = 'posted';
+const UAT_READY_KEY = 'uat-ready';
 async function postedIds(): Promise<string[]> {
   const value = await storage.getCache(SOURCES_CACHE, POSTED_KEY).catch(() => null);
   return Array.isArray(value) ? value.map(String) : [];
@@ -178,6 +180,37 @@ async function prsWithSignals(key: string): Promise<Array<SenderPr & { repo: str
   const live = prs.filter((pr) => pr.status === 'open' || pr.status === 'draft');
   const signals = (live.length ? await github.getPullRequestSignals(key, live) : {}) as Record<string, { checks: string; reviewDecision: string }>;
   return prs.map((pr) => ({ url: pr.url, number: pr.number, status: pr.status, repo: pr.repo, checks: signals[pr.url]?.checks ?? 'none', reviewDecision: signals[pr.url]?.reviewDecision ?? 'none' }));
+}
+
+const pullFiles = new Map<string, string[]>();
+const uatReady = new UatReady({
+  tickets: async () => (await myTickets()).map((ticket) => ({ key: String(ticket.key), status: ticket.status ?? null })),
+  latestRun: (key) => latestQaRun(key),
+  lastMergeAt: (key) => conductorGates.lastMergeAt(key),
+  pulls: async (key) => ((await github.cachedPullRequestsForTicket(key)) ?? []).filter((pr) => pr.status === 'merged').map((pr) => pr.url),
+  mergedPulls: async (owner, repo): Promise<MergedPull[]> => {
+    const client = await github.client();
+    if (!client) throw new Error('GitHub token is not configured in Settings');
+    const listed = await client.listPulls(`${owner}/${repo}`);
+    return (listed.notModified ? [] : listed.pulls)
+      .filter((pull: any) => typeof pull?.merged_at === 'string' && parsePull(String(pull.html_url ?? '')))
+      .map((pull: any) => ({ url: String(pull.html_url), number: Number(pull.number), repo, mergedAt: String(pull.merged_at) }));
+  },
+  changedFiles: async (url) => {
+    const known = pullFiles.get(url);
+    if (known) return known;
+    const files = await pullChangedFiles(url);
+    if (files) pullFiles.set(url, files);
+    return files;
+  },
+});
+const UAT_READY_TTL_MS = 60_000;
+let uatReadyCache: { at: number; rows: UatReadyRow[] } | null = null;
+async function uatReadyRows(fresh: boolean): Promise<UatReadyRow[]> {
+  if (!fresh && uatReadyCache && Date.now() - uatReadyCache.at < UAT_READY_TTL_MS) return uatReadyCache.rows;
+  const rows = await uatReady.report();
+  uatReadyCache = { at: Date.now(), rows };
+  return rows;
 }
 
 const planLine = (item: PlanRow) => `[${item.id}] ${item.position + 1}. ${item.kind}${item.ticketKey ? ` ${item.ticketKey}` : ''}: ${item.title} (${item.state}${item.locked ? ', locked' : ''})`;
@@ -221,12 +254,14 @@ async function facts(items: PlanRow[]): Promise<RunnerFacts> {
   const mine = new Set(rows.map((ticket) => ticket.key));
   const qaComments = (await duetSources.qaCommentSignals().catch(() => [])).filter((comment) => mine.has(comment.key));
   const bugs = buggedTickets(rows, qa, recentImpactHits().filter((hit) => mine.has(hit.key)), qaComments);
+  const ready = await uatReadyRows(false).catch(() => null);
   return {
     plan: items.filter((item) => !item.removed).sort((a, b) => a.position - b.position).map(planLine),
     workable: workable.map((ticket) => `${ticket.key} ${ticket.title} (${ticket.status})`),
     held: held.map((ticket) => `${ticket.key}: ${ticket.reason}`),
     mergeOrder: mergeOrder(merge).map((step) => `${step.ticketKey} ${step.mergeText}${step.ready ? '' : ' (not ready: CI or approval)'}`),
     bugged: bugs.map((bug) => `${bug.key}: ${bug.why}`),
+    uatReady: ready ? uatReadyFacts(ready) : [],
     bugs,
   };
 }
@@ -291,6 +326,12 @@ export const duetRunner = new DuetRunner({
   sessionDetail: async (sessionId) => (await storage.getChatSession(sessionId))?.statusDetail ?? null,
   notify: (input) => duetNotify.notify(input),
   uatFixFlow: async () => readUatBugFix(await setting(UAT_BUG_FIX_KEY)).enabled,
+  uatReady: (fresh) => uatReadyRows(fresh),
+  lastUatReady: async () => {
+    const value = await storage.getCache(SOURCES_CACHE, UAT_READY_KEY).catch(() => null);
+    return typeof value === 'string' ? value : null;
+  },
+  saveUatReady: (signature) => storage.upsertCache(SOURCES_CACHE, UAT_READY_KEY, signature, 0),
   newId: () => randomUUID(),
   setTimer: (fn, ms) => setTimeout(fn, ms).unref(),
   clearTimer: (handle) => clearTimeout(handle as NodeJS.Timeout),
