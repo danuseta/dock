@@ -21,20 +21,46 @@ const CLOSED = new Set(['done', 'readyforproduction', 'rfp', 'closed', 'cancelle
 const flat = (status: string | null | undefined) => String(status ?? '').toLowerCase().replace(/[^a-z]/g, '');
 export const isClosed = (status: string | null | undefined) => CLOSED.has(flat(status));
 export const isUatBug = (status: string | null | undefined) => flat(status) === 'uatbugimprovement';
+export const isPastDev = (status: string | null | undefined) => /uat|readyforprod|done|rfp|closed|merged/i.test(flat(status)) && !flat(status).startsWith('uatbug');
+export const openBlockers = (keys: string[], statusOf: (key: string) => string | null | undefined) => keys.filter((key) => !isPastDev(statusOf(key)));
 
 export function workableToday(tickets: PlanTicket[], waits: (key: string) => string | null = () => null): { workable: PlanTicket[]; held: HeldTicket[] } {
   const workable: PlanTicket[] = [];
   const held: HeldTicket[] = [];
   for (const ticket of tickets) {
     if (String(ticket.sprintState ?? '').toUpperCase() !== 'ACTIVE' || isClosed(ticket.status)) continue;
+    const waitingQa = isPastDev(ticket.status);
     const reasons: string[] = [];
     if (ticket.blockedBy.length) reasons.push(ticket.blockedBy.map((key) => waits(key) ?? `waits ${key}`).join(', '));
-    if (!(ticket.acceptanceCriteria ?? '').trim()) reasons.push('AC missing');
-    if (!ticket.contract) reasons.push('no contract found');
+    if (!waitingQa && !(ticket.acceptanceCriteria ?? '').trim()) reasons.push('AC missing');
+    if (!waitingQa && !ticket.contract) reasons.push('no contract found');
     if (reasons.length) held.push({ key: ticket.key, reason: reasons.join('; ') });
-    else workable.push(ticket);
+    else if (!waitingQa) workable.push(ticket);
   }
   return { workable, held };
+}
+
+export interface ContractPages {
+  page: (id: string) => Promise<{ id: string; title: string } | null>;
+  search: (cql: string) => Promise<Array<{ id: string; title: string }>>;
+}
+
+export const isContractTitle = (title: string) => /contract|\brfc\b/i.test(title);
+export const confluencePageIds = (text: string) => [...new Set([...text.matchAll(/(?:\/pages\/|pageId=)(\d+)/g)].map((match) => match[1]))];
+
+export async function findContract(key: string, linkedText: string, pages: ContractPages): Promise<string | null> {
+  for (const id of confluencePageIds(linkedText)) {
+    const page = await pages.page(id).catch(() => null);
+    if (page && isContractTitle(page.title)) return page.id;
+  }
+  if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(key)) return null;
+  const found = await pages.search(`type = page AND text ~ "${key}" ORDER BY lastmodified DESC`);
+  return found.find((page) => isContractTitle(page.title))?.id ?? null;
+}
+
+export async function ticketOrEpicContract(key: string, issue: (key: string) => Promise<{ id: string | null; parent: string | null }>): Promise<string | null> {
+  const own = await issue(key);
+  return own.id ?? (own.parent ? (await issue(own.parent)).id : null);
 }
 
 export interface MergePr { url: string; side: 'be' | 'fe' | null; number: number; checks: string; approved: boolean; merged: boolean }
