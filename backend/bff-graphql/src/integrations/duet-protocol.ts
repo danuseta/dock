@@ -27,7 +27,7 @@ export type DuetOp =
   | { type: 'ask'; question: string; choices: string[]; ticketKey: string | null }
   | { type: 'for-lead'; ticketKey: string | null; url: string; text: string };
 
-export interface DuetSayAction { id: string; label: string; primary: boolean; href?: string; op?: DuetOp; decisionId?: string }
+export interface DuetSayAction { id: string; label: string; primary: boolean; href?: string; op?: DuetOp; ops?: DuetOp[]; decisionId?: string }
 export interface DuetSay { text: string; level: DuetLevel; actions: DuetSayAction[] }
 
 export interface PlanUpsertOp {
@@ -60,7 +60,7 @@ const MAX_OPS = 20;
 const MIN_REMIND_MINUTES = 5;
 const CONFIRMED_BY_DOCK = new Set<DuetOpType>(['merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'task', 'qa']);
 
-export const isReservedActionId = (id: string) => id === 'merge' || id === 'merge-anyway' || id === 'later' || /^choice-/i.test(id);
+export const isReservedActionId = (id: string) => id === 'merge' || id === 'merge-anyway' || id === 'later' || /^(choice|uat)-/i.test(id);
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const str = (value: unknown, max = MAX_TEXT) => (typeof value === 'string' ? value.trim().slice(0, max) : '');

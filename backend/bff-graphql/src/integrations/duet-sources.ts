@@ -37,6 +37,7 @@ const asRecord = (value: unknown): Record<string, any> => (typeof value === 'obj
 const short = (text: string, max = 160) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 const prLabel = (pr: SourcePr) => `${prSide(pr.url)?.toUpperCase() ?? pr.repo} #${pr.number}`;
 const QA_COMMENT_TTL_MS = 2 * 24 * 3600_000;
+const QUIET_TITLE = /^(Review|Judge)-/;
 
 export class DuetSources {
   private ticking = new Set<string>();
@@ -64,7 +65,7 @@ export class DuetSources {
     const closed = turn.failed && this.deps.closedTexts.some((text) => detail.startsWith(text));
     const kind = !turn.failed ? 'session.turn-done' : closed ? 'session.closed' : 'session.failed';
     const summary = !turn.failed ? `${session.title} finished a turn` : `${session.title} ${closed ? 'was closed' : 'failed'}: ${short(detail || 'no detail')}`;
-    await this.deps.emit({ source: 'Session', kind, ticketKey: turn.ticketKey ?? session.ticketKey, summary, dedupKey: `turn:${turn.sessionId}:${at}`, payload: { sessionId: turn.sessionId } });
+    await this.deps.emit({ source: 'Session', kind, ticketKey: turn.ticketKey ?? session.ticketKey, summary, dedupKey: `turn:${turn.sessionId}:${at}`, payload: { sessionId: turn.sessionId, ...(QUIET_TITLE.test(session.title) ? { quiet: true } : {}) } });
   }
 
   async ledger(run: SourceLedger): Promise<void> {

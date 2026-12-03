@@ -87,6 +87,11 @@ async function createLiveDeps(): Promise<ImpactDeps> {
   };
 }
 
+/** The files a pull request changes, read the way the impact check reads them; null when GitHub cannot be read. */
+export async function pullChangedFiles(url: string): Promise<string[] | null> {
+  return (await (liveDeps ??= createLiveDeps())).changedFiles(url);
+}
+
 export async function impactCheck(key: string, prs: string[], deps?: ImpactDeps): Promise<ImpactResult> {
   const use = deps ?? await (liveDeps ??= createLiveDeps());
   try {

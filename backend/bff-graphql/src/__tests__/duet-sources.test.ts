@@ -86,4 +86,14 @@ describe('DuetSources', () => {
     t.setNow(new Date('2026-12-06T02:00:00Z'));
     assert.deepEqual(await t.sources.qaCommentSignals(), []);
   });
+
+  it('turn ends of Review- and Judge- sessions are quiet: on the timeline, no Duet wake', async () => {
+    for (const [title, quiet] of [['Review-QRD-1', true], ['Judge-2026-12-03', true], ['Task-QRD-1', false]] as const) {
+      const t = setup({ session: async () => ({ title, ticketKey: 'QRD-1', statusDetail: 'boom' }) });
+      await t.sources.turnEnded({ sessionId: 's', ticketKey: 'QRD-1', failed: false });
+      await t.sources.turnEnded({ sessionId: 's', ticketKey: 'QRD-1', failed: true });
+      assert.equal(t.emitted.length, 2);
+      for (const event of t.emitted) assert.equal((event.payload as { quiet?: boolean }).quiet === true, quiet, title);
+    }
+  });
 });

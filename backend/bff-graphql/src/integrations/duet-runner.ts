@@ -9,6 +9,7 @@ import { parseDuetReply, type DuetOp, type DuetReply, type DuetSayAction } from 
 import type { DuetSettings } from './duet-settings';
 import type { NotifyInput } from './duet-notify';
 import type { DuetMessageRow, RunnerStore } from './duet-store';
+import { uatReadyMessage, uatReadySignature, type UatReadyRow } from './duet-uat-ready';
 
 export interface RunnerJob { kind: string; ticketKey?: string | null; payload?: Record<string, unknown>; planItemId?: string | null; dedupKey?: string | null; reason?: string }
 export interface RunnerConductor {
@@ -37,6 +38,11 @@ export interface DuetRunnerDeps {
   notify(input: NotifyInput): Promise<unknown>;
   /** True when the UAT-bug fix flow is on: it sends the QA comment of a UAT BUG ticket to the Task session itself. */
   uatFixFlow?(): Promise<boolean>;
+  /** The developer's UAT MERGED tickets and whether each may move to UAT CHECK; `fresh` skips the short cache. */
+  uatReady?(fresh: boolean): Promise<UatReadyRow[] | null>;
+  /** The signature of the last UAT CHECK proposal posted, and saving a new one. */
+  lastUatReady?(): Promise<string | null>;
+  saveUatReady?(signature: string): Promise<unknown>;
   newId(): string;
   setTimer(fn: () => void, ms: number): unknown;
   clearTimer(handle: unknown): void;
@@ -60,6 +66,8 @@ const LATER_MS = 2 * 3600_000;
 const DAY_START_HOUR = 6;
 const EVENING_HOUR = 17;
 const MAX_EVENTS = 60;
+const UAT_READY_KINDS = new Set(['qa.run-finished', 'github.merged', 'github.teammate-pr', 'jira.status-changed', 'jira.moved']);
+const UAT_READY_ASK = /\b(uat[ -]?check|ready|siap)\b/i;
 
 const hhmm = (date: Date) => new Date(date.getTime() + WIB_OFFSET_MS).toISOString().slice(11, 16);
 const sessionTitle = (developer: string, day: string) => `Duet-${developer.replace(/\s+/g, '-')}-${day.replace(/-/g, '')}`;
@@ -93,6 +101,7 @@ export class DuetRunner {
   private readonly refusedTurns = new Set<string>();
   private capSaid: string | null = null;
   private readonly discarded = new Set<string>();
+  private proposing = false;
 
   constructor(private readonly deps: DuetRunnerDeps) {}
 
@@ -165,6 +174,7 @@ export class DuetRunner {
     this.parseRetries = 0;
     this.failRetries = 0;
     await this.handleBugs(facts.bugs);
+    await this.proposeUatReady().catch(() => false);
     await this.armReminder();
     return chat.id;
   }
@@ -183,7 +193,9 @@ export class DuetRunner {
   }
 
   onEvent(event: StoredEvent): void {
-    if (event.forLead || isQuiet(event)) return;
+    if (event.forLead) return;
+    if (UAT_READY_KINDS.has(event.kind)) void this.proposeUatReady().catch((error) => console.warn('[Duet] UAT CHECK proposal failed:', error instanceof Error ? error.message : 'unknown error'));
+    if (isQuiet(event)) return;
     if (event.dueAt && event.dueAt.getTime() > this.deps.now().getTime()) {
       void this.armReminder();
       return;
@@ -473,6 +485,35 @@ export class DuetRunner {
     }
   }
 
+  /**
+   * One need-you message listing the UAT MERGED tickets as ready, rerun first or not ready, with DOCK's own Move and Rerun QA
+   * buttons. It goes out again only when the set or a run id changes, unless the developer asked for it.
+   */
+  async proposeUatReady(force = false): Promise<boolean> {
+    if (!this.deps.uatReady || this.proposing) return false;
+    this.proposing = true;
+    try {
+      const session = await this.deps.store.session(this.developer);
+      if (!session || session.paused) return false;
+      const rows = await this.deps.uatReady(true);
+      if (!rows) return false;
+      const signature = uatReadySignature(rows);
+      if (!force && signature === ((await this.deps.lastUatReady?.()) ?? null)) return false;
+      await this.deps.saveUatReady?.(signature);
+      if (!rows.length) {
+        if (force) await this.say('None of your tickets is in UAT MERGED.', 'info');
+        return false;
+      }
+      const { text, actions } = uatReadyMessage(rows);
+      await this.say(text, actions.length ? 'need-you' : 'info', actions);
+      const count = (kind: UatReadyRow['kind']) => rows.filter((row) => row.kind === kind).length;
+      await this.record('UAT MERGED tickets', 'Proposed UAT CHECK moves', `${count('ready')} ready, ${count('rerun')} rerun QA, ${count('not-ready')} not ready`);
+      return true;
+    } finally {
+      this.proposing = false;
+    }
+  }
+
   async answer(messageId: string, actionId: string): Promise<DuetMessageRow> {
     const message = await this.deps.store.message(messageId);
     if (!message || message.developer !== this.developer) throw new OrchestratorInputError('Unknown Duet message');
@@ -483,17 +524,21 @@ export class DuetRunner {
     const now = this.deps.now();
     const resolvedText = `${action.label} · ${hhmm(now)}`;
     if (!(await this.deps.store.claimMessage(messageId, resolvedText))) throw new OrchestratorInputError('This message is already answered');
-    if (action.op) {
-      const extra = action.op.type === 'merge' ? { approvedBy: 'developer', approvedAt: now.toISOString(), override: message.override === 'impact' ? 'impact' : null } : {};
-      let state: string;
-      try {
-        state = await this.runOp(action.op, 'developer', extra);
-      } catch (error) {
-        state = `failed: ${error instanceof Error ? error.message : 'unknown error'}`;
+    const ops = action.ops ?? (action.op ? [action.op] : []);
+    if (ops.length) {
+      const states: string[] = [];
+      for (const op of ops) {
+        const extra = op.type === 'merge' ? { approvedBy: 'developer', approvedAt: now.toISOString(), override: message.override === 'impact' ? 'impact' : null } : {};
+        try {
+          states.push(await this.runOp(op, 'developer', extra));
+        } catch (error) {
+          states.push(`failed: ${error instanceof Error ? error.message : 'unknown error'}`);
+        }
       }
-      if (state === 'refused' || state.startsWith('failed')) {
+      if (states.every((state) => state === 'refused' || state.startsWith('failed'))) {
+        const state = states.join(', ');
         await this.deps.store.releaseMessage(messageId).catch(() => undefined);
-        await this.record('Developer answered', `${action.label} on: ${message.text.slice(0, 160)}`, `not run: ${state}`, 'ticketKey' in action.op ? action.op.ticketKey : null);
+        await this.record('Developer answered', `${action.label} on: ${message.text.slice(0, 160)}`, `not run: ${state}`, ops.length === 1 && 'ticketKey' in ops[0] ? ops[0].ticketKey : null);
         throw new OrchestratorInputError(`${action.label} did not run (${state}); the message stays open`);
       }
     } else if (actionId === 'later') {
@@ -511,6 +556,7 @@ export class DuetRunner {
     if (!body || body.length > 4000) throw new OrchestratorInputError('A message needs between 1 and 4000 characters');
     const message = await this.deps.store.addMessage({ developer: this.developer, role: 'user', text: body });
     await this.deps.bus.emit({ source: 'You', kind: 'you.message', summary: `Developer: ${body.slice(0, 400)}`, dedupKey: `message:${message.id}` });
+    if (UAT_READY_ASK.test(body)) void this.proposeUatReady(true).catch(() => false);
     return message;
   }
 }

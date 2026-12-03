@@ -5,11 +5,13 @@ import type { PlanRow } from '../integrations/duet-plan';
 import { DuetRunner, MAX_TURNS_PER_DAY, type RunnerJob } from '../integrations/duet-runner';
 import { DEFAULT_DUET_SETTINGS } from '../integrations/duet-settings';
 import type { DuetMessageRow, DuetSessionRow, RunnerStore } from '../integrations/duet-store';
+import type { UatReadyRow } from '../integrations/duet-uat-ready';
 
 const PR = 'https://github.com/o/ms-admin-cf-backend/pull/1568';
+const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 const block = (data: unknown) => `Done.\n\`\`\`duet\n${JSON.stringify(data)}\n\`\`\``;
 
-function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; sendFails?: boolean } = {}) {
+function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[] } = {}) {
   let clock = options.now ?? new Date('2026-12-03T02:00:00Z');
   let ids = 0;
   const sessions = new Map<string, DuetSessionRow>();
@@ -79,6 +81,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
   const created: string[] = [];
   const notified: string[] = [];
   const replies: Record<string, string> = {};
+  let uatSignature: string | null = null;
   const runner = new DuetRunner({
     developer: () => 'Danu',
     now: () => clock,
@@ -108,6 +111,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
     sessionDetail: async () => 'The turn ran too long',
     notify: async (input) => { notified.push(input.level); },
     ...(options.uatFixFlow === undefined ? {} : { uatFixFlow: async () => options.uatFixFlow === true }),
+    ...(options.uatReady ? { uatReady: async () => options.uatReady!(), lastUatReady: async () => uatSignature, saveUatReady: async (signature: string) => { uatSignature = signature; } } : {}),
     newId: () => `id${++ids}`,
     setTimer: () => null,
     clearTimer: () => undefined,
@@ -554,5 +558,68 @@ describe('DuetRunner security gates', () => {
     await t.runner.answer(ask.id, 'merge');
     assert.equal(t.jobs[0].payload?.override, 'impact');
     assert.equal(typeof t.jobs[0].payload?.approvedAt, 'string');
+  });
+
+  it('posts one need-you UAT CHECK proposal with DOCK buttons, again only when the set or a run id changes', async () => {
+    let rows: UatReadyRow[] = [
+      { key: 'QRD-1647', kind: 'ready', runId: '20261202T071800Z', why: 'QA LOLOS 13/13 02 Dec 14:18, nothing merged on it after' },
+      { key: 'QRD-1653', kind: 'ready', runId: '20261202T080000Z', why: 'QA LOLOS 22/22 02 Dec 15:00, nothing merged on it after' },
+      { key: 'QRD-9999', kind: 'rerun', runId: '20261201T020000Z', why: 'QA run 01 Dec 09:00 was before ms-client-dashboard-frontend #1352 merged 01 Dec 13:00, which changed src/tool/Editor.tsx' },
+    ];
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, uatReady: () => rows });
+    assert.equal(await t.runner.proposeUatReady(), true);
+    assert.equal(await t.runner.proposeUatReady(), false, 'same set and run ids: no second message');
+    assert.equal(t.messages.length, 1);
+    const message = t.messages[0];
+    assert.equal(message.level, 'need-you');
+    assert.match(message.text, /^Ready to move to UAT CHECK: QRD-1647 \(QA LOLOS 13\/13/);
+    assert.match(message.text, /\nLOLOS but rerun QA first: QRD-9999 \(.*#1352.*src\/tool\/Editor\.tsx\)/);
+    assert.deepEqual(JSON.parse(message.actions!).map((action: { id: string; label: string }) => [action.id, action.label]), [
+      ['uat-move-QRD-1647', 'Move QRD-1647 to UAT CHECK'],
+      ['uat-move-QRD-1653', 'Move QRD-1653 to UAT CHECK'],
+      ['uat-move-all', 'Move all ready'],
+      ['uat-rerun-QRD-9999', 'Rerun QA QRD-9999'],
+    ]);
+
+    await t.runner.answer(message.id, 'uat-move-all');
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey, job.payload?.target]), [['status', 'QRD-1647', 'UAT CHECK'], ['status', 'QRD-1653', 'UAT CHECK']]);
+
+    rows = [{ ...rows[0], runId: '20261203T010000Z' }];
+    assert.equal(await t.runner.proposeUatReady(), true, 'a new run id posts again');
+    assert.equal(t.messages.filter((row) => row.role === 'duet').length, 2);
+  });
+
+  it('Rerun QA queues a qa op, and a refused rerun keeps the message open', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, uatReady: () => [
+      { key: 'QRD-1647', kind: 'rerun', runId: 'r1', why: 'QA run 01 Dec 09:00 is older than its own merge 02 Dec 10:14' },
+      { key: 'QRD-9999', kind: 'rerun', runId: 'r2', why: 'stale' },
+    ] });
+    await t.runner.proposeUatReady();
+    const message = t.messages[0];
+    await assert.rejects(() => t.runner.answer(message.id, 'uat-rerun-QRD-9999'), /did not run/);
+    await t.runner.answer(message.id, 'uat-rerun-QRD-1647');
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey]), [['qa', 'QRD-1647']]);
+  });
+
+  it('a QA run end or a merge triggers the proposal; the developer asking forces it out again', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, uatReady: () => [{ key: 'QRD-1647', kind: 'not-ready', runId: 'r1', why: 'REVISION 2/9 failed (QA run 02 Dec 10:00)' }] });
+    await t.bus.emit({ source: 'QA', kind: 'qa.run-finished', ticketKey: 'QRD-1647', summary: 'QA run r1 on QRD-1647: REVISION', dedupKey: 'qa-end:r1' });
+    await settle();
+    assert.equal(t.messages.length, 1);
+    assert.equal(t.messages[0].level, 'info', 'nothing to click: not a need-you');
+    assert.equal(t.messages[0].text, 'Not ready: QRD-1647 (REVISION 2/9 failed (QA run 02 Dec 10:00)).');
+    await t.bus.emit({ source: 'GitHub', kind: 'github.merged', ticketKey: 'QRD-1647', summary: 'BE #1 merged', dedupKey: 'gh-merged:1' });
+    await settle();
+    assert.equal(t.messages.length, 1);
+    await t.runner.send('which tickets are ready for UAT CHECK?');
+    await settle();
+    assert.equal(t.messages.filter((row) => row.role === 'duet').length, 2);
+  });
+
+  it('the morning boot posts the proposal after the boot prompt', async () => {
+    const t = setup({ now: new Date('2026-12-04T00:30:00Z'), session: { sessionDate: '2026-12-03' }, uatReady: () => [{ key: 'QRD-1653', kind: 'ready', runId: 'r1', why: 'QA LOLOS 3/3 04 Dec 07:00, nothing merged on it after' }] });
+    await t.runner.ensureSession();
+    assert.equal(t.sent.length, 1);
+    assert.deepEqual(JSON.parse(t.messages[0].actions!).map((action: { id: string }) => action.id), ['uat-move-QRD-1653']);
   });
 });
