@@ -31,6 +31,8 @@ export interface ConductorGatesDeps {
 
 export const STATUS_TARGETS = ['UAT MERGED', 'UAT CHECK', 'Ready for Production'] as const;
 export const QA_PASS = 'LOLOS';
+/** The QA result labels a move to UAT CHECK clears, so UAT QA tests the ticket again. */
+export const qaResultLabels = (labels: string[]) => labels.filter((label) => label.startsWith('QA-'));
 const PULL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#]|$)/;
 const WIB_OFFSET_MS = 7 * 3600 * 1000;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];

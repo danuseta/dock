@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 import test from 'node:test';
-import { ConductorGates, prSide, wibStamp, type ConductorGatesDeps, type ImpactResult, type PullLive, type TicketPull } from '../integrations/conductor-gates';
+import { ConductorGates, prSide, qaResultLabels, wibStamp, type ConductorGatesDeps, type ImpactResult, type PullLive, type TicketPull } from '../integrations/conductor-gates';
 import { GitHubClient } from '../integrations/github';
 import type { PullRequestSignal } from '../integrations/pr-signals';
 import type { QaRun } from '../integrations/qa-local';
@@ -137,6 +137,10 @@ test('status gate: the commits the QA run tested must contain every merged pull 
   assert.strictEqual((await world({ pulls: merged, lacks: ['merge-1348'] }).statusGate('QRD-1', 'Ready for Production')).ok, false, 'RFP holds too');
   assert.strictEqual((await world({ pulls: merged, tested: { be: 'ee76c9678', fe: null } }).statusGate('QRD-1', 'UAT CHECK')).reason, 'latest QA run 02 Dec 11:00: QA run does not record the FE commit it tested');
   assert.strictEqual(await world({ pulls: merged }).testedGap('QRD-1', run()), null);
+});
+
+test('a move to UAT CHECK clears only the QA result labels', () => {
+  assert.deepStrictEqual(qaResultLabels(['QA-ESCALATED', 'alvinPass', 'QA-DONE-NOT-PASSED', 'QA-PASSED', 'UAT', 'qa-notes']), ['QA-ESCALATED', 'QA-DONE-NOT-PASSED', 'QA-PASSED']);
 });
 
 test('last merge time is the newest merged_at; WIB stamps read as day, month and time', async () => {

@@ -5,7 +5,7 @@ import { dockMode } from '../mode';
 import { StorageService } from '../storage/service';
 import { chatService } from './chat';
 import { Conductor, type MachineSample, type SessionLite, type StoredJob, cpuGate, machineSample, resumePrompt, staleApproval } from './conductor';
-import { ConductorGates } from './conductor-gates';
+import { ConductorGates, qaResultLabels } from './conductor-gates';
 import { LIMITS_KEY, readLimits, type ConductorLimits } from './conductor-limits';
 import { conductorStore, duetActive } from './conductor-store';
 import { deployGateFor } from './deploy-gate-live';
@@ -241,7 +241,18 @@ conductor.register('status', async (job) => {
   const moved = await jira.tryTransition(job.ticketKey, target);
   if (moved !== 'moved') return { ok: false, result: moved === 'not-offered' ? `Jira offers no move to ${target}` : `Jira refused the move to ${target}` };
   await orchestratorService.recordEvent(job.ticketKey, 'JIRA', `${target}: moved by Duet through the Conductor status gate`).catch(() => undefined);
-  return { ok: true, result: `moved to ${target}` };
+  if (target.trim().toUpperCase() !== 'UAT CHECK') return { ok: true, result: `moved to ${target}` };
+  try {
+    const labels = qaResultLabels(await jira.labelsNow(job.ticketKey));
+    if (!labels.length) return { ok: true, result: `moved to ${target}` };
+    await jira.removeLabels(job.ticketKey, labels);
+    await orchestratorService.recordEvent(job.ticketKey, 'JIRA', `Removed ${labels.join(', ')} so UAT QA tests it again`).catch(() => undefined);
+    return { ok: true, result: `moved to ${target}, removed ${labels.join(', ')}` };
+  } catch (error) {
+    const why = error instanceof Error ? error.message : 'unknown error';
+    await orchestratorService.recordEvent(job.ticketKey, 'JIRA', `Could not remove the QA labels: ${why}`).catch(() => undefined);
+    return { ok: true, result: `moved to ${target}; could not remove the QA labels: ${why}` };
+  }
 });
 
 chatService.conductorGate = async (session, message) => {
