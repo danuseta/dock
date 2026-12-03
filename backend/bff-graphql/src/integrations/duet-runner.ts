@@ -357,7 +357,7 @@ export class DuetRunner {
       case 'task': {
         const bug = by === 'duet' ? this.bugs.get(op.ticketKey.toUpperCase()) : undefined;
         if (bug && !autoFix(bug)) {
-          if (await this.deps.bus.has(`fix:${bug.signal}`)) return refuse(`${op.ticketKey} only has ${bug.why}: the developer decides on a fix session`);
+          if (await this.deps.bus.has(`fix-asked:${bug.signal}`)) return refuse(`${op.ticketKey} only has ${bug.why}: the developer decides on a fix session`);
           await this.askFix(bug, op);
           await this.record(saw, `Asked before task ${op.ticketKey}`, `only ${bug.why}`, op.ticketKey);
           return 'asked';
@@ -448,14 +448,14 @@ export class DuetRunner {
       { id: 'choice-1', label: 'Open fix session', primary: true, op: { ...op, fix: true }, decisionId: decision.id },
       { id: 'later', label: 'Later', primary: false, decisionId: decision.id },
     ], bug.key);
-    await this.deps.bus.emit({ source: 'Duet', kind: 'duet.fix-asked', ticketKey: bug.key, summary: `Asked the developer before a fix session for ${bug.key}: ${bug.why}`, dedupKey: `fix:${bug.signal}` });
+    await this.deps.bus.emit({ source: 'Duet', kind: 'duet.fix-asked', ticketKey: bug.key, summary: `Asked the developer before a fix session for ${bug.key}: ${bug.why}`, dedupKey: `fix-asked:${bug.signal}` });
   }
 
   async handleBugs(bugs: BugTicket[]): Promise<void> {
     this.bugs = new Map(bugs.map((bug) => [bug.key.toUpperCase(), bug]));
     for (const bug of bugs) {
       const dedupKey = `fix:${bug.signal}`;
-      if (await this.deps.bus.has(dedupKey)) continue;
+      if (await this.deps.bus.has(dedupKey) || await this.deps.bus.has(`fix-asked:${bug.signal}`)) continue;
       const op = { type: 'task' as const, ticketKey: bug.key, prompt: fixPrompt(bug), fix: true };
       if (!autoFix(bug)) {
         await this.askFix(bug, op);
