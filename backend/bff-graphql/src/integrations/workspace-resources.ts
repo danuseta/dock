@@ -81,6 +81,12 @@ export function memoryMax(text: string | null): number | null {
   return /^\d+$/.test(value) ? Number(value) : null;
 }
 
+/** MemAvailable of /proc/meminfo in bytes, or null. */
+export function memAvailable(text: string | null): number | null {
+  const match = /^MemAvailable:\s+(\d+)\s*kB/m.exec(text ?? '');
+  return match ? Number(match[1]) * 1024 : null;
+}
+
 export function loadOne(text: string | null): number | null {
   const value = Number((text ?? '').trim().split(/\s+/)[0]);
   return (text ?? '').trim() && Number.isFinite(value) ? value : null;

@@ -44,7 +44,20 @@ export interface ConductorStore {
 /** An executor's answer; `held` keeps the job held with that reason instead of failing it. */
 export type JobExecutor = (job: StoredJob) => Promise<{ ok: boolean; result: string; sessionId?: string | null; held?: string | null }>;
 
-export interface MachineSample { load1: number | null; freeRamGb: number | null; mongoUp: boolean | null; redisUp: boolean | null; at: number }
+/**
+ * One machine reading. In a cgroup the CPU is `cpuBusy` cores in use (cpu.stat usage between samples) out of `cpuCores`
+ * (cpu.max), and `load1` stays null, since /proc/loadavg there is the host's. `ramLimitGb` is memory.max.
+ */
+export interface MachineSample {
+  load1: number | null;
+  cpuBusy?: number | null;
+  cpuCores?: number | null;
+  freeRamGb: number | null;
+  ramLimitGb?: number | null;
+  mongoUp: boolean | null;
+  redisUp: boolean | null;
+  at: number;
+}
 
 export interface SessionLite {
   id: string;
@@ -491,10 +504,62 @@ export class Conductor {
 
 }
 
-/** The machine reason to hold heavy or QA work, or null: load, free RAM, then Mongo and Redis. */
+const GB = 1024 ** 3;
+
+/**
+ * A machine reading from Workspace resources, the same numbers Home shows. `cgroup` says the cgroup cpu.stat is there:
+ * then CPU is cores busy (null on the first sample) and /proc/loadavg is ignored. Free RAM is memory.max minus
+ * memory.current under a limit, else MemAvailable.
+ */
+export function machineSample(
+  view: { cpu: { percent: number | null; limit: number | null; load1: number | null }; memory: { current: number; max: number | null } } | null,
+  extra: { cgroup: boolean; memAvailable: number | null; mongoUp: boolean | null; redisUp: boolean | null; at: number },
+): MachineSample {
+  const cpu = view?.cpu ?? null;
+  const max = view?.memory.max ?? null;
+  const free = view && max !== null ? Math.max(0, max - view.memory.current) : extra.memAvailable;
+  return {
+    load1: extra.cgroup ? null : cpu?.load1 ?? null,
+    cpuBusy: extra.cgroup && cpu?.percent != null ? Math.round((cpu.percent / 100) * (cpu.limit ?? 1) * 10) / 10 : null,
+    cpuCores: extra.cgroup ? cpu?.limit ?? null : null,
+    freeRamGb: free !== null ? free / GB : null,
+    ramLimitGb: max !== null ? max / GB : null,
+    mongoUp: extra.mongoUp,
+    redisUp: extra.redisUp,
+    at: extra.at,
+  };
+}
+
+/** Share of the cgroup CPU quota that counts as full. */
+export const CPU_BUSY_SHARE = 0.9;
+/** Share of the cgroup memory limit the free-RAM gate may ask for at most. */
+export const RAM_FREE_SHARE = 0.25;
+
+/**
+ * The CPU figure the gate compares and its ceiling: in a cgroup, cores busy against maxLoad capped at 90% of the
+ * quota; without one, the 1-minute load against maxLoad. Null when there is no reading yet.
+ */
+export function cpuGate(limits: ConductorLimits, sample: MachineSample): { value: number; ceiling: number; cgroup: boolean } | null {
+  if (sample.cpuBusy != null) {
+    const ceiling = sample.cpuCores ? Math.min(limits.maxLoad, Math.round(sample.cpuCores * CPU_BUSY_SHARE * 10) / 10) : limits.maxLoad;
+    return { value: sample.cpuBusy, ceiling, cgroup: true };
+  }
+  return sample.load1 !== null ? { value: sample.load1, ceiling: limits.maxLoad, cgroup: false } : null;
+}
+
+/** The free RAM the gate asks for: minFreeRamGb, never more than 25% of the cgroup memory limit. */
+export const ramFloorGb = (limits: ConductorLimits, sample: MachineSample) =>
+  (sample.ramLimitGb ? Math.min(limits.minFreeRamGb, Math.round(sample.ramLimitGb * RAM_FREE_SHARE * 10) / 10) : limits.minFreeRamGb);
+
+/** The machine reason to hold heavy or QA work, or null: CPU, free RAM, then Mongo and Redis. */
 export function machineHold(limits: ConductorLimits, sample: MachineSample): string | null {
-  if (sample.load1 !== null && sample.load1 >= limits.maxLoad) return `load ${load(sample.load1)} ≥ ${limits.maxLoad}`;
-  if (sample.freeRamGb !== null && sample.freeRamGb < limits.minFreeRamGb) return `free RAM ${sample.freeRamGb.toFixed(1)} GB < ${limits.minFreeRamGb}`;
+  const cpu = cpuGate(limits, sample);
+  if (cpu && cpu.value >= cpu.ceiling) {
+    if (!cpu.cgroup) return `load ${load(cpu.value)} ≥ ${cpu.ceiling}`;
+    return sample.cpuCores ? `CPU ${load(cpu.value)}/${load(sample.cpuCores)} cores ≥ ${cpu.ceiling}` : `CPU ${load(cpu.value)} cores ≥ ${cpu.ceiling}`;
+  }
+  const floor = ramFloorGb(limits, sample);
+  if (sample.freeRamGb !== null && sample.freeRamGb < floor) return `free RAM ${sample.freeRamGb.toFixed(1)} GB < ${floor}`;
   if (sample.mongoUp === false) return 'Mongo down';
   if (sample.redisUp === false) return 'Redis down';
   return null;

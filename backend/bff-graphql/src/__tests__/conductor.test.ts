@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 import test from 'node:test';
-import { Conductor, HELD_MAX_ATTEMPTS, HELD_RETRY_BASE_MS, MAX_RESUMES_PER_DAY, RESTARTED, resumePrompt, sessionClass, staleApproval, type ConductorStore, type JobQuery, type MachineSample, type SessionLite, type StoredJob } from '../integrations/conductor';
+import { Conductor, HELD_MAX_ATTEMPTS, machineHold, HELD_RETRY_BASE_MS, MAX_RESUMES_PER_DAY, RESTARTED, resumePrompt, sessionClass, staleApproval, type ConductorStore, type JobQuery, type MachineSample, type SessionLite, type StoredJob } from '../integrations/conductor';
 import { DEFAULT_LIMITS, type ConductorLimits } from '../integrations/conductor-limits';
 
 const NOW = new Date('2026-12-03T03:00:00.000Z');
@@ -83,8 +83,8 @@ test('session classes: Task, Review and Scout are heavy, QA- takes a sandbox, Gu
 test('a first cron turn is held while the load is at the limit or free RAM is low, Mongo or Redis down', async () => {
   const high = world({ sample: { load1: 76 } });
   assert.strictEqual(await high.conductor.startGate(firstTurn('Task-QRD-1'), { id: 1 }), 'Held by Conductor: load 76 ≥ 15');
-  const ram = world({ sample: { freeRamGb: 6.1 } });
-  assert.strictEqual(await ram.conductor.startGate(firstTurn('QA-QRD-1'), { id: 1 }), 'Held by Conductor: free RAM 6.1 GB < 10');
+  const ram = world({ sample: { freeRamGb: 1.4 } });
+  assert.strictEqual(await ram.conductor.startGate(firstTurn('QA-QRD-1'), { id: 1 }), 'Held by Conductor: free RAM 1.4 GB < 2');
   const mongo = world({ sample: { mongoUp: false } });
   assert.strictEqual(await mongo.conductor.startGate(firstTurn('Task-QRD-1'), { id: 1 }), 'Held by Conductor: Mongo down');
   assert.strictEqual(await world().conductor.startGate(firstTurn('Task-QRD-1'), { id: 1 }), null);
@@ -312,4 +312,22 @@ test('a developer-approved merge held past 2 h is stale; a fresh or first run is
   assert.strictEqual(staleApproval(job, { approvedBy: 'developer', approvedAt: new Date(NOW.getTime() - 3600_000).toISOString() }, NOW), false);
   assert.strictEqual(staleApproval(job, { approvedAt }, NOW), false);
   assert.strictEqual(staleApproval({ attempts: 3, createdAt: new Date(NOW.getTime() - 5 * 3600_000) }, { approvedBy: 'developer' }, NOW), true);
+});
+
+test('in a cgroup the CPU gate counts cores busy against 90% of the quota and ignores the host load', () => {
+  const base = { load1: null, freeRamGb: 5, ramLimitGb: 12, mongoUp: true, redisUp: true, at: NOW.getTime() };
+  assert.strictEqual(machineHold(DEFAULT_LIMITS, { ...base, cpuBusy: 0.2, cpuCores: 6 }), null, 'an idle workspace under a busy host starts work');
+  assert.strictEqual(machineHold(DEFAULT_LIMITS, { ...base, cpuBusy: 5.8, cpuCores: 6 }), 'CPU 5.8/6 cores ≥ 5.4');
+  assert.strictEqual(machineHold({ ...DEFAULT_LIMITS, maxLoad: 3 }, { ...base, cpuBusy: 3.1, cpuCores: 6 }), 'CPU 3.1/6 cores ≥ 3', 'a lower maxLoad still wins');
+  assert.strictEqual(machineHold(DEFAULT_LIMITS, { ...base, cpuBusy: 15, cpuCores: null }), 'CPU 15 cores ≥ 15', 'no quota: maxLoad cores');
+  assert.strictEqual(machineHold(DEFAULT_LIMITS, { ...base, cpuBusy: null, cpuCores: 6 }), null, 'no reading yet holds nothing');
+  assert.strictEqual(machineHold(DEFAULT_LIMITS, { ...base, load1: 21 }), 'load 21 ≥ 15', 'without a cgroup the load still gates');
+});
+
+test('the free RAM gate never asks for more than a quarter of the cgroup memory limit', () => {
+  const base = { load1: null, cpuBusy: 0.1, cpuCores: 6, mongoUp: true, redisUp: true, at: NOW.getTime() };
+  const stored = { ...DEFAULT_LIMITS, minFreeRamGb: 10 };
+  assert.strictEqual(machineHold(stored, { ...base, freeRamGb: 5, ramLimitGb: 12 }), null, '10 GB under a 12 GB limit asks for 3');
+  assert.strictEqual(machineHold(stored, { ...base, freeRamGb: 2.5, ramLimitGb: 12 }), 'free RAM 2.5 GB < 3');
+  assert.strictEqual(machineHold(stored, { ...base, freeRamGb: 9, ramLimitGb: null }), 'free RAM 9.0 GB < 10', 'no limit: the setting as is');
 });

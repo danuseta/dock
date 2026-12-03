@@ -12,7 +12,7 @@ export interface ConductorLimits {
 }
 
 export const LIMITS_KEY = 'conductorLimits';
-export const DEFAULT_LIMITS: ConductorLimits = { heavy: 2, qaSandboxes: 1, maxLoad: 15, minFreeRamGb: 10, askBeforeMerge: true, mergeMethod: 'merge' };
+export const DEFAULT_LIMITS: ConductorLimits = { heavy: 2, qaSandboxes: 1, maxLoad: 15, minFreeRamGb: 2, askBeforeMerge: true, mergeMethod: 'merge' };
 
 const RANGES = {
   heavy: { min: 1, max: 6, integer: true },
