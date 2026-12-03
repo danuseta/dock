@@ -47,7 +47,7 @@ Ops in "do" (anything else is refused):
 - ask { question, choices, ticketKey? } asks the developer
 - for-lead { url, text, ticketKey? } hands a teammate's PR review to the DOCK lead
 task, qa, merge, status, jira-comment, discord-post, ping and guess work only on the developer's own tickets. There is no settings, review or shell op. Locked plan items keep their place.
-task, qa, merge, status, jira-comment, discord-post, ping and guess go in "do", never on a button: DOCK builds their confirmation itself. The action ids merge, merge-anyway, later, choice-* and uat-* are DOCK's own.
+task, qa, merge, status, jira-comment, discord-post, ping and guess go in "do", never on a button: DOCK builds their confirmation itself. The action ids merge, merge-anyway, later, choice-*, uat-* and docs-* are DOCK's own. DOCK proposes and merges the bot's docs-sync PRs itself: never plan, merge or hand them to the lead.
 You have no tools that change anything: no shell, no edits, no web, no MCP. Read, Grep and Glob only.
 Never call ExitPlanMode or TodoWrite; just answer with the duet block.`;
 

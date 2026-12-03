@@ -10,8 +10,8 @@ import { LIMITS_KEY, readLimits, type ConductorLimits } from './conductor-limits
 import { conductorStore, duetActive } from './conductor-store';
 import { deployGateFor } from './deploy-gate-live';
 import { isClosed } from './duet-plan';
-import { impactCheck } from './impact-check';
-import { isDocsSyncPull } from './merge-state';
+import { impactCheck, pullChangedFiles } from './impact-check';
+import { isDocsPath, isDocsSyncPull } from './merge-state';
 import { STATUS_AFTER_MERGE_KEY, readStatusAfterMerge } from './ops-rules';
 import { orchestratorService } from './orchestrator';
 import { orchestratorCron } from './orchestrator-cron-live';
@@ -156,6 +156,22 @@ export const conductorGates = new ConductorGates({
   },
   ignoreDocsSync: async () => readStatusAfterMerge((await storage.getSettingValues([STATUS_AFTER_MERGE_KEY]))[0]?.value).ignoreDocsSync,
   isDocsSync: (pull) => isDocsSyncPull(pull),
+  docsPull: async (owner, repo, number) => {
+    const pull = await (await ghClient()).getPRStatus(owner, repo, number);
+    return {
+      state: pull?.merged_at ? 'merged' : pull?.state === 'open' ? 'open' : 'closed',
+      draft: pull?.draft === true,
+      headSha: String(pull?.head?.sha ?? ''),
+      mergedAt: pull?.merged_at ?? null,
+      author: String(pull?.user?.login ?? ''),
+      title: String(pull?.title ?? ''),
+      reviewers: (Array.isArray(pull?.requested_reviewers) ? pull.requested_reviewers : []).map((user: { login?: unknown }) => String(user?.login ?? '')).filter(Boolean),
+      mergeable: typeof pull?.mergeable === 'boolean' ? pull.mergeable : null,
+    };
+  },
+  files: (owner, repo, number) => pullChangedFiles(`https://github.com/${owner}/${repo}/pull/${number}`),
+  isDocsPath: (file) => isDocsPath(file),
+  me: () => github.viewerLogin(),
 });
 
 export const conductor = new Conductor({
@@ -230,6 +246,18 @@ conductor.register('merge', async (job) => {
   }
   await conductor.enqueue({ kind: 'status', ticketKey: key, payload: { target: 'UAT MERGED' }, reason: `${key} merged` });
   return { ok: true, result: merged.length ? `merged ${merged.join(', ')}` : 'every pull request was already merged' };
+});
+
+conductor.register('docs-merge', async (job) => {
+  const url = String(payloadOf(job).pr ?? '');
+  const gate = await conductorGates.docsSyncGate(url);
+  if (!gate.ok) return { ok: false, result: gate.reason ?? 'refused' };
+  const pull = gate.detail as { url: string; owner: string; repo: string; number: number; headSha: string };
+  const { mergeMethod } = await conductor.limits();
+  const answer = await github.mergePullRequest(pull.owner, pull.repo, pull.number, mergeMethod, pull.headSha);
+  if (!answer.merged) return { ok: false, result: `GitHub refused ${pull.repo} #${pull.number}: ${answer.message}` };
+  await conductor.emitEvent({ source: 'Machine', kind: 'github.docs-merged', summary: `Merged docs sync ${pull.repo} #${pull.number}`, dedupKey: `docs-merged:${pull.url}`, payload: { quiet: true } });
+  return { ok: true, result: `merged ${pull.repo} #${pull.number}` };
 });
 
 conductor.register('status', async (job) => {

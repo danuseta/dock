@@ -88,6 +88,7 @@ export interface DuetSettings {
   pushNotify: boolean;
   discordDm: boolean;
   discordUserId: string | null;
+  mergeDocsSync: boolean;
 }
 
 export interface DuetAgentInfo {

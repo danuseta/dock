@@ -1,7 +1,7 @@
 export const DUET_LEVELS = ['info', 'important', 'need-you'] as const;
 export type DuetLevel = typeof DUET_LEVELS[number];
 
-export const DUET_OP_TYPES = ['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'remind', 'ask', 'for-lead'] as const;
+export const DUET_OP_TYPES = ['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'remind', 'ask', 'for-lead', 'docs-merge'] as const;
 export type DuetOpType = typeof DUET_OP_TYPES[number];
 
 export const STATUS_TARGETS = ['UAT MERGED', 'UAT CHECK', 'Ready for Production'] as const;
@@ -25,7 +25,8 @@ export type DuetOp =
   | { type: 'guess'; ticketKey: string; n: number; answer: 'keep' | 'change'; text: string | null; quote: GuessQuote }
   | { type: 'remind'; at: string; text: string; ticketKey: string | null }
   | { type: 'ask'; question: string; choices: string[]; ticketKey: string | null }
-  | { type: 'for-lead'; ticketKey: string | null; url: string; text: string };
+  | { type: 'for-lead'; ticketKey: string | null; url: string; text: string }
+  | { type: 'docs-merge'; prs: string[] };
 
 export interface DuetSayAction { id: string; label: string; primary: boolean; href?: string; op?: DuetOp; ops?: DuetOp[]; decisionId?: string; done?: string }
 export interface DuetSay { text: string; level: DuetLevel; actions: DuetSayAction[] }
@@ -58,9 +59,9 @@ const MAX_TEXT = 4000;
 const MAX_SAY = 10;
 const MAX_OPS = 20;
 const MIN_REMIND_MINUTES = 5;
-const CONFIRMED_BY_DOCK = new Set<DuetOpType>(['merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'task', 'qa']);
+const CONFIRMED_BY_DOCK = new Set<DuetOpType>(['merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'task', 'qa', 'docs-merge']);
 
-export const isReservedActionId = (id: string) => id === 'merge' || id === 'merge-anyway' || id === 'later' || /^(choice|uat)-/i.test(id);
+export const isReservedActionId = (id: string) => id === 'merge' || id === 'merge-anyway' || id === 'later' || /^(choice|uat|docs)-/i.test(id);
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const str = (value: unknown, max = MAX_TEXT) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
@@ -155,6 +156,11 @@ export function validateOp(input: unknown): OpCheck<DuetOp> {
       const url = str(input.url, 500);
       if (!PULL.test(url)) return fail('for-lead needs the pull request url');
       return { ok: true, value: { type: 'for-lead', ticketKey, url, text: str(input.text, 500) } };
+    }
+    case 'docs-merge': {
+      const prs = list(input.prs, 100);
+      if (prs.length === 0 || prs.some((url) => !PULL.test(url))) return fail('docs-merge needs GitHub pull request urls');
+      return { ok: true, value: { type: 'docs-merge', prs } };
     }
   }
   return fail(`Refused op ${type}`);

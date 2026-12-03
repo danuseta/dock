@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { DEFAULT_LIMITS, limitsText, validateLimits, type ConductorLimits } from './conductor-limits';
 import type { ConductorGates } from './conductor-gates';
 
-export type JobKind = 'task' | 'qa' | 'resume' | 'merge' | 'status' | 'jira-comment' | 'discord-post' | 'guess' | 'notify';
+export type JobKind = 'task' | 'qa' | 'resume' | 'merge' | 'status' | 'jira-comment' | 'discord-post' | 'guess' | 'notify' | 'docs-merge';
 export type JobWeight = 'heavy' | 'qa' | 'light';
 export type JobState = 'queued' | 'held' | 'running' | 'done' | 'failed' | 'dropped';
 
@@ -100,7 +100,7 @@ export const MAX_RESUMES_PER_DAY = 2;
 /** How long a sandbox stays reserved for a ticket whose QA session has not shown up yet. */
 const QA_SLOT_RESERVE_MS = 10 * 60 * 1000;
 export const GATES_TEXT = 'BE before FE · CI green · approved · impact check · QA LOLOS after the last merge';
-const LIGHT_KINDS = new Set<JobKind>(['merge', 'status', 'jira-comment', 'discord-post', 'guess', 'notify']);
+const LIGHT_KINDS = new Set<JobKind>(['merge', 'status', 'jira-comment', 'discord-post', 'guess', 'notify', 'docs-merge']);
 const LIVE = (status: string) => status === 'running' || status === 'queued';
 const RESUME_MAX_AGE_MS = 30 * 60 * 1000;
 export const HELD_RETRY_BASE_MS = 60 * 1000;

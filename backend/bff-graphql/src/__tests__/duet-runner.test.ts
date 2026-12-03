@@ -11,7 +11,7 @@ const PR = 'https://github.com/o/ms-admin-cf-backend/pull/1568';
 const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 const block = (data: unknown) => `Done.\n\`\`\`duet\n${JSON.stringify(data)}\n\`\`\``;
 
-function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[] } = {}) {
+function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean } = {}) {
   let clock = options.now ?? new Date('2026-12-03T02:00:00Z');
   let ids = 0;
   const sessions = new Map<string, DuetSessionRow>();
@@ -83,6 +83,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
   const notified: string[] = [];
   const replies: Record<string, string> = {};
   let uatSignature: string | null = null;
+  let docsSignature: string | null = null;
   const runner = new DuetRunner({
     developer: () => 'Danu',
     now: () => clock,
@@ -98,7 +99,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
       limits: async () => ({ askBeforeMerge: options.askBeforeMerge ?? true }),
     },
     conductorSummary: async () => 'Taking new work',
-    settings: async () => DEFAULT_DUET_SETTINGS,
+    settings: async () => ({ ...DEFAULT_DUET_SETTINGS, mergeDocsSync: options.mergeDocsSync === true }),
     memory: async () => [],
     facts: async (items) => ({ plan: items.map((item) => item.title), bugs: [] }),
     createSession: async (title, turn) => { created.push(`${title}:${turn.permissionMode}`); return { id: `chat-${created.length}` }; },
@@ -113,6 +114,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
     notify: async (input) => { notified.push(input.level); },
     ...(options.uatFixFlow === undefined ? {} : { uatFixFlow: async () => options.uatFixFlow === true }),
     ...(options.uatReady ? { uatReady: async () => options.uatReady!(), lastUatReady: async () => uatSignature, saveUatReady: async (signature: string) => { uatSignature = signature; } } : {}),
+    ...(options.docsSync ? { docsSync: async () => options.docsSync!(), lastDocsSync: async () => docsSignature, saveDocsSync: async (signature: string) => { docsSignature = signature; } } : {}),
     newId: () => `id${++ids}`,
     setTimer: () => null,
     clearTimer: () => undefined,
@@ -662,5 +664,68 @@ describe('DuetRunner security gates', () => {
     await t.runner.ensureSession();
     assert.equal(t.sent.length, 1);
     assert.deepEqual(JSON.parse(t.messages[0].actions!).map((action: { id: string }) => action.id), ['uat-move-QRD-1653']);
+  });
+});
+
+describe('DuetRunner docs-sync PRs', () => {
+  const DOCS_A = 'https://github.com/qonekid/ms-client-dashboard-frontend/pull/1359';
+  const DOCS_B = 'https://github.com/qonekid/ms-admin-worker-backend/pull/1650';
+
+  it('posts one need-you message with DOCK\'s Merge all and Later buttons, and not again for the same set', async () => {
+    let prs = [DOCS_A, DOCS_B];
+    const t = setup({ docsSync: () => prs });
+    assert.equal(await t.runner.proposeDocsSync(), true);
+    assert.equal(t.messages.length, 1);
+    assert.equal(t.messages[0].level, 'need-you');
+    assert.equal(t.messages[0].text, '2 docs-sync PRs can be merged: FE #1359, BE #1650');
+    const actions = JSON.parse(t.messages[0].actions!);
+    assert.deepEqual(actions.map((action: { id: string; label: string }) => [action.id, action.label]), [['docs-merge-all', 'Merge all docs PRs'], ['later', 'Later']]);
+    assert.deepEqual(actions[0].op, { type: 'docs-merge', prs: [DOCS_A, DOCS_B] });
+    prs = [DOCS_B, DOCS_A];
+    assert.equal(await t.runner.proposeDocsSync(), false, 'the same set in another order');
+    assert.equal(t.messages.length, 1);
+    prs = [DOCS_A];
+    assert.equal(await t.runner.proposeDocsSync(), true, 'a changed set');
+    assert.equal(t.messages.length, 2);
+    assert.equal(t.jobs.length, 0, 'nothing merges before the developer clicks');
+  });
+
+  it('says nothing without docs-sync PRs, while paused, or when GitHub cannot be read', async () => {
+    assert.equal(await setup({ docsSync: () => [] }).runner.proposeDocsSync(), false);
+    assert.equal(await setup({ docsSync: () => null }).runner.proposeDocsSync(), false);
+    const paused = setup({ docsSync: () => [DOCS_A], session: { paused: true } });
+    assert.equal(await paused.runner.proposeDocsSync(), false);
+    assert.equal(paused.messages.length, 0);
+  });
+
+  it('Merge all docs PRs merges them one by one through the Conductor and reports merged and skipped', async () => {
+    const t = setup({ docsSync: () => [DOCS_A, DOCS_B], enqueue: (job) => (job.payload?.pr === DOCS_B ? { state: 'failed', reason: 'ms-admin-worker-backend #1650 has a conflict' } : { state: 'done', reason: null }) });
+    await t.runner.proposeDocsSync();
+    const answered = await t.runner.answer(t.messages[0].id, 'docs-merge-all');
+    assert.match(answered.resolved ?? '', /^Merge all docs PRs/);
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey, job.payload?.pr, job.dedupKey]), [
+      ['docs-merge', null, DOCS_A, `docs-merge:${DOCS_A}`],
+      ['docs-merge', null, DOCS_B, `docs-merge:${DOCS_B}`],
+    ]);
+    const report = t.messages.find((message) => message.text.startsWith('Docs-sync PRs merged'))!;
+    assert.equal(report.text, 'Docs-sync PRs merged 1, skipped 1. Merged ms-client-dashboard-frontend #1359. Skipped ms-admin-worker-backend #1650 (ms-admin-worker-backend #1650 has a conflict).');
+    assert.ok(t.actions.some((row) => row.did === 'Merged docs-sync PRs' && row.result.startsWith('merged 1, skipped 1')));
+  });
+
+  it('with "Merge docs-sync PRs without asking" on, merges on the pass without a question', async () => {
+    const t = setup({ docsSync: () => [DOCS_A], mergeDocsSync: true, enqueue: () => ({ state: 'done', reason: null }) });
+    assert.equal(await t.runner.proposeDocsSync(), true);
+    assert.deepEqual(t.jobs.map((job) => job.payload?.pr), [DOCS_A]);
+    assert.ok(t.messages.every((message) => message.level !== 'need-you'));
+    assert.match(t.messages[0].text, /^Docs-sync PRs merged 1, skipped 0/);
+    assert.equal(await t.runner.proposeDocsSync(), false, 'the same set is not tried again');
+    assert.equal(t.jobs.length, 1);
+  });
+
+  it('refuses a docs-merge Duet puts in "do": DOCK proposes them itself', async () => {
+    const t = setup();
+    assert.equal(await t.runner.runOp({ type: 'docs-merge', prs: [DOCS_A] }, 'duet'), 'refused');
+    assert.equal(t.jobs.length, 0);
+    assert.ok(t.actions.some((row) => row.did === 'Refused docs-merge'));
   });
 });

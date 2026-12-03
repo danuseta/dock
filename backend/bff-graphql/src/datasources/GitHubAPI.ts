@@ -4,6 +4,7 @@ import type { GitHubQuotaState } from '../integrations/github-budget';
 import type { PullRequestProblem } from '../integrations/attention';
 import { reviewerVote } from '../integrations/pr-signals';
 import { dockIssueError, issuesRepo, toDockIssue } from '../integrations/dock-issues';
+import { isDocsSyncPull } from '../integrations/merge-state';
 
 const PROBLEM_LABEL: Record<PullRequestProblem, string> = { CONFLICT: 'Merge conflict', PR_CHANGES_REQUESTED: 'Changes requested', PR_CHECKS_FAILING: 'Checks failing' };
 
@@ -178,6 +179,25 @@ export class GitHubAPI {
       const [owner, repo] = String(item.repository_url || '').split('/').slice(-2);
       return { title: String(item.title || ''), url: String(item.html_url || ''), owner, repo, number: Number(item.number) };
     }).filter((item: { owner: string; repo: string; number: number }) => item.owner && item.repo && item.number > 0);
+  }
+
+  /** The GitHub login of the token's account; throws when there is no token or GitHub does not name it. */
+  async viewerLogin(): Promise<string> {
+    const auth = await this.getAuth();
+    if (!auth.hasToken) throw new Error('GitHub token is not configured in Settings');
+    if (!this.login) this.login = String((await new GitHubClient(auth.headers.Authorization.replace('Bearer ', '')).validateCredentials())?.login ?? '');
+    if (!this.login) throw new Error('GitHub did not name the token account');
+    return this.login;
+  }
+
+  /** Links of the open docs-sync pull requests that ask the developer's review, in the configured repos; throws without a token. */
+  async docsSyncForMe(): Promise<string[]> {
+    const auth = await this.getAuth();
+    if (!auth.hasToken) throw new Error('GitHub token is not configured in Settings');
+    const repos = auth.repos.split(',').map((repo: string) => repo.trim()).filter(Boolean);
+    if (!repos.length) return [];
+    const items = await new GitHubClient(auth.headers.Authorization.replace('Bearer ', '')).searchDocsSyncForMe(repos);
+    return items.filter((item: any) => isDocsSyncPull({ title: String(item.title || '') }) && item.html_url).map((item: any) => String(item.html_url));
   }
 
   /** The owner's standing vote on a pull request; null when none. Throws when there is no token or GitHub refuses. */

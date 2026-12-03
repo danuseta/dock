@@ -20,6 +20,11 @@ export function isDocsSyncPull(pull: { title?: string; headBranch?: string }): b
   return /^docs\/auto-update\//i.test(String(pull.headBranch ?? '')) || /^docs: sync for #\d+/i.test(String(pull.title ?? ''));
 }
 
+/** A file the docs sync may change: Markdown under the repository's docs/ folder. */
+export function isDocsPath(file: string): boolean {
+  return /^docs\/(?:[^/]+\/)*[^/]+\.mdx?$/i.test(file) && !file.split('/').includes('..');
+}
+
 /**
  * Whether a pull request is the ticket's own work: its branch names the key, or its title does before the first colon
  * ("feat(QRD-1292): ...", "QRD-1306 fix: ..."). The docs sync a bot opens after a merge ("docs: sync for #1115

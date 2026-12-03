@@ -1,10 +1,10 @@
 import { OrchestratorInputError } from './orchestrator';
 
-export interface DuetSettings { model: string; effort: string; pushNotify: boolean; discordDm: boolean; discordUserId: string | null }
+export interface DuetSettings { model: string; effort: string; pushNotify: boolean; discordDm: boolean; discordUserId: string | null; mergeDocsSync: boolean }
 
 export const DUET_SETTINGS_KEY = 'duetSettings';
 export const DUET_MEMORY_KEY = 'duetMemory';
-export const DEFAULT_DUET_SETTINGS: DuetSettings = { model: 'opus', effort: 'high', pushNotify: true, discordDm: true, discordUserId: null };
+export const DEFAULT_DUET_SETTINGS: DuetSettings = { model: 'opus', effort: 'high', pushNotify: true, discordDm: true, discordUserId: null, mergeDocsSync: false };
 
 const MODELS = ['opus', 'sonnet', 'haiku'];
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -33,6 +33,7 @@ export function readDuetSettings(raw: string | null | undefined): DuetSettings {
     pushNotify: typeof value.pushNotify === 'boolean' ? value.pushNotify : DEFAULT_DUET_SETTINGS.pushNotify,
     discordDm: typeof value.discordDm === 'boolean' ? value.discordDm : DEFAULT_DUET_SETTINGS.discordDm,
     discordUserId: id,
+    mergeDocsSync: value.mergeDocsSync === true,
   };
 }
 
@@ -45,7 +46,8 @@ export function validateDuetSettings(input: unknown): DuetSettings {
   if (typeof input.pushNotify !== 'boolean' || typeof input.discordDm !== 'boolean') throw new OrchestratorInputError('pushNotify and discordDm must be true or false');
   const rawId = input.discordUserId == null ? '' : String(input.discordUserId).trim();
   if (rawId && !USER_ID.test(rawId)) throw new OrchestratorInputError('discordUserId must be a Discord user id');
-  return { model, effort, pushNotify: input.pushNotify, discordDm: input.discordDm, discordUserId: rawId || null };
+  if (input.mergeDocsSync != null && typeof input.mergeDocsSync !== 'boolean') throw new OrchestratorInputError('mergeDocsSync must be true or false');
+  return { model, effort, pushNotify: input.pushNotify, discordDm: input.discordDm, discordUserId: rawId || null, mergeDocsSync: input.mergeDocsSync === true };
 }
 
 export function readMemory(raw: string | null | undefined): string[] {

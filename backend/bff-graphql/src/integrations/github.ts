@@ -228,6 +228,15 @@ export class GitHubClient {
     return response.data?.items || [];
   }
 
+  /** Open docs-sync pull requests of the GitHub Actions bot that ask the token's account for a review. */
+  async searchDocsSyncForMe(repos: string[]) {
+    const repoQuery = repos.map((repo) => `repo:${repo}`).join(' ');
+    const response = await this.client.get('/search/issues', {
+      params: { q: `type:pr state:open author:app/github-actions review-requested:@me in:title "docs: sync for" ${repoQuery}`, per_page: 100 },
+    });
+    return response.data?.items || [];
+  }
+
   async getReviews(owner: string, repo: string, pullNumber: number): Promise<any[]> {
     const response = await this.client.get(`/repos/${owner}/${repo}/pulls/${pullNumber}/reviews`, { params: { per_page: 100 } });
     return Array.isArray(response.data) ? response.data : [];

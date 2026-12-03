@@ -1,7 +1,8 @@
 import assert from 'node:assert';
 import test from 'node:test';
-import { ConductorGates, prSide, qaResultLabels, wibStamp, type ConductorGatesDeps, type ImpactResult, type PullLive, type TicketPull } from '../integrations/conductor-gates';
+import { ConductorGates, prSide, qaResultLabels, wibStamp, type ConductorGatesDeps, type DocsPull, type ImpactResult, type PullLive, type TicketPull } from '../integrations/conductor-gates';
 import { GitHubClient } from '../integrations/github';
+import { isDocsPath } from '../integrations/merge-state';
 import type { PullRequestSignal } from '../integrations/pr-signals';
 import type { QaRun } from '../integrations/qa-local';
 
@@ -19,7 +20,7 @@ const run = (over: Partial<QaRun> = {}): QaRun => ({
   passed: 5, failed: 0, blocked: 0, error: null, startedAt: '2026-12-02T04:00:00.000Z', updatedAt: null, finishedAt: null, ...over,
 });
 
-function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; live?: Record<string, Partial<PullLive>>; signal?: Record<string, PullRequestSignal>; conflict?: string[]; blockers?: string[]; impact?: ImpactResult; latest?: QaRun | null; deployed?: boolean; complete?: boolean; tested?: { be: string | null; fe: string | null }; lacks?: string[]; compares?: string[] } = {}) {
+function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; live?: Record<string, Partial<PullLive>>; signal?: Record<string, PullRequestSignal>; conflict?: string[]; blockers?: string[]; impact?: ImpactResult; latest?: QaRun | null; deployed?: boolean; complete?: boolean; tested?: { be: string | null; fe: string | null }; lacks?: string[]; compares?: string[]; docs?: Record<string, Partial<DocsPull>>; files?: Record<string, string[] | null>; me?: string } = {}) {
   const pulls = over.pulls ?? { 'QRD-1': [ticketPull(BE, 'open'), ticketPull(FE, 'open')] };
   const deps: ConductorGatesDeps = {
     ticketPulls: async (key) => ({ prs: pulls[key] ?? [], complete: over.complete ?? true }),
@@ -42,6 +43,16 @@ function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; 
     deployed: async () => ({ ready: over.deployed ?? true, summary: over.deployed === false ? 'ms-admin-worker-backend#1552 deploying' : 'deployed' }),
     ignoreDocsSync: async () => true,
     isDocsSync: (pull) => /docs-sync/.test(pull.headBranch ?? ''),
+    docsPull: async (owner, repo, number) => ({
+      state: 'open', draft: false, headSha: `sha-${number}`, mergedAt: null, author: 'github-actions[bot]', title: 'docs: sync for #1342 (QRD-1701)',
+      reviewers: ['danuseta'], mergeable: true, ...over.docs?.[`https://github.com/${owner}/${repo}/pull/${number}`],
+    }),
+    files: async (owner, repo, number) => {
+      const url = `https://github.com/${owner}/${repo}/pull/${number}`;
+      return over.files && url in over.files ? over.files[url] : ['docs/features/audit-log/activity-display-source.md'];
+    },
+    isDocsPath: (file) => isDocsPath(file),
+    me: async () => over.me ?? 'DanuSeta',
   };
   return new ConductorGates(deps);
 }
@@ -161,4 +172,47 @@ test('mergePullRequest sends the merge method and the head SHA, and returns GitH
   assert.strictEqual(calls[1].url, '/repos/o%2Fx/r%3Fy/pulls/5/merge');
   answer = { status: 409, data: { merged: false, message: 'Head branch was modified. Review and try the merge again.' } };
   assert.deepStrictEqual(await client.mergePullRequest('o', 'r', 5, 'merge', 'old'), { merged: false, message: 'Head branch was modified. Review and try the merge again.' });
+});
+
+const DOCS = 'https://github.com/qonekid/ms-client-dashboard-frontend/pull/1359';
+const DOCS_SOURCE = 'https://github.com/qonekid/ms-client-dashboard-frontend/pull/1342';
+const sourceMerged = { 'QRD-1701': [ticketPull(DOCS_SOURCE, 'merged')] };
+
+test('docs-sync gate: a bot docs pull request asking your review merges without an approval', async () => {
+  const gate = await world({ pulls: sourceMerged, signal: { [DOCS]: { checks: 'none', reviewDecision: 'none' } } }).docsSyncGate(DOCS);
+  assert.deepStrictEqual(gate, { ok: true, reason: null, detail: { url: DOCS, owner: 'qonekid', repo: 'ms-client-dashboard-frontend', number: 1359, headSha: 'sha-1359' } });
+});
+
+test('docs-sync gate: a file outside docs is refused', async () => {
+  const gate = await world({ pulls: sourceMerged, files: { [DOCS]: ['docs/features/playbook/index.md', 'src/App.tsx'] } }).docsSyncGate(DOCS);
+  assert.deepStrictEqual(gate, { ok: false, reason: 'ms-client-dashboard-frontend #1359 changes src/App.tsx, not a docs file' });
+  assert.strictEqual((await world({ pulls: sourceMerged, files: { [DOCS]: null } }).docsSyncGate(DOCS)).reason, 'could not read the files of ms-client-dashboard-frontend #1359');
+  assert.strictEqual(isDocsPath('docs/../src/index.md'), false);
+  assert.strictEqual(isDocsPath('docs/features/run.sh'), false);
+  assert.strictEqual(isDocsPath('README.md'), false);
+});
+
+test('docs-sync gate: the source pull request not merged is refused', async () => {
+  const gate = await world({ pulls: { 'QRD-1701': [ticketPull(DOCS_SOURCE, 'open')] } }).docsSyncGate(DOCS);
+  assert.deepStrictEqual(gate, { ok: false, reason: 'source #1342 of ms-client-dashboard-frontend #1359 is not merged' });
+});
+
+test('docs-sync gate: a conflicting pull request is skipped with the reason', async () => {
+  assert.strictEqual((await world({ pulls: sourceMerged, docs: { [DOCS]: { mergeable: false } } }).docsSyncGate(DOCS)).reason, 'ms-client-dashboard-frontend #1359 has a conflict');
+  assert.strictEqual((await world({ pulls: sourceMerged, docs: { [DOCS]: { mergeable: null } } }).docsSyncGate(DOCS)).reason, 'GitHub has not decided whether ms-client-dashboard-frontend #1359 can merge');
+});
+
+test('docs-sync gate: a pull request that does not ask your review is refused', async () => {
+  const gate = await world({ pulls: sourceMerged, docs: { [DOCS]: { reviewers: ['DwiIndraKusuma'] } } }).docsSyncGate(DOCS);
+  assert.deepStrictEqual(gate, { ok: false, reason: 'ms-client-dashboard-frontend #1359 does not ask your review' });
+});
+
+test('docs-sync gate: not the bot, not a docs-sync title, outside the owners, failing CI, closed or draft is refused', async () => {
+  const reason = async (over: Parameters<typeof world>[0], url = DOCS) => (await world({ pulls: sourceMerged, ...over }).docsSyncGate(url)).reason;
+  assert.strictEqual(await reason({ docs: { [DOCS]: { author: 'DanuSeta' } } }), 'ms-client-dashboard-frontend #1359 is not opened by github-actions[bot]');
+  assert.strictEqual(await reason({ docs: { [DOCS]: { title: 'docs: update the playbook page' } } }), 'ms-client-dashboard-frontend #1359 is not titled "docs: sync for #N"');
+  assert.strictEqual(await reason({ owners: ['someone-else'] }), 'qonekid/ms-client-dashboard-frontend is outside the GitHub owners set in Settings');
+  assert.strictEqual(await reason({ signal: { [DOCS]: { checks: 'failing', reviewDecision: 'none' } } }), 'CI failing on ms-client-dashboard-frontend #1359');
+  assert.strictEqual(await reason({ docs: { [DOCS]: { state: 'closed' } } }), 'ms-client-dashboard-frontend #1359 is closed');
+  assert.strictEqual(await reason({ docs: { [DOCS]: { draft: true } } }), 'ms-client-dashboard-frontend #1359 is a draft');
 });

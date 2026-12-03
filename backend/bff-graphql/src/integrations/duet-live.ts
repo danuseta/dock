@@ -170,6 +170,7 @@ function qaRunIds(key: string): string[] {
 
 const POSTED_KEY = 'posted';
 const UAT_READY_KEY = 'uat-ready';
+const DOCS_SYNC_KEY = 'docs-sync';
 async function postedIds(): Promise<string[]> {
   const value = await storage.getCache(SOURCES_CACHE, POSTED_KEY).catch(() => null);
   return Array.isArray(value) ? value.map(String) : [];
@@ -212,6 +213,15 @@ async function uatReadyRows(fresh: boolean): Promise<UatReadyRow[]> {
   const rows = await uatReady.report();
   uatReadyCache = { at: Date.now(), rows };
   return rows;
+}
+
+const DOCS_SYNC_TTL_MS = 10 * 60_000;
+let docsSyncCache: { at: number; prs: string[] } | null = null;
+async function docsSyncPrs(fresh: boolean): Promise<string[]> {
+  if (!fresh && docsSyncCache && Date.now() - docsSyncCache.at < DOCS_SYNC_TTL_MS) return docsSyncCache.prs;
+  const prs = await github.docsSyncForMe();
+  docsSyncCache = { at: Date.now(), prs };
+  return prs;
 }
 
 const planLine = (item: PlanRow) => `[${item.id}] ${item.position + 1}. ${item.kind}${item.ticketKey ? ` ${item.ticketKey}` : ''}: ${item.title} (${item.state}${item.locked ? ', locked' : ''})`;
@@ -333,6 +343,12 @@ export const duetRunner = new DuetRunner({
     return typeof value === 'string' ? value : null;
   },
   saveUatReady: (signature) => storage.upsertCache(SOURCES_CACHE, UAT_READY_KEY, signature, 0),
+  docsSync: (fresh) => docsSyncPrs(fresh).catch(() => null),
+  lastDocsSync: async () => {
+    const value = await storage.getCache(SOURCES_CACHE, DOCS_SYNC_KEY).catch(() => null);
+    return typeof value === 'string' ? value : null;
+  },
+  saveDocsSync: (signature) => storage.upsertCache(SOURCES_CACHE, DOCS_SYNC_KEY, signature, 0),
   newId: () => randomUUID(),
   setTimer: (fn, ms) => setTimeout(fn, ms).unref(),
   clearTimer: (handle) => clearTimeout(handle as NodeJS.Timeout),
@@ -701,7 +717,11 @@ export function startDuet(): void {
     return stored;
   };
   timers.push(
-    setInterval(() => { void duetSources.githubTick(); }, 2 * 60_000),
+    setInterval(() => {
+      void duetSources.githubTick().then(async () => {
+        if (await conductorActive()) await duetRunner.proposeDocsSync();
+      }).catch((error) => console.warn('[Duet] docs-sync pass failed:', error instanceof Error ? error.message : 'unknown error'));
+    }, 2 * 60_000),
     setInterval(() => { void duetSources.qaTick(); }, 60_000),
     setInterval(() => { void duetSources.discordTick(); }, 60_000),
   );

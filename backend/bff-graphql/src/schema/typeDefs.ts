@@ -2298,6 +2298,8 @@ export const typeDefs = gql`
     pushNotify: Boolean!
     discordDm: Boolean!
     discordUserId: String
+    "Duet merges the docs-sync PRs that ask the developer's review without asking."
+    mergeDocsSync: Boolean!
   }
 
   input DuetSettingsInput {
@@ -2306,6 +2308,7 @@ export const typeDefs = gql`
     pushNotify: Boolean!
     discordDm: Boolean!
     discordUserId: String
+    mergeDocsSync: Boolean
   }
 
   type DuetGate {
