@@ -27,7 +27,19 @@ export interface ConductorGatesDeps {
   /** Whether a docs-sync pull request of the bot is left out (Settings › Sous flow › Aturan). */
   ignoreDocsSync(): Promise<boolean>;
   isDocsSync(pull: TicketPull): boolean;
+  /** A pull request with its author, title, requested reviewers and GitHub's mergeable answer (null while GitHub computes it). */
+  docsPull(owner: string, repo: string, number: number): Promise<DocsPull>;
+  /** Repo-relative paths a pull request changes; null when GitHub cannot be read. */
+  files(owner: string, repo: string, number: number): Promise<string[] | null>;
+  isDocsPath(file: string): boolean;
+  /** The GitHub login of the token's account: the developer. */
+  me(): Promise<string>;
 }
+
+export interface DocsPull extends PullLive { author: string; title: string; reviewers: string[]; mergeable: boolean | null }
+
+export const DOCS_SYNC_BOT = 'github-actions[bot]';
+const DOCS_SYNC_TITLE = /^docs: sync for #(\d+)/i;
 
 export const STATUS_TARGETS = ['UAT MERGED', 'UAT CHECK', 'Ready for Production'] as const;
 export const QA_PASS = 'LOLOS';
@@ -162,6 +174,39 @@ export class ConductorGates {
     }
     const order = [...toMerge.filter((pull) => pull.side === 'be'), ...toMerge.filter((pull) => pull.side === 'fe')];
     return { ok: true, reason: null, detail: { order } };
+  }
+
+  /**
+   * A docs-sync pull request of the bot, merged without an approval: opened by github-actions[bot] as "docs: sync for #N",
+   * open, not a draft, asking the developer's review, changing only docs files, its source #N merged, no conflict and CI
+   * not failing. `detail` is the pull request with the head commit the gate saw.
+   */
+  async docsSyncGate(url: string): Promise<GateResult> {
+    const pull = parsePull(url);
+    if (!pull) return { ok: false, reason: `not a pull request link: ${url}` };
+    const name = `${pull.repo} #${pull.number}`;
+    const owners = new Set((await this.deps.owners()).map((owner) => owner.toLowerCase()));
+    if (!owners.has(pull.owner.toLowerCase())) return { ok: false, reason: `${pull.owner}/${pull.repo} is outside the GitHub owners set in Settings` };
+    const live = await this.deps.docsPull(pull.owner, pull.repo, pull.number);
+    if (live.author.toLowerCase() !== DOCS_SYNC_BOT) return { ok: false, reason: `${name} is not opened by ${DOCS_SYNC_BOT}` };
+    const source = DOCS_SYNC_TITLE.exec(live.title);
+    if (!source) return { ok: false, reason: `${name} is not titled "docs: sync for #N"` };
+    if (live.state === 'merged') return { ok: false, reason: `${name} is already merged` };
+    if (live.state === 'closed') return { ok: false, reason: `${name} is closed` };
+    if (live.draft) return { ok: false, reason: `${name} is a draft` };
+    const me = (await this.deps.me()).toLowerCase();
+    if (!me || !live.reviewers.some((login) => login.toLowerCase() === me)) return { ok: false, reason: `${name} does not ask your review` };
+    const files = await this.deps.files(pull.owner, pull.repo, pull.number);
+    if (files === null) return { ok: false, reason: `could not read the files of ${name}` };
+    if (!files.length) return { ok: false, reason: `${name} changes no file` };
+    const other = files.find((file) => !this.deps.isDocsPath(file));
+    if (other) return { ok: false, reason: `${name} changes ${other}, not a docs file` };
+    if ((await this.deps.pull(pull.owner, pull.repo, Number(source[1]))).state !== 'merged') return { ok: false, reason: `source #${source[1]} of ${name} is not merged` };
+    if (live.mergeable === false) return { ok: false, reason: `${name} has a conflict` };
+    if (live.mergeable !== true) return { ok: false, reason: `GitHub has not decided whether ${name} can merge` };
+    const signal = await this.deps.signal(pull.owner, pull.repo, pull.number, live.headSha);
+    if (signal.checks === 'failing') return { ok: false, reason: `CI failing on ${name}` };
+    return { ok: true, reason: null, detail: { ...pull, headSha: live.headSha } };
   }
 
   /**
