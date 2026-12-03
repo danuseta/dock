@@ -1,11 +1,11 @@
 import type { ChecksState, PullRequestSignal } from './pr-signals';
-import type { QaRun } from './qa-local';
+import type { QaRun, QaTestedHeads } from './qa-local';
 
 export interface GateResult { ok: boolean; reason: string | null; detail?: unknown }
 export type ImpactResult = { status: 'pass' | 'hit' | 'unknown'; hits: Array<{ ticketKey: string; files: string[]; acLines: string[] }> };
 
 export interface TicketPull { url: string; status: string; owner: string; repo: string; number: number; title?: string; headBranch?: string }
-export interface PullLive { state: 'open' | 'merged' | 'closed'; draft: boolean; headSha: string; mergedAt: string | null }
+export interface PullLive { state: 'open' | 'merged' | 'closed'; draft: boolean; headSha: string; mergedAt: string | null; mergeSha?: string | null }
 
 export interface ConductorGatesDeps {
   /** Every pull request of a ticket, read fresh; `complete` is false when one could not be read. */
@@ -19,6 +19,10 @@ export interface ConductorGatesDeps {
   blockers(key: string): Promise<string[]>;
   impact(key: string, prs: string[]): Promise<ImpactResult>;
   latestRun(key: string): QaRun | null;
+  /** The BE and FE commits a QA run tested. */
+  testedHeads(key: string, runId: string): QaTestedHeads;
+  /** Whether commit `head` contains commit `base` in the repository. */
+  contains(owner: string, repo: string, base: string, head: string): Promise<boolean>;
   deployed(key: string): Promise<{ ready: boolean; summary: string }>;
   /** Whether a docs-sync pull request of the bot is left out (Settings › Sous flow › Aturan). */
   ignoreDocsSync(): Promise<boolean>;
@@ -27,6 +31,8 @@ export interface ConductorGatesDeps {
 
 export const STATUS_TARGETS = ['UAT MERGED', 'UAT CHECK', 'Ready for Production'] as const;
 export const QA_PASS = 'LOLOS';
+/** The QA result labels a move to UAT CHECK clears, so UAT QA tests the ticket again. */
+export const qaResultLabels = (labels: string[]) => labels.filter((label) => label.startsWith('QA-'));
 const PULL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#]|$)/;
 const WIB_OFFSET_MS = 7 * 3600 * 1000;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -80,6 +86,27 @@ export class ConductorGates {
       if (Number.isFinite(at) && (latest === null || at > latest)) latest = at;
     }
     return latest === null ? null : new Date(latest);
+  }
+
+  /**
+   * Why the BE and FE commits a QA run tested lack a merged pull request of the ticket, as "tested FE 304e0b5d6 lacks #1349";
+   * null when they contain every one. A docs-sync pull request is left out like at UAT MERGED. Throws when GitHub cannot tell.
+   */
+  async testedGap(key: string, run: QaRun): Promise<string | null> {
+    const read = await this.deps.ticketPulls(key);
+    if (!read.complete) throw new Error('could not read every pull request');
+    const counted = (await this.deps.ignoreDocsSync()) ? read.prs.filter((pr) => !this.deps.isDocsSync(pr)) : read.prs;
+    const heads = this.deps.testedHeads(key, run.runId);
+    for (const pr of counted.filter((item) => item.status === 'merged')) {
+      const side = prSide(pr.url);
+      if (!side) continue;
+      const tested = heads[side];
+      if (!tested) return `QA run does not record the ${side.toUpperCase()} commit it tested`;
+      const live = await this.deps.pull(pr.owner, pr.repo, pr.number);
+      if (!live.mergeSha) return `no merge commit for ${label(pr, side)}`;
+      if (!(await this.deps.contains(pr.owner, pr.repo, live.mergeSha, tested))) return `tested ${side.toUpperCase()} ${tested} lacks #${pr.number}`;
+    }
+    return null;
   }
 
   /**
@@ -139,7 +166,8 @@ export class ConductorGates {
 
   /**
    * UAT MERGED once every counted pull request is merged. UAT CHECK and Ready for Production once the newest QA run is a
-   * finished LOLOS (not smoke) that started after the last merge; UAT CHECK also needs the merge deployed to UAT.
+   * finished LOLOS (not smoke) that started after the last merge and tested commits holding every merged pull request;
+   * UAT CHECK also needs the merge deployed to UAT.
    */
   async statusGate(key: string, target: string): Promise<GateResult> {
     const status = STATUS_TARGETS.find((item) => item.toLowerCase() === String(target ?? '').trim().toLowerCase());
@@ -163,6 +191,8 @@ export class ConductorGates {
     const started = Date.parse(run.startedAt ?? '');
     if (!Number.isFinite(started)) return { ok: false, reason: 'latest QA run has no start time' };
     if (started <= merged.getTime()) return { ok: false, reason: `latest QA run ${wibStamp(started)} is older than merge ${wibStamp(merged.getTime())}` };
+    const gap = await this.testedGap(key, run);
+    if (gap) return { ok: false, reason: `latest QA run ${wibStamp(started)}: ${gap}` };
     if (status === 'UAT CHECK') {
       const deploy = await this.deps.deployed(key);
       if (!deploy.ready) return { ok: false, reason: `not deployed to UAT: ${deploy.summary}` };

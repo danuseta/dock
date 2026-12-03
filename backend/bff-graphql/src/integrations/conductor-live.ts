@@ -5,7 +5,7 @@ import { dockMode } from '../mode';
 import { StorageService } from '../storage/service';
 import { chatService } from './chat';
 import { Conductor, type MachineSample, type SessionLite, type StoredJob, cpuGate, machineSample, resumePrompt, staleApproval } from './conductor';
-import { ConductorGates } from './conductor-gates';
+import { ConductorGates, qaResultLabels } from './conductor-gates';
 import { LIMITS_KEY, readLimits, type ConductorLimits } from './conductor-limits';
 import { conductorStore, duetActive } from './conductor-store';
 import { deployGateFor } from './deploy-gate-live';
@@ -15,7 +15,7 @@ import { isDocsSyncPull } from './merge-state';
 import { STATUS_AFTER_MERGE_KEY, readStatusAfterMerge } from './ops-rules';
 import { orchestratorService } from './orchestrator';
 import { orchestratorCron } from './orchestrator-cron-live';
-import type { QaRun } from './qa-local';
+import type { QaRun, QaTestedHeads } from './qa-local';
 import { memAvailable, nodeFiles } from './workspace-resources';
 import { cgroupRoot, procRoot, workspaceResources } from './workspace-resources-live';
 
@@ -102,8 +102,13 @@ async function ghClient() {
 }
 
 let qaRuns: (key: string) => QaRun | null = () => null;
-/** qa-local-live hands over its run reader, since this file may not import it. */
-export const useQaRuns = (read: (key: string) => QaRun | null) => { qaRuns = read; };
+let qaHeads: (key: string, runId: string) => QaTestedHeads = () => ({ be: null, fe: null });
+/** qa-local-live hands over its run and tested-commit readers, since this file may not import it. */
+export const useQaRuns = (read: (key: string) => QaRun | null, heads: (key: string, runId: string) => QaTestedHeads) => {
+  qaRuns = read;
+  qaHeads = heads;
+};
+const contained = new Map<string, boolean>();
 
 type MergeAsk = (op: { type: 'merge'; ticketKey: string; prs: string[]; dependsOn: string[] }, why: string, override: string | null) => Promise<unknown>;
 let askMerge: MergeAsk = async () => undefined;
@@ -120,6 +125,7 @@ export const conductorGates = new ConductorGates({
       draft: pull?.draft === true,
       headSha: String(pull?.head?.sha ?? ''),
       mergedAt: pull?.merged_at ?? null,
+      mergeSha: pull?.merged_at && pull?.merge_commit_sha ? String(pull.merge_commit_sha) : null,
     };
   },
   conflict: async (owner, repo, number) => (await github.checkConflicts(owner, repo, number)).hasConflict === true,
@@ -135,6 +141,15 @@ export const conductorGates = new ConductorGates({
   },
   impact: (key, prs) => impactCheck(key, prs),
   latestRun: (key) => qaRuns(key),
+  testedHeads: (key, runId) => qaHeads(key, runId),
+  contains: async (owner, repo, base, head) => {
+    const id = `${owner}/${repo}:${base}...${head}`.toLowerCase();
+    const known = contained.get(id);
+    if (known !== undefined) return known;
+    const answer = await (await ghClient()).commitContains(owner, repo, base, head);
+    contained.set(id, answer);
+    return answer;
+  },
   deployed: async (key) => {
     const gate = await deployGateFor(key);
     return { ready: gate.ready, summary: gate.summary };
@@ -226,7 +241,18 @@ conductor.register('status', async (job) => {
   const moved = await jira.tryTransition(job.ticketKey, target);
   if (moved !== 'moved') return { ok: false, result: moved === 'not-offered' ? `Jira offers no move to ${target}` : `Jira refused the move to ${target}` };
   await orchestratorService.recordEvent(job.ticketKey, 'JIRA', `${target}: moved by Duet through the Conductor status gate`).catch(() => undefined);
-  return { ok: true, result: `moved to ${target}` };
+  if (target.trim().toUpperCase() !== 'UAT CHECK') return { ok: true, result: `moved to ${target}` };
+  try {
+    const labels = qaResultLabels(await jira.labelsNow(job.ticketKey));
+    if (!labels.length) return { ok: true, result: `moved to ${target}` };
+    await jira.removeLabels(job.ticketKey, labels);
+    await orchestratorService.recordEvent(job.ticketKey, 'JIRA', `Removed ${labels.join(', ')} so UAT QA tests it again`).catch(() => undefined);
+    return { ok: true, result: `moved to ${target}, removed ${labels.join(', ')}` };
+  } catch (error) {
+    const why = error instanceof Error ? error.message : 'unknown error';
+    await orchestratorService.recordEvent(job.ticketKey, 'JIRA', `Could not remove the QA labels: ${why}`).catch(() => undefined);
+    return { ok: true, result: `moved to ${target}; could not remove the QA labels: ${why}` };
+  }
 });
 
 chatService.conductorGate = async (session, message) => {

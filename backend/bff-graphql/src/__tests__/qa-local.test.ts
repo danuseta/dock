@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 import test from 'node:test';
-import { DEAD_RUN, MAX_FIX_ROUNDS, QaAuto, preparingRun, isRunVideo, newestRun, parseProgress, parseQaFix, parseResults, qaFixText, qaLocalRows, qaNotRunRows, qaPrompt, readTrigger, revisionPrompt, runPullRequests, type QaAutoDeps, type QaRun, type QaTrigger } from '../integrations/qa-local';
+import { DEAD_RUN, MAX_FIX_ROUNDS, QaAuto, preparingRun, isRunVideo, newestRun, parseProgress, parseQaFix, parseResults, parseTestedHeads, qaFixText, qaLocalRows, qaNotRunRows, qaPrompt, readTrigger, revisionPrompt, runPullRequests, type QaAutoDeps, type QaRun, type QaTrigger } from '../integrations/qa-local';
 import type { RunPullRequest } from '../integrations/orchestrator';
 
 const NOW = new Date('2026-11-04T08:00:00.000Z');
@@ -577,4 +577,13 @@ test('one QA session at a time: a start while another QA session runs is queued,
   assert.strictEqual(store.get('QRD-1286')!.queued, undefined, 'the trigger is a normal one again');
   await auto.tick();
   assert.strictEqual(opened.length, 1, 'opened once');
+});
+
+test('the tested BE and FE commits come from results.json, else from the Stack line of summary.md', () => {
+  const results = JSON.stringify({ stack: { be: { branch: 'HEAD', commit: 'ee76c9678' }, fe: { branch: 'develop', commit: '304e0b5d6' } } });
+  assert.deepStrictEqual(parseTestedHeads(results, null), { be: 'ee76c9678', fe: '304e0b5d6' });
+  const summary = '# Run summary\n- Stack: be /home/coder/projects/ms-admin-worker-backend HEAD@ee76c9678 http://localhost:3200; fe /home/coder/projects/ms-client-dashboard-frontend develop@304e0b5d6 http://localhost:5300. Stopped: fe: stopped.\n';
+  assert.deepStrictEqual(parseTestedHeads(null, summary), { be: 'ee76c9678', fe: '304e0b5d6' });
+  assert.deepStrictEqual(parseTestedHeads('{not json', summary), { be: 'ee76c9678', fe: '304e0b5d6' });
+  assert.deepStrictEqual(parseTestedHeads(JSON.stringify({ stack: { mode: 'external', be: { dir: null }, fe: { dir: null } } }), '- Stack: be  @ ; fe  @ . Stopped: nothing.'), { be: null, fe: null });
 });

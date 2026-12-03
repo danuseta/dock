@@ -2246,6 +2246,7 @@ export const typeDefs = gql`
     label: String!
     primary: Boolean!
     href: String
+    done: String
   }
 
   type DuetMessage {

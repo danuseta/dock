@@ -204,6 +204,32 @@ export function parseResults(text: string): QaRun | null {
 /** The note qonflo-qa-local gives a TC that ac.json declares but no spec carries. */
 export const NO_SPEC = /no Playwright test carries this id/;
 
+export interface QaTestedHeads { be: string | null; fe: string | null }
+const SHA = /^[0-9a-f]{7,40}$/i;
+
+/** The BE and FE commits a run tested: `stack.<side>.commit` in results.json, else the "Stack:" line of summary.md. */
+export function parseTestedHeads(results: string | null, summary: string | null): QaTestedHeads {
+  const heads: QaTestedHeads = { be: null, fe: null };
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(results ?? 'null');
+  } catch {
+    parsed = null;
+  }
+  const stack = record(record(parsed).stack);
+  for (const side of ['be', 'fe'] as const) {
+    const commit = str(record(stack[side]).commit);
+    if (commit && SHA.test(commit)) heads[side] = commit;
+  }
+  const line = /^- Stack: (.*)$/m.exec(summary ?? '')?.[1] ?? '';
+  for (const part of line.split('; ')) {
+    const match = /^(be|fe) .*?@([0-9a-f]{7,40})(?:\s|\.?$)/i.exec(part);
+    const side = match?.[1].toLowerCase() as keyof QaTestedHeads | undefined;
+    if (match && side && !heads[side]) heads[side] = match[2];
+  }
+  return heads;
+}
+
 /** The newest run folder name, or null. Run folders are UTC stamps, so the newest sorts last. */
 export function newestRun(names: string[]): string | null {
   const runs = names.filter((name) => RUN_ID.test(name)).sort();

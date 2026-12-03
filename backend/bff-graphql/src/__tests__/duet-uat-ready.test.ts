@@ -16,7 +16,7 @@ const run = (over: Partial<QaRun> = {}): QaRun => ({
   passed: 13, failed: 0, blocked: 0, error: null, startedAt: '2026-12-02T07:18:00.000Z', updatedAt: null, finishedAt: null, ...over,
 });
 
-function world(over: { runs?: Record<string, QaRun | null>; merge?: string | null; merged?: MergedPull[]; files?: Record<string, string[] | null>; status?: string } = {}) {
+function world(over: { runs?: Record<string, QaRun | null>; merge?: string | null; merged?: MergedPull[]; files?: Record<string, string[] | null>; status?: string; gap?: string | null } = {}) {
   const runs = over.runs ?? { 'QRD-1': run() };
   const files: Record<string, string[] | null> = { [OWN_BE]: ['src/tool/service.ts'], [OWN_FE]: ['src/tool/Editor.tsx'], [OTHER_FE]: ['src/other/Page.tsx'], ...over.files };
   const listed: string[] = [];
@@ -24,6 +24,7 @@ function world(over: { runs?: Record<string, QaRun | null>; merge?: string | nul
     tickets: async () => [...Object.keys(runs).map((key) => ({ key, status: over.status ?? 'UAT MERGED' })), { key: 'QRD-9', status: 'In Progress' }],
     latestRun: (key) => runs[key] ?? null,
     lastMergeAt: async () => (over.merge === null ? null : new Date(over.merge ?? '2026-12-02T03:14:00.000Z')),
+    testedGap: async () => over.gap ?? null,
     pulls: async () => [OWN_BE, OWN_FE],
     mergedPulls: async (owner, repo) => {
       listed.push(`${owner}/${repo}`);
@@ -62,6 +63,16 @@ describe('UatReady', () => {
     assert.equal((await before.ready.report())[0].kind, 'ready');
     const own = world({ merged: [{ url: OWN_FE, number: 1348, repo: 'ms-client-dashboard-frontend', mergedAt: '2026-12-02T09:00:00.000Z' }] });
     assert.equal((await own.ready.report())[0].kind, 'ready');
+  });
+
+  it('a run that started after the merge but tested commits without the own fix of the ticket: rerun', async () => {
+    const [row] = await world({ gap: 'tested FE 304e0b5d6 lacks #1349' }).ready.report();
+    assert.deepEqual(row, { key: 'QRD-1', kind: 'rerun', runId: '20261202T071800Z', why: 'tested FE 304e0b5d6 lacks #1349' });
+  });
+
+  it('a later pull request that removed a file of this ticket counts as an overlap', async () => {
+    const t = world({ merged: [otherFe('2026-12-02T09:00:00.000Z')], files: { [OWN_FE]: ['src/tool/custom-tool-editor.tsx'], [OTHER_FE]: ['src/tool/custom-tool-editor.tsx'] } });
+    assert.equal((await t.ready.report())[0].kind, 'rerun');
   });
 
   it('files GitHub cannot read leave the ticket not ready instead of ready', async () => {

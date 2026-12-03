@@ -12,6 +12,8 @@ export interface UatReadyDeps {
   latestRun(key: string): QaRun | null;
   /** The status gate's newest merge time of the ticket's own pull requests. */
   lastMergeAt(key: string): Promise<Date | null>;
+  /** The status gate's reason the run's tested commits lack a merged pull request of the ticket, or null. */
+  testedGap(key: string, run: QaRun): Promise<string | null>;
   /** The merged pull requests of the ticket. */
   pulls(key: string): Promise<string[]>;
   /** The newest merged pull requests of a repository. */
@@ -73,6 +75,8 @@ export class UatReady {
     if (!lastMerge) return notReady('no merged pull request');
     const rerun = (why: string): UatReadyRow => ({ key, kind: 'rerun', runId: run.runId, why });
     if (started <= lastMerge.getTime()) return rerun(`QA run ${when} is older than its own merge ${wibStamp(lastMerge.getTime())}`);
+    const gap = await this.deps.testedGap(key, run);
+    if (gap) return rerun(gap);
     const own = await this.deps.pulls(key);
     const ownUrls = new Set(own.map((url) => url.toLowerCase()));
     const repos = new Map<string, { owner: string; repo: string }>();

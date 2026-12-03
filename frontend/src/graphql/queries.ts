@@ -2112,7 +2112,7 @@ export const GET_DUET_MESSAGES = gql`
   query GetDuetMessages($limit: Int) {
     duetMessages(limit: $limit) {
       id role level text at resolved unseen
-      actions { id label primary href }
+      actions { id label primary href done }
     }
   }
 `;

@@ -68,6 +68,8 @@ const EVENING_HOUR = 17;
 const MAX_EVENTS = 60;
 const UAT_READY_KINDS = new Set(['qa.run-finished', 'github.merged', 'github.teammate-pr', 'jira.status-changed', 'jira.moved']);
 const UAT_READY_ASK = /\b(uat[ -]?check|ready|siap)\b/i;
+/** A per-ticket button of the UAT CHECK proposal: it marks only itself done and leaves the others open. */
+const UAT_SINGLE = /^uat-(?:move|rerun)-(?!all$)/;
 
 const hhmm = (date: Date) => new Date(date.getTime() + WIB_OFFSET_MS).toISOString().slice(11, 16);
 const sessionTitle = (developer: string, day: string) => `Duet-${developer.replace(/\s+/g, '-')}-${day.replace(/-/g, '')}`;
@@ -521,10 +523,25 @@ export class DuetRunner {
     const action = readActions(message.actions).find((item) => item.id === actionId);
     if (!action) throw new OrchestratorInputError('Unknown action');
     if (action.href) throw new OrchestratorInputError('A link action is opened by the page');
+    if (action.done) throw new OrchestratorInputError('This button is already done');
     const now = this.deps.now();
     const resolvedText = `${action.label} · ${hhmm(now)}`;
     if (!(await this.deps.store.claimMessage(messageId, resolvedText))) throw new OrchestratorInputError('This message is already answered');
     const ops = action.ops ?? (action.op ? [action.op] : []);
+    const single = UAT_SINGLE.test(action.id);
+    if (action.id.startsWith('uat-move-') && this.deps.uatReady) {
+      const rows = await this.deps.uatReady(true).catch(() => null);
+      const stale = rows ? ops.flatMap((op) => {
+        if (op.type !== 'status') return [];
+        const row = rows.find((item) => item.key === op.ticketKey);
+        return row?.kind === 'ready' ? [] : [`${op.ticketKey} ${row ? `is no longer ready: ${row.why}` : 'is no longer in UAT MERGED'}`];
+      }) : [];
+      if (stale.length) {
+        await this.deps.store.releaseMessage(messageId).catch(() => undefined);
+        await this.record('Developer answered', `${action.label} on: ${message.text.slice(0, 160)}`, `not run: ${stale.join('; ')}`, ops.length === 1 && 'ticketKey' in ops[0] ? ops[0].ticketKey : null);
+        throw new OrchestratorInputError(`${action.label} did not run (${stale.join('; ')}); the message stays open`);
+      }
+    }
     if (ops.length) {
       const states: string[] = [];
       for (const op of ops) {
@@ -545,9 +562,19 @@ export class DuetRunner {
       await this.deps.bus.emit({ source: 'Duet', kind: 'duet.remind', summary: `Reminder: ${message.text.slice(0, 200)}`, dedupKey: `remind:${this.deps.newId()}`, dueAt: new Date(now.getTime() + LATER_MS) });
       await this.armReminder();
     }
+    if (single) {
+      const moved = action.op?.type === 'status' ? action.op.ticketKey : null;
+      const kept = readActions(message.actions).flatMap((item): DuetSayAction[] => {
+        if (item.id === action.id) return [{ ...item, done: resolvedText }];
+        if (item.id !== 'uat-move-all' || !moved) return [item];
+        const left = (item.ops ?? []).filter((op) => !('ticketKey' in op && op.ticketKey === moved));
+        return left.length > 1 ? [{ ...item, ops: left }] : [];
+      });
+      if (kept.some((item) => !item.done && !item.href)) await this.deps.store.reopenMessage(messageId, kept);
+    }
     if (action.decisionId) await this.deps.store.answerDecision(action.decisionId, action.label, now).catch(() => undefined);
     await this.deps.store.addMessage({ developer: this.developer, role: 'user', text: action.label });
-    await this.deps.bus.emit({ source: 'You', kind: 'you.answer', summary: `Developer chose "${action.label}" on: ${message.text.slice(0, 160)}`, dedupKey: `answer:${messageId}` });
+    await this.deps.bus.emit({ source: 'You', kind: 'you.answer', summary: `Developer chose "${action.label}" on: ${message.text.slice(0, 160)}`, dedupKey: single ? `answer:${messageId}:${action.id}` : `answer:${messageId}` });
     return (await this.deps.store.message(messageId)) ?? { ...message, resolved: resolvedText };
   }
 

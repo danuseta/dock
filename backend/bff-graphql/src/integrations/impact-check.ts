@@ -27,6 +27,11 @@ export function samePath(a: string, b: string): boolean {
   return short.includes('/') && long.endsWith(`/${short}`);
 }
 
+/** Every path a page of GitHub's pull request files names: added, modified and removed files, and both names of a renamed one. */
+export function pullFilePaths(rows: Array<{ filename?: unknown; previous_filename?: unknown } | null>): string[] {
+  return rows.flatMap((row) => [row?.filename, row?.previous_filename]).map((name) => String(name ?? '')).filter(Boolean);
+}
+
 export function impactHits(changed: string[], others: Array<{ key: string; files: string[]; ac: ImpactAcLine[] }>): ImpactResult['hits'] {
   const hits: ImpactResult['hits'] = [];
   for (const other of others) {
@@ -69,7 +74,7 @@ async function createLiveDeps(): Promise<ImpactDeps> {
       const files: string[] = [];
       for (let page = 1; page <= 30; page += 1) {
         const rows = await client.getPullFiles(match[1], match[2], Number(match[3]), page);
-        files.push(...rows.map((row) => String(row?.filename ?? '')).filter(Boolean));
+        files.push(...pullFilePaths(rows));
         if (rows.length < 100) break;
       }
       return files;

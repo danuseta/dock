@@ -95,6 +95,20 @@ export class JiraAPI {
     await this.jiraService.addLabel(credentials, key, label);
   }
 
+  /** The labels Jira holds now, not the cached ones; throws on a Jira error. */
+  async labelsNow(key: string): Promise<string[]> {
+    const { credentials } = await this.getConfiguration();
+    if (!credentials.domain || !credentials.email || !credentials.apiToken) throw new Error('Jira is not configured in Settings');
+    return (await this.jiraService.getTicketNow(credentials, key))?.labels ?? [];
+  }
+
+  /** Throws with Jira's answer, so the caller can show why the labels stayed. */
+  async removeLabels(key: string, labels: string[]): Promise<void> {
+    const { credentials } = await this.getConfiguration();
+    if (!credentials.domain || !credentials.email || !credentials.apiToken) throw new Error('Jira is not configured in Settings');
+    await this.jiraService.removeLabels(credentials, key, labels);
+  }
+
   /** Throws with Jira's answer; resolves to the comment id. */
   async addComment(key: string, text: string): Promise<string | null> {
     const { credentials } = await this.getConfiguration();

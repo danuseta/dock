@@ -13,7 +13,7 @@ import { QA_PASS } from './conductor-gates';
 import { conductor, conductorActive, useQaRuns } from './conductor-live';
 import { RETENTION_DEFAULTS, retentionPlan } from './qa-video-retention';
 import { workspaceResources } from './workspace-resources-live';
-import { QA_FIX, QaAuto, RUN_ID, isRunVideo, isTicketKey, parseProgress, parseResults, qaLocalRows, qaNotRunRows, readTrigger, runPullRequests, type QaLocalRow, type QaNotRunRow, type QaRun } from './qa-local';
+import { QA_FIX, QaAuto, RUN_ID, isRunVideo, isTicketKey, parseProgress, parseResults, parseTestedHeads, qaLocalRows, qaNotRunRows, readTrigger, runPullRequests, type QaLocalRow, type QaNotRunRow, type QaRun, type QaTestedHeads } from './qa-local';
 
 const storage = new StorageService();
 const github = new GitHubAPI();
@@ -73,6 +73,13 @@ export function latestQaRun(key: string): QaRun | null {
     return { ...run, tcs: run.tcs.map((tc) => (tc.video && !fs.existsSync(path.join(dir, runId, tc.video)) ? { ...tc, video: null } : tc)) };
   }
   return null;
+}
+
+/** The BE and FE commits a run tested, from its results.json or summary.md. */
+export function qaTestedHeads(key: string, runId: string): QaTestedHeads {
+  if (!isTicketKey(key) || !RUN_ID.test(runId)) return { be: null, fe: null };
+  const dir = path.join(qaDir(), 'runs', key, runId);
+  return parseTestedHeads(read(path.join(dir, 'results.json')), read(path.join(dir, 'summary.md')));
 }
 
 /**
@@ -228,7 +235,7 @@ export const qaAuto = new QaAuto({
     .map((item) => item.key),
 });
 
-useQaRuns(latestQaRun);
+useQaRuns(latestQaRun, qaTestedHeads);
 conductor.register('qa', async (job) => {
   if (!job.ticketKey) return { ok: false, result: 'a QA run needs a ticket' };
   let prs: string[] = [];

@@ -187,6 +187,7 @@ const uatReady = new UatReady({
   tickets: async () => (await myTickets()).map((ticket) => ({ key: String(ticket.key), status: ticket.status ?? null })),
   latestRun: (key) => latestQaRun(key),
   lastMergeAt: (key) => conductorGates.lastMergeAt(key),
+  testedGap: (key, run) => conductorGates.testedGap(key, run),
   pulls: async (key) => ((await github.cachedPullRequestsForTicket(key)) ?? []).filter((pr) => pr.status === 'merged').map((pr) => pr.url),
   mergedPulls: async (owner, repo): Promise<MergedPull[]> => {
     const client = await github.client();
@@ -470,7 +471,7 @@ const requireWorkspace = () => {
 function messageView(row: DuetMessageRow, seenAt: Date | null): DuetMessageView {
   return {
     id: row.id, role: row.role, level: row.level, text: row.text, at: row.at.toISOString(),
-    actions: readActions(row.actions).map((action) => ({ id: action.id, label: action.label, primary: action.primary === true, href: action.href ?? null })),
+    actions: readActions(row.actions).map((action) => ({ id: action.id, label: action.label, primary: action.primary === true, href: action.href ?? null, done: action.done ?? null })),
     resolved: row.resolved, unseen: row.role === 'duet' && (!seenAt || row.at > seenAt),
   };
 }

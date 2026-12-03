@@ -18,7 +18,7 @@ export const DuetMessageItem: React.FC<{ message: DuetMessage; onAct: (message: 
       <p className="min-w-0 whitespace-pre-wrap break-words text-[0.95rem] leading-relaxed text-foreground [overflow-wrap:anywhere]">{message.text}</p>
       {message.actions.length > 0 && !message.resolved && (
         <div className="mt-3 flex flex-wrap gap-2">
-          {message.actions.map((action) => <Button key={action.id} size="sm" variant={action.id === 'merge-anyway' ? 'danger' : action.primary ? 'primary' : 'default'} className="h-9 px-4 text-sm" onClick={() => onAct(message, action)}>{action.id === 'merge-anyway' && <AlertTriangle size={14} aria-hidden="true" />}{action.label}</Button>)}
+          {message.actions.map((action) => action.done ? <span key={action.id} className="inline-flex h-9 items-center gap-1.5 text-sm text-status-merged"><Check size={14} aria-hidden="true" />{action.done}</span> : <Button key={action.id} size="sm" variant={action.id === 'merge-anyway' ? 'danger' : action.primary ? 'primary' : 'default'} className="h-9 px-4 text-sm" onClick={() => onAct(message, action)}>{action.id === 'merge-anyway' && <AlertTriangle size={14} aria-hidden="true" />}{action.label}</Button>)}
         </div>
       )}
       {message.resolved && <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-status-merged"><Check size={14} aria-hidden="true" />{message.resolved}</p>}

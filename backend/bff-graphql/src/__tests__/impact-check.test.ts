@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { impactCheck, impactHits, recentImpactHits, samePath, type ImpactDeps } from '../integrations/impact-check';
+import { impactCheck, impactHits, pullFilePaths, recentImpactHits, samePath, type ImpactDeps } from '../integrations/impact-check';
 
 const PR_1582 = 'https://github.com/o/ms-admin-cf-backend/pull/1582';
 const PR_1583 = 'https://github.com/o/ms-admin-cf-backend/pull/1583';
@@ -44,6 +44,15 @@ describe('impact check', () => {
     assert.equal((await impactCheck('QRD-1582', [PR_1582], deps({ changedFiles: async () => null }))).status, 'unknown');
     assert.equal((await impactCheck('QRD-1582', [PR_1582], deps({ tickets: async () => null }))).status, 'unknown');
     assert.equal((await impactCheck('QRD-1582', [PR_1582], deps({ acLines: async () => { throw new Error('board'); } }))).status, 'unknown');
+  });
+
+  it('pullFilePaths keeps removed files and both names of a renamed file', () => {
+    assert.deepEqual(pullFilePaths([
+      { filename: 'src/a.tsx', status: 'modified' },
+      { filename: 'src/custom-tool-editor.tsx', status: 'removed' },
+      { filename: 'src/new-name.ts', previous_filename: 'src/custom-tool-row.ts', status: 'renamed' },
+      null,
+    ] as Array<{ filename?: unknown; previous_filename?: unknown } | null>), ['src/a.tsx', 'src/custom-tool-editor.tsx', 'src/new-name.ts', 'src/custom-tool-row.ts']);
   });
 
   it('impactHits ignores tickets with no overlap', () => {

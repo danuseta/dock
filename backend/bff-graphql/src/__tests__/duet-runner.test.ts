@@ -46,6 +46,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
       return true;
     },
     releaseMessage: async (id) => { Object.assign(messages.find((row) => row.id === id)!, { resolved: null }); },
+    reopenMessage: async (id, list) => { Object.assign(messages.find((row) => row.id === id)!, { resolved: null, actions: JSON.stringify(list) }); },
     recordAction: async (input) => { actions.push({ did: input.did, result: input.result, at: clock }); },
     actions: async () => [],
     actionsDid: async (_dev, did, since) => actions.filter((row) => row.did === did && (!since || row.at >= since)).map((row, index) => ({ id: `a${index}`, developer: 'Danu', source: 'Duet', saw: '', ticketKey: null, jobId: null, ...row })),
@@ -587,6 +588,46 @@ describe('DuetRunner security gates', () => {
     rows = [{ ...rows[0], runId: '20261203T010000Z' }];
     assert.equal(await t.runner.proposeUatReady(), true, 'a new run id posts again');
     assert.equal(t.messages.filter((row) => row.role === 'duet').length, 2);
+  });
+
+  it('a per-ticket Move marks only its button done and keeps the others open; Move all then holds the rest', async () => {
+    let rows: UatReadyRow[] = [
+      { key: 'QRD-1647', kind: 'ready', runId: 'r1', why: 'QA LOLOS 13/13 02 Dec 14:18, nothing merged on it after' },
+      { key: 'QRD-1653', kind: 'ready', runId: 'r2', why: 'QA LOLOS 22/22 02 Dec 15:00, nothing merged on it after' },
+      { key: 'QRD-9999', kind: 'ready', runId: 'r3', why: 'QA LOLOS 3/3 02 Dec 16:00, nothing merged on it after' },
+    ];
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, uatReady: () => rows });
+    await t.runner.proposeUatReady();
+    const message = t.messages[0];
+    const answered = await t.runner.answer(message.id, 'uat-move-QRD-1647');
+    assert.equal(answered.resolved, null, 'the message stays open');
+    const after = JSON.parse(t.messages[0].actions!) as Array<{ id: string; done?: string; ops?: Array<{ ticketKey: string }> }>;
+    assert.match(after.find((action) => action.id === 'uat-move-QRD-1647')!.done!, /^Move QRD-1647 to UAT CHECK · \d\d:\d\d$/);
+    assert.equal(after.find((action) => action.id === 'uat-move-QRD-1653')!.done, undefined);
+    assert.deepEqual(after.find((action) => action.id === 'uat-move-all')!.ops!.map((op) => op.ticketKey), ['QRD-1653', 'QRD-9999']);
+    await assert.rejects(() => t.runner.answer(message.id, 'uat-move-QRD-1647'), /already done/);
+
+    rows = rows.map((row) => (row.key === 'QRD-9999' ? { ...row, kind: 'rerun', why: 'tested FE 304e0b5d6 lacks #1349' } : row));
+    await assert.rejects(() => t.runner.answer(message.id, 'uat-move-QRD-9999'), /QRD-9999 is no longer ready: tested FE 304e0b5d6 lacks #1349/);
+    await assert.rejects(() => t.runner.answer(message.id, 'uat-move-all'), /no longer ready/, 'Move all re-checks too');
+    assert.equal(t.messages[0].resolved, null);
+
+    rows = rows.filter((row) => row.key !== 'QRD-9999');
+    await t.runner.answer(message.id, 'uat-move-QRD-1653');
+    const last = JSON.parse(t.messages[0].actions!) as Array<{ id: string }>;
+    assert.deepEqual(last.map((action) => action.id), ['uat-move-QRD-1647', 'uat-move-QRD-1653', 'uat-move-QRD-9999'], 'Move all goes once one ticket is left');
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey]), [['status', 'QRD-1647'], ['status', 'QRD-1653']]);
+  });
+
+  it('Move all resolves the whole message', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, uatReady: () => [
+      { key: 'QRD-1647', kind: 'ready', runId: 'r1', why: 'ok' },
+      { key: 'QRD-1653', kind: 'ready', runId: 'r2', why: 'ok' },
+      { key: 'QRD-9999', kind: 'rerun', runId: 'r3', why: 'stale' },
+    ] });
+    await t.runner.proposeUatReady();
+    const answered = await t.runner.answer(t.messages[0].id, 'uat-move-all');
+    assert.match(answered.resolved!, /^Move all ready · /);
   });
 
   it('Rerun QA queues a qa op, and a refused rerun keeps the message open', async () => {

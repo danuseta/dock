@@ -75,6 +75,10 @@ export class JiraClient {
     await this.getClient(credentials).put(`/rest/api/3/issue/${encodeURIComponent(ticketKey)}`, { update: { labels: [{ add: label }] } });
   }
 
+  async removeLabels(credentials: JiraCredentials, ticketKey: string, labels: string[]): Promise<void> {
+    await this.getClient(credentials).put(`/rest/api/3/issue/${encodeURIComponent(ticketKey)}`, { update: { labels: labels.map((label) => ({ remove: label })) } });
+  }
+
   async addComment(credentials: JiraCredentials, ticketKey: string, text: string): Promise<string | null> {
     const content = text.split(/\n{2,}/).map((block) => block.trim()).filter(Boolean).map((block) => ({
       type: 'paragraph',
@@ -229,6 +233,7 @@ export class JiraService {
   transitionTo(credentials: JiraCredentials, ticketKey: string, statusName: string) { return this.client.transitionTo(credentials, ticketKey, statusName); }
   validateCredentials(credentials: JiraCredentials) { return this.client.validateCredentials(credentials); }
   addLabel(credentials: JiraCredentials, ticketKey: string, label: string) { return this.client.addLabel(credentials, ticketKey, label); }
+  removeLabels(credentials: JiraCredentials, ticketKey: string, labels: string[]) { return this.client.removeLabels(credentials, ticketKey, labels); }
   addComment(credentials: JiraCredentials, ticketKey: string, text: string) { return this.client.addComment(credentials, ticketKey, text); }
 
   formatTicket(issue: any, domain: string) {

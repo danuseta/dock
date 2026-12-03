@@ -25,6 +25,13 @@ test('a resolved message drops the buttons and shows the done mark with the answ
   assert.match(done, /<svg/);
 });
 
+test('a done button of an open message shows its done mark while the other buttons stay', () => {
+  const markup = renderToStaticMarkup(<DuetMessageItem message={message({ actions: [{ id: 'uat-move-QRD-1', label: 'Move QRD-1 to UAT CHECK', primary: true, href: null, done: 'Move QRD-1 to UAT CHECK · 10:12' }, { id: 'uat-move-QRD-2', label: 'Move QRD-2 to UAT CHECK', primary: true, href: null }] })} onAct={() => undefined} />);
+  assert.match(markup, /Move QRD-1 to UAT CHECK · 10:12/);
+  assert.doesNotMatch(markup, />Move QRD-1 to UAT CHECK<\/button>/);
+  assert.match(markup, />Move QRD-2 to UAT CHECK<\/button>/);
+});
+
 test('your own message sits on the right and carries no buttons', () => {
   const mine = renderToStaticMarkup(<DuetMessageItem message={message({ role: 'user', text: 'Hold FE #1254', actions: [] })} onAct={() => undefined} />);
   assert.match(mine, /Hold FE #1254/);
