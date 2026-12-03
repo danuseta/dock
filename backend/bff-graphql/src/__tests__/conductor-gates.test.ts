@@ -19,7 +19,7 @@ const run = (over: Partial<QaRun> = {}): QaRun => ({
   passed: 5, failed: 0, blocked: 0, error: null, startedAt: '2026-12-02T04:00:00.000Z', updatedAt: null, finishedAt: null, ...over,
 });
 
-function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; live?: Record<string, Partial<PullLive>>; signal?: Record<string, PullRequestSignal>; conflict?: string[]; blockers?: string[]; impact?: ImpactResult; latest?: QaRun | null; deployed?: boolean; complete?: boolean } = {}) {
+function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; live?: Record<string, Partial<PullLive>>; signal?: Record<string, PullRequestSignal>; conflict?: string[]; blockers?: string[]; impact?: ImpactResult; latest?: QaRun | null; deployed?: boolean; complete?: boolean; tested?: { be: string | null; fe: string | null }; lacks?: string[]; compares?: string[] } = {}) {
   const pulls = over.pulls ?? { 'QRD-1': [ticketPull(BE, 'open'), ticketPull(FE, 'open')] };
   const deps: ConductorGatesDeps = {
     ticketPulls: async (key) => ({ prs: pulls[key] ?? [], complete: over.complete ?? true }),
@@ -27,13 +27,18 @@ function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; 
     pull: async (owner, repo, number) => {
       const url = `https://github.com/${owner}/${repo}/pull/${number}`;
       const listed = Object.values(pulls).flat().find((pr) => pr.url === url);
-      return { state: listed?.status === 'merged' ? 'merged' : 'open', draft: false, headSha: `sha-${number}`, mergedAt: listed?.status === 'merged' ? '2026-12-02T03:14:00.000Z' : null, ...over.live?.[url] };
+      return { state: listed?.status === 'merged' ? 'merged' : 'open', draft: false, headSha: `sha-${number}`, mergedAt: listed?.status === 'merged' ? '2026-12-02T03:14:00.000Z' : null, mergeSha: listed?.status === 'merged' ? `merge-${number}` : null, ...over.live?.[url] };
     },
     conflict: async (owner, repo, number) => (over.conflict ?? []).includes(`https://github.com/${owner}/${repo}/pull/${number}`),
     signal: async (owner, repo, number) => over.signal?.[`https://github.com/${owner}/${repo}/pull/${number}`] ?? { checks: 'passing', reviewDecision: 'approved' },
     blockers: async () => over.blockers ?? [],
     impact: async () => over.impact ?? { status: 'pass', hits: [] },
     latestRun: () => (over.latest === undefined ? run() : over.latest),
+    testedHeads: () => over.tested ?? { be: 'ee76c9678', fe: '7a115eb51' },
+    contains: async (owner, repo, base, head) => {
+      over.compares?.push(`${repo}:${base}...${head}`);
+      return !(over.lacks ?? []).includes(base);
+    },
     deployed: async () => ({ ready: over.deployed ?? true, summary: over.deployed === false ? 'ms-admin-worker-backend#1552 deploying' : 'deployed' }),
     ignoreDocsSync: async () => true,
     isDocsSync: (pull) => /docs-sync/.test(pull.headBranch ?? ''),
@@ -121,6 +126,17 @@ test('status gate: UAT CHECK needs a finished LOLOS run that started after the l
   assert.strictEqual((await world({ pulls: merged, latest: null }).statusGate('QRD-1', 'UAT CHECK')).reason, 'no QA run');
   assert.match((await world({ pulls: merged, deployed: false }).statusGate('QRD-1', 'UAT CHECK')).reason!, /^not deployed to UAT/);
   assert.deepStrictEqual(await world({ pulls: merged, deployed: false }).statusGate('QRD-1', 'Ready for Production'), { ok: true, reason: null }, 'RFP does not wait on the UAT deploy');
+});
+
+test('status gate: the commits the QA run tested must contain every merged pull request of the ticket', async () => {
+  const merged = { 'QRD-1': [ticketPull(BE, 'merged'), ticketPull(FE, 'merged'), { ...ticketPull(OTHER_BE, 'merged'), headBranch: 'docs-sync/x' }] };
+  const compares: string[] = [];
+  assert.deepStrictEqual(await world({ pulls: merged, compares }).statusGate('QRD-1', 'UAT CHECK'), { ok: true, reason: null });
+  assert.deepStrictEqual(compares, ['ms-admin-worker-backend:merge-1552...ee76c9678', 'ms-client-dashboard-frontend:merge-1348...7a115eb51'], 'each side against its own tested commit; docs-sync left out');
+  assert.strictEqual((await world({ pulls: merged, tested: { be: 'ee76c9678', fe: '304e0b5d6' }, lacks: ['merge-1348'] }).statusGate('QRD-1', 'UAT CHECK')).reason, 'latest QA run 02 Dec 11:00: tested FE 304e0b5d6 lacks #1348');
+  assert.strictEqual((await world({ pulls: merged, lacks: ['merge-1348'] }).statusGate('QRD-1', 'Ready for Production')).ok, false, 'RFP holds too');
+  assert.strictEqual((await world({ pulls: merged, tested: { be: 'ee76c9678', fe: null } }).statusGate('QRD-1', 'UAT CHECK')).reason, 'latest QA run 02 Dec 11:00: QA run does not record the FE commit it tested');
+  assert.strictEqual(await world({ pulls: merged }).testedGap('QRD-1', run()), null);
 });
 
 test('last merge time is the newest merged_at; WIB stamps read as day, month and time', async () => {

@@ -187,6 +187,7 @@ const uatReady = new UatReady({
   tickets: async () => (await myTickets()).map((ticket) => ({ key: String(ticket.key), status: ticket.status ?? null })),
   latestRun: (key) => latestQaRun(key),
   lastMergeAt: (key) => conductorGates.lastMergeAt(key),
+  testedGap: (key, run) => conductorGates.testedGap(key, run),
   pulls: async (key) => ((await github.cachedPullRequestsForTicket(key)) ?? []).filter((pr) => pr.status === 'merged').map((pr) => pr.url),
   mergedPulls: async (owner, repo): Promise<MergedPull[]> => {
     const client = await github.client();

@@ -15,7 +15,7 @@ import { isDocsSyncPull } from './merge-state';
 import { STATUS_AFTER_MERGE_KEY, readStatusAfterMerge } from './ops-rules';
 import { orchestratorService } from './orchestrator';
 import { orchestratorCron } from './orchestrator-cron-live';
-import type { QaRun } from './qa-local';
+import type { QaRun, QaTestedHeads } from './qa-local';
 import { memAvailable, nodeFiles } from './workspace-resources';
 import { cgroupRoot, procRoot, workspaceResources } from './workspace-resources-live';
 
@@ -102,8 +102,13 @@ async function ghClient() {
 }
 
 let qaRuns: (key: string) => QaRun | null = () => null;
-/** qa-local-live hands over its run reader, since this file may not import it. */
-export const useQaRuns = (read: (key: string) => QaRun | null) => { qaRuns = read; };
+let qaHeads: (key: string, runId: string) => QaTestedHeads = () => ({ be: null, fe: null });
+/** qa-local-live hands over its run and tested-commit readers, since this file may not import it. */
+export const useQaRuns = (read: (key: string) => QaRun | null, heads: (key: string, runId: string) => QaTestedHeads) => {
+  qaRuns = read;
+  qaHeads = heads;
+};
+const contained = new Map<string, boolean>();
 
 type MergeAsk = (op: { type: 'merge'; ticketKey: string; prs: string[]; dependsOn: string[] }, why: string, override: string | null) => Promise<unknown>;
 let askMerge: MergeAsk = async () => undefined;
@@ -120,6 +125,7 @@ export const conductorGates = new ConductorGates({
       draft: pull?.draft === true,
       headSha: String(pull?.head?.sha ?? ''),
       mergedAt: pull?.merged_at ?? null,
+      mergeSha: pull?.merged_at && pull?.merge_commit_sha ? String(pull.merge_commit_sha) : null,
     };
   },
   conflict: async (owner, repo, number) => (await github.checkConflicts(owner, repo, number)).hasConflict === true,
@@ -135,6 +141,15 @@ export const conductorGates = new ConductorGates({
   },
   impact: (key, prs) => impactCheck(key, prs),
   latestRun: (key) => qaRuns(key),
+  testedHeads: (key, runId) => qaHeads(key, runId),
+  contains: async (owner, repo, base, head) => {
+    const id = `${owner}/${repo}:${base}...${head}`.toLowerCase();
+    const known = contained.get(id);
+    if (known !== undefined) return known;
+    const answer = await (await ghClient()).commitContains(owner, repo, base, head);
+    contained.set(id, answer);
+    return answer;
+  },
   deployed: async (key) => {
     const gate = await deployGateFor(key);
     return { ready: gate.ready, summary: gate.summary };
