@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { OrchestratorInputError } from './orchestrator';
-import { prSide } from './conductor-gates';
+import { parsePull, prSide } from './conductor-gates';
 import { isQuiet, type DuetBus, type StoredEvent } from './duet-bus';
 import { DUET_PERMISSION_MODE } from './duet-guard';
 import { applyPlanOps, moveUp, wibDay, wibHour, WIB_OFFSET_MS, type BugTicket, type PlanRow } from './duet-plan';
@@ -43,6 +43,11 @@ export interface DuetRunnerDeps {
   /** The signature of the last UAT CHECK proposal posted, and saving a new one. */
   lastUatReady?(): Promise<string | null>;
   saveUatReady?(signature: string): Promise<unknown>;
+  /** The open docs-sync pull requests that ask the developer's review; `fresh` skips the cache. */
+  docsSync?(fresh: boolean): Promise<string[] | null>;
+  /** The signature of the last docs-sync set handled, and saving a new one. */
+  lastDocsSync?(): Promise<string | null>;
+  saveDocsSync?(signature: string): Promise<unknown>;
   newId(): string;
   setTimer(fn: () => void, ms: number): unknown;
   clearTimer(handle: unknown): void;
@@ -104,6 +109,7 @@ export class DuetRunner {
   private capSaid: string | null = null;
   private readonly discarded = new Set<string>();
   private proposing = false;
+  private docsProposing = false;
 
   constructor(private readonly deps: DuetRunnerDeps) {}
 
@@ -426,6 +432,9 @@ export class DuetRunner {
         await this.record(saw, `Handed ${op.url} to the DOCK lead`, 'queued for the lead');
         return 'for lead';
       }
+      case 'docs-merge':
+        if (by === 'duet') return refuse('DOCK proposes and merges the docs-sync pull requests itself');
+        return this.mergeDocs(op.prs, saw);
     }
     return 'refused';
   }
@@ -514,6 +523,55 @@ export class DuetRunner {
     } finally {
       this.proposing = false;
     }
+  }
+
+  /**
+   * The open docs-sync pull requests that ask the developer's review: merged right away when "Merge docs-sync PRs without
+   * asking" is on, else one need-you message with DOCK's Merge all and Later buttons. Nothing happens again until the set changes.
+   */
+  async proposeDocsSync(): Promise<boolean> {
+    if (!this.deps.docsSync || this.docsProposing) return false;
+    this.docsProposing = true;
+    try {
+      const session = await this.deps.store.session(this.developer);
+      if (!session || session.paused) return false;
+      const prs = await this.deps.docsSync(false);
+      if (!prs) return false;
+      const signature = [...prs].sort().join('|');
+      if (signature === ((await this.deps.lastDocsSync?.()) ?? null)) return false;
+      await this.deps.saveDocsSync?.(signature);
+      if (!prs.length) return false;
+      if ((await this.deps.settings()).mergeDocsSync) {
+        await this.mergeDocs(prs, 'Docs-sync PRs');
+        return true;
+      }
+      const names = prs.map((url) => `${(prSide(url) ?? parsePull(url)?.repo ?? 'PR').toUpperCase()} #${pullNumber(url)}`);
+      await this.say(`${prs.length} docs-sync PR${prs.length === 1 ? '' : 's'} can be merged: ${names.join(', ')}`, 'need-you', [
+        { id: 'docs-merge-all', label: 'Merge all docs PRs', primary: true, op: { type: 'docs-merge', prs } },
+        { id: 'later', label: 'Later', primary: false },
+      ]);
+      await this.record('Docs-sync PRs', 'Proposed docs-sync merges', `${prs.length} asking your review`);
+      return true;
+    } finally {
+      this.docsProposing = false;
+    }
+  }
+
+  /** Merges docs-sync pull requests one by one through the Conductor's docs-sync gate and reports what merged and what was skipped. */
+  private async mergeDocs(prs: string[], saw: string): Promise<string> {
+    const merged: string[] = [];
+    const skipped: string[] = [];
+    for (const url of prs) {
+      const pull = parsePull(url);
+      const name = pull ? `${pull.repo} #${pull.number}` : url;
+      const result = await this.deps.conductor.enqueue({ kind: 'docs-merge', ticketKey: null, payload: { pr: url }, dedupKey: `docs-merge:${url}`, planItemId: null, reason: saw });
+      if (result.state === 'done') merged.push(name);
+      else skipped.push(`${name} (${result.reason ?? result.state})`);
+    }
+    const summary = `merged ${merged.length}, skipped ${skipped.length}`;
+    await this.record(saw, 'Merged docs-sync PRs', `${summary}${skipped.length ? `: ${skipped.join('; ')}` : ''}`);
+    await this.say(`Docs-sync PRs ${summary}.${merged.length ? ` Merged ${merged.join(', ')}.` : ''}${skipped.length ? ` Skipped ${skipped.join('; ')}.` : ''}`, 'info');
+    return summary;
   }
 
   async answer(messageId: string, actionId: string): Promise<DuetMessageRow> {

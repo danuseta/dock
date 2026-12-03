@@ -101,4 +101,20 @@ describe('duet protocol', () => {
     assert.equal(parsed.reply.plan.length, 1);
     assert.equal(parsed.reply.refused.length, 2);
   });
+
+  it('docs-merge is DOCK-confirmed: valid with pull request links, never on a button Duet builds, docs-* ids are kept for DOCK', () => {
+    const docs = 'https://github.com/qonekid/ms-client-dashboard-frontend/pull/1359';
+    assert.deepEqual(validateOp({ type: 'docs-merge', prs: [docs] }), { ok: true, value: { type: 'docs-merge', prs: [docs] } });
+    assert.equal(validateOp({ type: 'docs-merge', prs: [] }).ok, false);
+    assert.equal(validateOp({ type: 'docs-merge', prs: ['https://example.com/pull/1'] }).ok, false);
+    const parsed = parseDuetReply(block({ say: [{ text: 'Docs', level: 'need-you', actions: [
+      { id: 'go', label: 'Merge docs', op: { type: 'docs-merge', prs: [docs] } },
+      { id: 'docs-merge-all', label: 'Merge all docs PRs' },
+    ] }] }));
+    assert.ok(parsed.ok);
+    if (!parsed.ok) return;
+    assert.deepEqual(parsed.reply.say[0].actions, []);
+    assert.match(parsed.reply.refused[0], /put docs-merge in "do"/);
+    assert.match(parsed.reply.refused[1], /kept for DOCK's own buttons/);
+  });
 });

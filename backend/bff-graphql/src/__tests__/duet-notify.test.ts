@@ -56,6 +56,15 @@ describe('Duet notifications', () => {
     assert.deepEqual(readDuetSettings(null), DEFAULT_DUET_SETTINGS);
     assert.deepEqual(readDuetSettings('{"model":"sonnet","discordUserId":"bad"}'), { ...DEFAULT_DUET_SETTINGS, model: 'sonnet' });
     assert.throws(() => validateDuetSettings({ model: 'gpt', effort: 'high', pushNotify: true, discordDm: true }), /model must be/);
-    assert.deepEqual(validateDuetSettings({ model: 'opus', effort: 'max', pushNotify: false, discordDm: true, discordUserId: ' 123456789 ' }), { model: 'opus', effort: 'max', pushNotify: false, discordDm: true, discordUserId: '123456789' });
+    assert.deepEqual(validateDuetSettings({ model: 'opus', effort: 'max', pushNotify: false, discordDm: true, discordUserId: ' 123456789 ' }), { model: 'opus', effort: 'max', pushNotify: false, discordDm: true, discordUserId: '123456789', mergeDocsSync: false });
+  });
+
+  it('"Merge docs-sync PRs without asking" is off unless turned on', () => {
+    assert.equal(DEFAULT_DUET_SETTINGS.mergeDocsSync, false);
+    assert.equal(readDuetSettings('{"mergeDocsSync":"yes"}').mergeDocsSync, false);
+    assert.equal(readDuetSettings('{"mergeDocsSync":true}').mergeDocsSync, true);
+    const base = { model: 'opus', effort: 'high', pushNotify: true, discordDm: false };
+    assert.equal(validateDuetSettings({ ...base, mergeDocsSync: true }).mergeDocsSync, true);
+    assert.throws(() => validateDuetSettings({ ...base, mergeDocsSync: 'on' }), /mergeDocsSync must be true or false/);
   });
 });
