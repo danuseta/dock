@@ -1511,7 +1511,7 @@ export class ChatService {
         forkFrom: session.forkFrom,
         // Every turn of the session runs on that Claude account instead of the machine's active one; a Judge turn is named.
         ...(session.account ? { account: session.account } : {}),
-        ...(session.title.startsWith('Judge-') ? { title: session.title } : {}),
+        ...(session.title.startsWith('Judge-') || session.title.startsWith('Duet-') ? { title: session.title } : {}),
         ...(session.ticketKey && !gm && !session.title.startsWith('Judge-') ? await this.lessonsFile(session.ticketKey).then((file) => (file ? { lessonsFile: file } : {}), () => ({})) : {}),
       };
       if (!caps) return taken;

@@ -295,6 +295,14 @@ test('onTurnEnded fires for every turn end, a cron session and a failed turn inc
   assert.strictEqual(ended.length, 2);
 });
 
+test('a Duet turn carries its session title to the bridge, so the bridge applies the read-only Duet profile', async () => {
+  const { service } = clockedService();
+  const duet = await service.createSession({ title: 'Duet-M-Danu-Seta-W-20261203', origin: 'cron' });
+  await service.sendMessage(duet.id, '# Duet wake', MACHINES);
+  const taken = await service.claim({ wait: 0 }, undefined, 'laptop') as { message: { sessionId: string; title?: string } };
+  assert.deepStrictEqual([taken.message.sessionId, taken.message.title], [duet.id, 'Duet-M-Danu-Seta-W-20261203']);
+});
+
 test('a session opened with a Claude account hands it to the bridge on the claim; one without carries none', async () => {
   const { service } = clockedService();
   const judge = await service.createSession({ title: 'Judge-a3c23286', origin: 'cron', account: ' claude4 ' });
