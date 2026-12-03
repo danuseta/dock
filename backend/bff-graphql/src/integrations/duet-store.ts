@@ -23,6 +23,8 @@ export interface RunnerStore {
   /** True only for the one caller that moved the message from unanswered to answered. */
   claimMessage(id: string, resolved: string): Promise<boolean>;
   releaseMessage(id: string): Promise<unknown>;
+  /** Puts the message back to unanswered with its buttons updated in place. */
+  reopenMessage(id: string, actions: unknown[]): Promise<unknown>;
   recordAction(input: ActionInput & { developer: string }): Promise<unknown>;
   actions(developer: string, take: number, since?: Date): Promise<DuetActionRow[]>;
   actionsDid(developer: string, did: string, since?: Date): Promise<DuetActionRow[]>;
@@ -141,6 +143,10 @@ export class DuetStore implements DuetBusStore, RunnerStore {
 
   releaseMessage(id: string) {
     return this.db.duetMessage.update({ where: { id }, data: { resolved: null } });
+  }
+
+  reopenMessage(id: string, actions: unknown[]) {
+    return this.db.duetMessage.update({ where: { id }, data: { resolved: null, actions: JSON.stringify(actions) } });
   }
 
   async messages(developer: string, take: number) {

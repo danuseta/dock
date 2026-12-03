@@ -471,7 +471,7 @@ const requireWorkspace = () => {
 function messageView(row: DuetMessageRow, seenAt: Date | null): DuetMessageView {
   return {
     id: row.id, role: row.role, level: row.level, text: row.text, at: row.at.toISOString(),
-    actions: readActions(row.actions).map((action) => ({ id: action.id, label: action.label, primary: action.primary === true, href: action.href ?? null })),
+    actions: readActions(row.actions).map((action) => ({ id: action.id, label: action.label, primary: action.primary === true, href: action.href ?? null, done: action.done ?? null })),
     resolved: row.resolved, unseen: row.role === 'duet' && (!seenAt || row.at > seenAt),
   };
 }

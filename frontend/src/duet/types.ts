@@ -37,6 +37,7 @@ export interface MessageAction {
   label: string;
   primary: boolean;
   href: string | null;
+  done?: string | null;
 }
 
 export interface DuetMessage {

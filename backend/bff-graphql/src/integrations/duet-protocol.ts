@@ -27,7 +27,7 @@ export type DuetOp =
   | { type: 'ask'; question: string; choices: string[]; ticketKey: string | null }
   | { type: 'for-lead'; ticketKey: string | null; url: string; text: string };
 
-export interface DuetSayAction { id: string; label: string; primary: boolean; href?: string; op?: DuetOp; ops?: DuetOp[]; decisionId?: string }
+export interface DuetSayAction { id: string; label: string; primary: boolean; href?: string; op?: DuetOp; ops?: DuetOp[]; decisionId?: string; done?: string }
 export interface DuetSay { text: string; level: DuetLevel; actions: DuetSayAction[] }
 
 export interface PlanUpsertOp {
