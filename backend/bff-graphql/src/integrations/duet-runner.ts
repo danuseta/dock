@@ -4,7 +4,7 @@ import { prSide } from './conductor-gates';
 import { isQuiet, type DuetBus, type StoredEvent } from './duet-bus';
 import { DUET_PERMISSION_MODE } from './duet-guard';
 import { applyPlanOps, moveUp, wibDay, wibHour, WIB_OFFSET_MS, type BugTicket, type PlanRow } from './duet-plan';
-import { bootPrompt, retryPrompt, wakePrompt, type PromptFacts } from './duet-prompt';
+import { bootPrompt, failedTurnPrompt, retryPrompt, wakePrompt, type PromptFacts } from './duet-prompt';
 import { parseDuetReply, type DuetOp, type DuetReply, type DuetSayAction } from './duet-protocol';
 import type { DuetSettings } from './duet-settings';
 import type { NotifyInput } from './duet-notify';
@@ -35,6 +35,8 @@ export interface DuetRunnerDeps {
   newestReply(sessionId: string): Promise<{ id: number; text: string } | null>;
   sessionDetail(sessionId: string): Promise<string | null>;
   notify(input: NotifyInput): Promise<unknown>;
+  /** True when the UAT-bug fix flow is on: it sends the QA comment of a UAT BUG ticket to the Task session itself. */
+  uatFixFlow?(): Promise<boolean>;
   newId(): string;
   setTimer(fn: () => void, ms: number): unknown;
   clearTimer(handle: unknown): void;
@@ -63,6 +65,8 @@ const hhmm = (date: Date) => new Date(date.getTime() + WIB_OFFSET_MS).toISOStrin
 const sessionTitle = (developer: string, day: string) => `Duet-${developer.replace(/\s+/g, '-')}-${day.replace(/-/g, '')}`;
 const sha1 = (text: string) => createHash('sha1').update(text).digest('hex');
 const wibMidnight = (now: Date) => new Date(`${wibDay(now)}T00:00:00+07:00`);
+const autoFix = (bug: BugTicket) => bug.signal.startsWith('uat-bug:');
+const fixPrompt = (bug: BugTicket) => `Fix ${bug.key}: ${bug.why}. Read the latest findings, fix them, and report with the usual checkpoint.`;
 const pullNumber = (url: string) => /\/pull\/(\d+)/.exec(url)?.[1] ?? url;
 const counted = (rows: Array<{ result: string }>) => rows.filter((row) => !/^dropped/.test(row.result)).length;
 export const mergeLabel = (op: { ticketKey: string; prs: string[] }) => `Merge ${op.ticketKey}: ${op.prs.map((url) => `${(prSide(url) ?? 'PR').toUpperCase()} #${pullNumber(url)}`).join(', ')}`;
@@ -84,6 +88,9 @@ export class DuetRunner {
   private parseRetries = 0;
   private failRetries = 0;
   private waking = false;
+  private booting: Promise<string | null> | null = null;
+  private bugs = new Map<string, BugTicket>();
+  private readonly refusedTurns = new Set<string>();
   private capSaid: string | null = null;
   private readonly discarded = new Set<string>();
 
@@ -124,7 +131,12 @@ export class DuetRunner {
     return message;
   }
 
-  async ensureSession(): Promise<string | null> {
+  ensureSession(): Promise<string | null> {
+    if (!this.booting) this.booting = this.openSession().finally(() => { this.booting = null; });
+    return this.booting;
+  }
+
+  private async openSession(): Promise<string | null> {
     const session = await this.deps.store.session(this.developer);
     if (!session || session.paused) return null;
     const now = this.deps.now();
@@ -144,7 +156,12 @@ export class DuetRunner {
     const chat = await this.deps.createSession(sessionTitle(this.developer, today), options);
     await this.deps.store.upsertSession(this.developer, { chatSessionId: chat.id, sessionDate: today, handoff, handoffAt: now, lastWakeAt: now });
     if (!(await this.takeTurn())) return chat.id;
-    await this.deps.sendMessage(chat.id, bootPrompt({ handoff, facts, decisions, memory: await this.deps.memory(), today }), options);
+    try {
+      await this.deps.sendMessage(chat.id, bootPrompt({ handoff, facts, decisions, memory: await this.deps.memory(), today }), options);
+    } catch (error) {
+      await this.deps.store.upsertSession(this.developer, { chatSessionId: null });
+      throw error;
+    }
     this.parseRetries = 0;
     this.failRetries = 0;
     await this.handleBugs(facts.bugs);
@@ -200,7 +217,7 @@ export class DuetRunner {
   }
 
   async wake(): Promise<boolean> {
-    if (this.waking) return false;
+    if (this.waking || this.booting) return false;
     this.waking = true;
     try {
       const session = await this.deps.store.session(this.developer);
@@ -241,16 +258,28 @@ export class DuetRunner {
     await this.say(`DOCK stopped a Duet turn that tried ${tool}. Duet may only read; nothing from that turn was applied.`, 'need-you');
   }
 
+  /** A permission or plan request DOCK refused in a Duet turn: a turn that then fails is not a failure to retry. */
+  async refuseRequest(sessionId: string, what: string): Promise<void> {
+    this.refusedTurns.add(sessionId);
+    await this.record('Duet session', `Refused ${what}`, 'Duet sessions run read-only');
+  }
+
   async afterTurn(turn: { sessionId: string; failed: boolean }): Promise<void> {
     const discarded = this.discarded.delete(turn.sessionId);
+    const refused = this.refusedTurns.delete(turn.sessionId);
     const session = await this.deps.store.session(this.developer);
     if (!session || session.paused || session.chatSessionId !== turn.sessionId || discarded) return;
     const options = await this.options();
     if (turn.failed) {
+      if (refused) {
+        this.failRetries = 0;
+        await this.record('Duet session', 'The turn ended after DOCK refused a request', 'not counted as a failure; the next event wakes Duet');
+        return;
+      }
       const detail = (await this.deps.sessionDetail(turn.sessionId).catch(() => null)) || 'the turn failed';
       if (this.failRetries < 1 && (await this.takeTurn())) {
         this.failRetries += 1;
-        await this.deps.sendMessage(turn.sessionId, `DOCK closed your previous turn (${detail}). Continue in short steps and end with the duet block.`, options);
+        await this.deps.sendMessage(turn.sessionId, failedTurnPrompt(detail), options);
         return;
       }
       this.failRetries = 0;
@@ -326,6 +355,13 @@ export class DuetRunner {
         return result.state;
       }
       case 'task': {
+        const bug = by === 'duet' ? this.bugs.get(op.ticketKey.toUpperCase()) : undefined;
+        if (bug && !autoFix(bug)) {
+          if (await this.deps.bus.has(`fix:${bug.signal}`)) return refuse(`${op.ticketKey} only has ${bug.why}: the developer decides on a fix session`);
+          await this.askFix(bug, op);
+          await this.record(saw, `Asked before task ${op.ticketKey}`, `only ${bug.why}`, op.ticketKey);
+          return 'asked';
+        }
         if (counted(await this.recent(`Queued task ${op.ticketKey}`, new Date(now.getTime() - TASK_COOLDOWN_MS)))) {
           return refuse(`a task for ${op.ticketKey} was queued less than ${TASK_COOLDOWN_MS / 60_000} minutes ago`);
         }
@@ -404,13 +440,32 @@ export class DuetRunner {
     if (item) await this.deps.store.savePlan(this.developer, today, moveUp(items, item.id));
   }
 
+  /** A bug signal that is not a Jira UAT BUG: the developer decides whether a fix session opens. */
+  private async askFix(bug: BugTicket, op: Extract<DuetOp, { type: 'task' }>): Promise<void> {
+    const question = `${bug.key}: ${bug.why}. Only a Jira UAT BUG opens a fix session by itself. Open one for ${bug.key}?`;
+    const decision = await this.deps.store.addDecision(this.developer, bug.key, question, ['Open fix session', 'Later']);
+    await this.say(question, 'need-you', [
+      { id: 'choice-1', label: 'Open fix session', primary: true, op: { ...op, fix: true }, decisionId: decision.id },
+      { id: 'later', label: 'Later', primary: false, decisionId: decision.id },
+    ], bug.key);
+    await this.deps.bus.emit({ source: 'Duet', kind: 'duet.fix-asked', ticketKey: bug.key, summary: `Asked the developer before a fix session for ${bug.key}: ${bug.why}`, dedupKey: `fix:${bug.signal}` });
+  }
+
   async handleBugs(bugs: BugTicket[]): Promise<void> {
+    this.bugs = new Map(bugs.map((bug) => [bug.key.toUpperCase(), bug]));
     for (const bug of bugs) {
       const dedupKey = `fix:${bug.signal}`;
       if (await this.deps.bus.has(dedupKey)) continue;
-      const state = await this.runOp({ type: 'task', ticketKey: bug.key, prompt: `Fix ${bug.key}: ${bug.why}. Read the latest findings, fix them, and report with the usual checkpoint.`, fix: true }, 'duet');
+      const op = { type: 'task' as const, ticketKey: bug.key, prompt: fixPrompt(bug), fix: true };
+      if (!autoFix(bug)) {
+        await this.askFix(bug, op);
+        continue;
+      }
+      const viaUatFlow = (await this.deps.uatFixFlow?.().catch(() => false)) === true;
+      const state = viaUatFlow ? 'queued' : await this.runOp(op, 'duet');
       if (!LIVE_STATES.has(state)) continue;
-      await this.deps.bus.emit({ source: 'Duet', kind: 'duet.fix-opened', ticketKey: bug.key, summary: `Opened a fix session for ${bug.key}: ${bug.why}`, dedupKey });
+      if (viaUatFlow) await this.record('Jira UAT BUG', `Left ${bug.key} to the UAT-bug fix flow`, 'it sends the QA comment to the Task session', bug.key);
+      await this.deps.bus.emit({ source: 'Duet', kind: 'duet.fix-opened', ticketKey: bug.key, summary: viaUatFlow ? `The UAT-bug fix flow handles ${bug.key}: ${bug.why}` : `Opened a fix session for ${bug.key}: ${bug.why}`, dedupKey });
       const today = this.today();
       const applied = applyPlanOps(await this.deps.store.planItems(this.developer, today), [{ op: 'upsert', id: null, ticketKey: bug.key, kind: bug.kind, title: `Fix ${bug.key}`, why: bug.why, weight: 'heavy', state: 'queued', after: null, gate: null, mergeOrder: null, mergeText: null }], 'duet', () => this.deps.newId());
       const row = applied.items.find((item) => !item.removed && item.ticketKey === bug.key && item.kind === bug.kind);

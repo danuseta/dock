@@ -36,7 +36,7 @@ End every reply with one fenced block tagged duet holding JSON:
   "seen": ["eventId"] }
 \`\`\`
 Ops in "do" (anything else is refused):
-- task { ticketKey, prompt, fix? } opens or messages the ticket's Task session
+- task { ticketKey, prompt, fix? } opens or messages the ticket's Task session; for a bug signal other than a Jira UAT BUG (a local QA REVISION, an impact hit) DOCK asks the developer first
 - qa { ticketKey, prs? } runs local QA
 - merge { ticketKey, prs, dependsOn? } asks the developer first when ask-before-merge is on
 - status { ticketKey, target: "UAT MERGED"|"UAT CHECK"|"Ready for Production" }
@@ -118,7 +118,8 @@ export function bootPrompt(input: { handoff: string | null; facts: PromptFacts; 
 export function wakePrompt(input: { lines: string[]; facts: PromptFacts; conductor: string | null; evening?: boolean }): string {
   const tail = [
     input.evening ? 'It is after 17:00 WIB: also write the day summary (done, held, waiting on others) as one say item starting with "Day summary:".' : '',
-    'Reply with the duet block only for what changed. Follow the reply protocol from your first turn.',
+    'Reply with the duet block only for what changed.',
+    DUET_PROTOCOL,
   ].filter(Boolean).join('\n\n');
   return withData('# Duet wake', [
     section('Events since your last turn', input.lines.length ? input.lines : ['none (woken by a reminder or the developer)']),
@@ -129,4 +130,6 @@ export function wakePrompt(input: { lines: string[]; facts: PromptFacts; conduct
   ], tail);
 }
 
-export const retryPrompt = (error: string) => `Your last reply had no valid duet block: ${error}. Resend only the block.`;
+export const retryPrompt = (error: string) => fit(`Your last reply had no valid duet block: ${error.slice(0, 500)}. Resend only the block.\n\n${DUET_PROTOCOL}`);
+
+export const failedTurnPrompt = (detail: string) => fit(`DOCK closed your previous turn (${detail.slice(0, 500)}). Continue in short steps and end with the duet block.\n\n${DUET_PROTOCOL}`);

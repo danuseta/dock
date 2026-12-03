@@ -38,6 +38,7 @@ import { DuetSources } from './duet-sources';
 import { duetStore, type DuetMessageRow } from './duet-store';
 import { impactCheck, recentImpactHits } from './impact-check';
 import { discordApiBase } from './mock-base';
+import { UAT_BUG_FIX_KEY, readUatBugFix } from './ops-rules';
 import { OrchestratorInputError, orchestratorService } from './orchestrator';
 import { pushService } from './push';
 import { createJiraHttp, JiraSprintClient } from './jira-sprint';
@@ -280,7 +281,7 @@ export const duetRunner = new DuetRunner({
   settings: readSettings,
   memory: async () => readMemory(await setting(DUET_MEMORY_KEY)),
   facts,
-  createSession: (title, options) => chatService.createSession({ title, origin: 'cron', options }),
+  createSession: (title, options) => chatService.createSession({ title, machine: 'workspace', origin: 'cron', options }),
   sendMessage: async (sessionId, text, options) => chatService.sendMessage(sessionId, text, await orchestratorService.machines(), { cronSlot: false, options }),
   busy: async (sessionId) => (await storage.countChatMessagesInState(sessionId, ['draft', 'queued', 'held', 'steer', 'taken'])) > 0,
   newestReply: async (sessionId) => {
@@ -289,6 +290,7 @@ export const duetRunner = new DuetRunner({
   },
   sessionDetail: async (sessionId) => (await storage.getChatSession(sessionId))?.statusDetail ?? null,
   notify: (input) => duetNotify.notify(input),
+  uatFixFlow: async () => readUatBugFix(await setting(UAT_BUG_FIX_KEY)).enabled,
   newId: () => randomUUID(),
   setTimer: (fn, ms) => setTimeout(fn, ms).unref(),
   clearTimer: (handle) => clearTimeout(handle as NodeJS.Timeout),
@@ -636,7 +638,7 @@ export function startDuet(): void {
     title: async (sessionId) => (await storage.getChatSession(sessionId).catch(() => null))?.title ?? null,
     refused: (sessionId, what, stopped) => (stopped
       ? duetRunner.discardTurn(sessionId, what)
-      : recordAction({ source: 'Duet', saw: 'Duet session', did: `Refused ${what}`, result: 'Duet sessions run read-only' })),
+      : duetRunner.refuseRequest(sessionId, what)),
     refuseAsk: () => new OrchestratorInputError('Duet sessions are read-only: DOCK refuses every permission and plan request'),
   });
   const turnEndedBefore = chatService.onTurnEnded;
