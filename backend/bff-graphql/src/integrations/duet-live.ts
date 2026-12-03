@@ -280,7 +280,7 @@ export const duetRunner = new DuetRunner({
   settings: readSettings,
   memory: async () => readMemory(await setting(DUET_MEMORY_KEY)),
   facts,
-  createSession: (title, options) => chatService.createSession({ title, origin: 'cron', options }),
+  createSession: (title, options) => chatService.createSession({ title, machine: 'workspace', origin: 'cron', options }),
   sendMessage: async (sessionId, text, options) => chatService.sendMessage(sessionId, text, await orchestratorService.machines(), { cronSlot: false, options }),
   busy: async (sessionId) => (await storage.countChatMessagesInState(sessionId, ['draft', 'queued', 'held', 'steer', 'taken'])) > 0,
   newestReply: async (sessionId) => {
