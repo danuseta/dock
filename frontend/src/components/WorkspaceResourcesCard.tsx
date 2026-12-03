@@ -82,7 +82,7 @@ export const WorkspaceResourcesCard: React.FC<{ className?: string; onTicketClic
           <p className={head}>CPU</p>
           <p className="mt-1 font-mono text-[0.95rem] font-bold tabular-nums">{cpu.percent == null ? '-' : `${Math.round(cpu.percent)} %`}</p>
           {cpu.percent != null && <Bar percent={Math.min(100, Math.round(cpu.percent))} tight={cpu.percent > 93} label="CPU used" />}
-          <p className="mt-2 text-[0.7rem] text-muted-foreground">Load {cpu.load1 ?? '-'}{cpu.limit ? ` · limit ${cpu.limit} CPU` : ''}</p>
+          <p className="mt-2 text-[0.7rem] text-muted-foreground">{cpu.limit ? `${cpu.percent == null ? '-' : Math.round((cpu.percent / 100) * cpu.limit * 10) / 10} / ${cpu.limit} cores busy` : `Load ${cpu.load1 ?? '-'}`}</p>
         </div>
         <div className={metric}>
           <p className={head}>Disk</p>

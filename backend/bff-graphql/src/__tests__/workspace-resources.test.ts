@@ -4,9 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
-  ResourcesInputError, SAMPLES_KEPT, WorkspaceResources, cpuLimit, keyValues, loadOne, memoryMax, nodeFiles, parseStat, processKind, vmRss, worktreeOf,
+  ResourcesInputError, SAMPLES_KEPT, WorkspaceResources, cpuLimit, keyValues, loadOne, memAvailable, memoryMax, nodeFiles, parseStat, processKind, vmRss, worktreeOf,
   type ResourcesDeps,
 } from '../integrations/workspace-resources';
+import { machineHold, machineSample } from '../integrations/conductor';
+import { DEFAULT_LIMITS } from '../integrations/conductor-limits';
 
 const GB = 1024 ** 3;
 const SELF = 900;
@@ -122,6 +124,34 @@ test('CPU percent is the usage delta between two reads against the CPU limit', a
   tick(5000);
   fs.writeFileSync(path.join(dirs.cgroup, 'cpu.stat'), `usage_usec ${1000000 + 15_000_000}\n`);
   assert.equal((await resources.sample()).cpu.percent, 50);
+});
+
+test('the Conductor reads the workspace cgroup, not the host load in /proc/loadavg', async () => {
+  const dirs = fixture();
+  fs.writeFileSync(path.join(dirs.proc, 'loadavg'), '21.04 20.30 19.80 1/2400 999\n');
+  fs.writeFileSync(path.join(dirs.cgroup, 'memory.current'), String(7 * GB));
+  const { resources, tick } = reader(dirs);
+  const extra = { cgroup: true, memAvailable: 28 * GB, mongoUp: true, redisUp: true, at: 0 };
+  const first = machineSample(await resources.sample(), extra);
+  assert.deepEqual([first.load1, first.cpuBusy, first.cpuCores], [null, null, 6]);
+  assert.equal(machineHold(DEFAULT_LIMITS, first), null);
+  tick(30_000);
+  fs.writeFileSync(path.join(dirs.cgroup, 'cpu.stat'), `usage_usec ${1000000 + 5_400_000}\n`);
+  const idle = machineSample(await resources.sample(), extra);
+  assert.equal(idle.cpuBusy, 0.2);
+  assert.equal(idle.freeRamGb, 5);
+  assert.equal(machineHold(DEFAULT_LIMITS, idle), null, 'host load 21 and 5 GB free under 12 GB hold nothing');
+  tick(30_000);
+  fs.writeFileSync(path.join(dirs.cgroup, 'cpu.stat'), `usage_usec ${6_400_000 + 174_000_000}\n`);
+  assert.equal(machineHold(DEFAULT_LIMITS, machineSample(await resources.sample(), extra)), 'CPU 5.8/6 cores ≥ 5.4');
+});
+
+test('without a cgroup the Conductor falls back to the load and MemAvailable', async () => {
+  const sample = machineSample({ cpu: { percent: null, limit: null, load1: 21 }, memory: { current: 0, max: null } }, { cgroup: false, memAvailable: memAvailable('MemTotal:       65536000 kB\nMemAvailable:    1048576 kB\n'), mongoUp: true, redisUp: true, at: 0 });
+  assert.equal(sample.load1, 21);
+  assert.equal(sample.freeRamGb, 1);
+  assert.equal(machineHold(DEFAULT_LIMITS, sample), 'load 21 ≥ 15');
+  assert.equal(memAvailable('MemTotal: 1 kB\n'), null);
 });
 
 test('the ring buffer keeps the last 180 memory samples', async () => {

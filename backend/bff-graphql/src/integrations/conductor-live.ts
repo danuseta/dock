@@ -4,7 +4,7 @@ import { JiraAPI } from '../datasources/JiraAPI';
 import { dockMode } from '../mode';
 import { StorageService } from '../storage/service';
 import { chatService } from './chat';
-import { Conductor, type MachineSample, type SessionLite, type StoredJob, resumePrompt, staleApproval } from './conductor';
+import { Conductor, type MachineSample, type SessionLite, type StoredJob, cpuGate, machineSample, resumePrompt, staleApproval } from './conductor';
 import { ConductorGates } from './conductor-gates';
 import { LIMITS_KEY, readLimits, type ConductorLimits } from './conductor-limits';
 import { conductorStore, duetActive } from './conductor-store';
@@ -16,7 +16,8 @@ import { STATUS_AFTER_MERGE_KEY, readStatusAfterMerge } from './ops-rules';
 import { orchestratorService } from './orchestrator';
 import { orchestratorCron } from './orchestrator-cron-live';
 import type { QaRun } from './qa-local';
-import { workspaceResources } from './workspace-resources-live';
+import { memAvailable, nodeFiles } from './workspace-resources';
+import { cgroupRoot, procRoot, workspaceResources } from './workspace-resources-live';
 
 const storage = new StorageService();
 const github = new GitHubAPI();
@@ -26,7 +27,6 @@ const ACTIVE_TTL_MS = 10_000;
 const GATE_TTL_MS = 3_000;
 const INTERRUPTED_MS = 10 * 60 * 1000;
 const LOAD_CLEAR_MARGIN = 2;
-const GB = 1024 ** 3;
 
 const probe = (port: number) => new Promise<boolean>((resolve) => {
   const socket = net.connect({ host: '127.0.0.1', port });
@@ -40,15 +40,14 @@ let cachedSample: MachineSample | null = null;
 let sampling: Promise<MachineSample> | null = null;
 async function readSample(): Promise<MachineSample> {
   const view = await workspaceResources.view().catch(() => null);
-  const max = view?.memory.max ?? null;
   const [mongoUp, redisUp] = await Promise.all([probe(27017), probe(6379)]);
-  return {
-    load1: view?.cpu.load1 ?? null,
-    freeRamGb: view && max !== null ? Math.max(0, max - view.memory.current) / GB : null,
+  return machineSample(view, {
+    cgroup: nodeFiles.read(`${cgroupRoot}/cpu.stat`) !== null,
+    memAvailable: memAvailable(nodeFiles.read(`${procRoot}/meminfo`)),
     mongoUp,
     redisUp,
     at: Date.now(),
-  };
+  });
 }
 const sample = (): Promise<MachineSample> => {
   if (cachedSample && Date.now() - cachedSample.at < SAMPLE_TTL_MS) return Promise.resolve(cachedSample);
@@ -247,8 +246,8 @@ let loadHigh = false;
 let servicesDown: string | null = null;
 
 /**
- * The machine ear: running jobs a restart cut off fail at start, then every 30 s a sample, a quiet load event when the load
- * crosses the limit (it clears only under the limit minus 2), service events on a change, closed turns resumed and a pump.
+ * The machine ear: running jobs a restart cut off fail at start, then every 30 s a sample, a quiet load event when the CPU
+ * crosses its ceiling (it clears only under the ceiling minus 2, or a quarter of it in a small cgroup), service events on a change, closed turns resumed and a pump.
  */
 export function startConductor(): void {
   if (timer) return;
@@ -262,12 +261,14 @@ export function startConductor(): void {
       if (!(await conductorActive())) return;
       await interrupted();
       const reading = await sample();
-      const { maxLoad } = await conductor.limits();
-      const high = reading.load1 === null ? loadHigh : loadHigh ? reading.load1 >= maxLoad - LOAD_CLEAR_MARGIN : reading.load1 >= maxLoad;
-      if (high !== loadHigh) {
+      const cpu = cpuGate(await conductor.limits(), reading);
+      const margin = cpu ? Math.min(LOAD_CLEAR_MARGIN, cpu.ceiling / 4) : 0;
+      const high = cpu === null ? loadHigh : loadHigh ? cpu.value >= cpu.ceiling - margin : cpu.value >= cpu.ceiling;
+      const label = cpu?.cgroup ? 'CPU cores busy' : 'Load';
+      if (cpu && high !== loadHigh) {
         await conductor.emitEvent(high
-          ? { source: 'Machine', kind: 'machine.load-high', summary: `Load ${reading.load1} ≥ ${maxLoad}: new work waits`, dedupKey: `load-high:${reading.at}`, payload: { quiet: true } }
-          : { source: 'Machine', kind: 'machine.load-ok', summary: `Load back under ${maxLoad - LOAD_CLEAR_MARGIN}`, dedupKey: `load-ok:${reading.at}`, payload: { quiet: true } });
+          ? { source: 'Machine', kind: 'machine.load-high', summary: `${label} ${cpu.value} ≥ ${cpu.ceiling}: new work waits`, dedupKey: `load-high:${reading.at}`, payload: { quiet: true } }
+          : { source: 'Machine', kind: 'machine.load-ok', summary: `${label} back under ${Math.round((cpu.ceiling - margin) * 10) / 10}`, dedupKey: `load-ok:${reading.at}`, payload: { quiet: true } });
         loadHigh = high;
       }
       const down = [reading.mongoUp === false ? 'Mongo' : null, reading.redisUp === false ? 'Redis' : null].filter(Boolean).join(' and ') || null;
