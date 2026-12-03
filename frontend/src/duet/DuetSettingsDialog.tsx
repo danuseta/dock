@@ -27,6 +27,7 @@ const label = 'mb-1.5 block text-sm font-medium';
 export const DuetSettingsDialog: React.FC<{ open: boolean; agent: DuetAgentInfo | undefined; onClose: () => void; onSaved: () => void }> = ({ open, agent, onClose, onSaved }) => {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [portal, setPortal] = useState<HTMLDivElement | null>(null);
   const [saveSettings, settingsState] = useMutation(SET_DUET_SETTINGS);
   const [saveLimits, limitsState] = useMutation(SET_CONDUCTOR_LIMITS);
   const saving = settingsState.loading || limitsState.loading;
@@ -63,29 +64,31 @@ export const DuetSettingsDialog: React.FC<{ open: boolean; agent: DuetAgentInfo 
 
   return (
     <Dialog open={open} onClose={onClose} labelledBy="duet-settings-title" describedBy="duet-settings-description">
-      <Card className="max-h-[calc(100dvh-2rem)] w-[min(500px,calc(100vw-2rem))] overflow-y-auto p-0 shadow-card">
-        <div className="flex items-start justify-between gap-4 border-b border-border p-5">
-          <div><h2 id="duet-settings-title" className="text-balance font-display text-xl font-bold">Duet settings</h2><p id="duet-settings-description" className="mt-1 text-pretty text-sm text-muted-foreground">How much Duet may run at once, when it asks you first and how it reaches you. The Conductor applies the smaller of these limits and the cron limit.</p></div>
-          <IconButton variant="ghost" aria-label="Close Duet settings" onClick={onClose}><X size={18} aria-hidden="true" /></IconButton>
-        </div>
-        {!draft && <p className="p-5 text-sm text-muted-foreground" role="status">Loading the settings…</p>}
-        {draft && (
-          <div className="flex flex-col gap-4 p-5">
-            <label><span className={label}>Model</span><Select value={draft.model} onValueChange={(model) => patch({ model })} aria-label="Model" options={options(['sonnet', 'opus'])} /></label>
-            <label><span className={label}>Effort</span><Select value={draft.effort} onValueChange={(effort) => patch({ effort })} aria-label="Effort" options={options(['medium', 'high', 'max'])} /></label>
-            <label><span className={label}>Heavy sessions at once</span><Select value={draft.heavy} onValueChange={(heavy) => patch({ heavy })} aria-label="Heavy sessions at once" options={options(['1', '2', '3'])} /></label>
-            <label><span className={label}>QA sandboxes</span><Select value={draft.qaSandboxes} onValueChange={(qaSandboxes) => patch({ qaSandboxes })} aria-label="QA sandboxes" options={options(['1', '2'])} /></label>
-            <label><span className={label}>Start new work only under load</span><Input type="number" min={1} step="any" value={draft.maxLoad} onChange={(event) => patch({ maxLoad: event.target.value })} /></label>
-            <label><span className={label}>Keep free RAM (GB)</span><Input type="number" min={0} step="any" value={draft.minFreeRamGb} onChange={(event) => patch({ minFreeRamGb: event.target.value })} /></label>
-            <label className="flex items-center gap-3 text-sm"><Checkbox checked={draft.askBeforeMerge} onChange={(event) => patch({ askBeforeMerge: event.target.checked })} />Ask me before merging</label>
-            <label className="flex items-center gap-3 text-sm"><Checkbox checked={draft.pushNotify} onChange={(event) => patch({ pushNotify: event.target.checked })} /><Bell size={14} aria-hidden="true" />DOCK push</label>
-            <label className="flex items-center gap-3 text-sm"><Checkbox checked={draft.discordDm} onChange={(event) => patch({ discordDm: event.target.checked })} /><MessagesSquare size={14} aria-hidden="true" />Discord DM</label>
-            {draft.discordDm && <label><span className={label}>Discord user id</span><Input value={draft.discordUserId} onChange={(event) => patch({ discordUserId: event.target.value })} placeholder="Your Discord user id" /></label>}
-            {error && <p className="text-sm text-status-conflict" role="alert">{error}</p>}
-            <div className="flex justify-end gap-2 border-t border-border pt-4"><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={saving || invalid} onClick={() => void save()}>{saving ? 'Saving…' : 'Save'}</Button></div>
+      <div ref={setPortal}>
+        <Card className="max-h-[calc(100dvh-2rem)] w-[min(500px,calc(100vw-2rem))] overflow-y-auto p-0 shadow-card">
+          <div className="flex items-start justify-between gap-4 border-b border-border p-5">
+            <div><h2 id="duet-settings-title" className="text-balance font-display text-xl font-bold">Duet settings</h2><p id="duet-settings-description" className="mt-1 text-pretty text-sm text-muted-foreground">How much Duet may run at once, when it asks you first and how it reaches you. The Conductor applies the smaller of these limits and the cron limit.</p></div>
+            <IconButton variant="ghost" aria-label="Close Duet settings" onClick={onClose}><X size={18} aria-hidden="true" /></IconButton>
           </div>
-        )}
-      </Card>
+          {!draft && <p className="p-5 text-sm text-muted-foreground" role="status">Loading the settings…</p>}
+          {draft && (
+            <div className="flex flex-col gap-4 p-5">
+              <label><span className={label}>Model</span><Select value={draft.model} onValueChange={(model) => patch({ model })} aria-label="Model" options={options(['sonnet', 'opus'])} container={portal} /></label>
+              <label><span className={label}>Effort</span><Select value={draft.effort} onValueChange={(effort) => patch({ effort })} aria-label="Effort" options={options(['medium', 'high', 'max'])} container={portal} /></label>
+              <label><span className={label}>Heavy sessions at once</span><Select value={draft.heavy} onValueChange={(heavy) => patch({ heavy })} aria-label="Heavy sessions at once" options={options(['1', '2', '3'])} container={portal} /></label>
+              <label><span className={label}>QA sandboxes</span><Select value={draft.qaSandboxes} onValueChange={(qaSandboxes) => patch({ qaSandboxes })} aria-label="QA sandboxes" options={options(['1', '2'])} container={portal} /></label>
+              <label><span className={label}>Start new work only under load</span><Input type="number" min={1} step="any" value={draft.maxLoad} onChange={(event) => patch({ maxLoad: event.target.value })} /></label>
+              <label><span className={label}>Keep free RAM (GB)</span><Input type="number" min={0} step="any" value={draft.minFreeRamGb} onChange={(event) => patch({ minFreeRamGb: event.target.value })} /></label>
+              <label className="flex items-center gap-3 text-sm"><Checkbox checked={draft.askBeforeMerge} onChange={(event) => patch({ askBeforeMerge: event.target.checked })} />Ask me before merging</label>
+              <label className="flex items-center gap-3 text-sm"><Checkbox checked={draft.pushNotify} onChange={(event) => patch({ pushNotify: event.target.checked })} /><Bell size={14} aria-hidden="true" />DOCK push</label>
+              <label className="flex items-center gap-3 text-sm"><Checkbox checked={draft.discordDm} onChange={(event) => patch({ discordDm: event.target.checked })} /><MessagesSquare size={14} aria-hidden="true" />Discord DM</label>
+              {draft.discordDm && <label><span className={label}>Discord user id</span><Input value={draft.discordUserId} onChange={(event) => patch({ discordUserId: event.target.value })} placeholder="Your Discord user id" /></label>}
+              {error && <p className="text-sm text-status-conflict" role="alert">{error}</p>}
+              <div className="flex justify-end gap-2 border-t border-border pt-4"><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={saving || invalid} onClick={() => void save()}>{saving ? 'Saving…' : 'Save'}</Button></div>
+            </div>
+          )}
+        </Card>
+      </div>
     </Dialog>
   );
 };
