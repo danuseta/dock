@@ -6,7 +6,7 @@ import { GET_DUET_AGENT } from '../graphql/queries';
 import { SET_CONDUCTOR_LIMITS, SET_DUET_SETTINGS } from '../graphql/mutations';
 import type { DuetAgentInfo } from './types';
 
-interface Draft { model: string; effort: string; heavy: string; qaSandboxes: string; maxLoad: string; minFreeRamGb: string; askBeforeMerge: boolean; pushNotify: boolean; discordDm: boolean; discordUserId: string }
+interface Draft { model: string; effort: string; heavy: string; qaSandboxes: string; maxLoad: string; minFreeRamGb: string; askBeforeMerge: boolean; pushNotify: boolean; discordDm: boolean; discordUserId: string; mergeDocsSync: boolean }
 
 const draftOf = (agent: DuetAgentInfo): Draft => ({
   model: agent.settings.model,
@@ -19,6 +19,7 @@ const draftOf = (agent: DuetAgentInfo): Draft => ({
   pushNotify: agent.settings.pushNotify,
   discordDm: agent.settings.discordDm,
   discordUserId: agent.settings.discordUserId ?? '',
+  mergeDocsSync: agent.settings.mergeDocsSync,
 });
 
 const options = (values: string[]) => values.map((value) => ({ value, label: value }));
@@ -54,7 +55,7 @@ export const DuetSettingsDialog: React.FC<{ open: boolean; agent: DuetAgentInfo 
     setError(null);
     try {
       await saveLimits({ variables: { input: { heavy: Number(draft.heavy), qaSandboxes: Number(draft.qaSandboxes), maxLoad, minFreeRamGb, askBeforeMerge: draft.askBeforeMerge, mergeMethod: agent.limits.mergeMethod } } });
-      await saveSettings({ variables: { input: { model: draft.model, effort: draft.effort, pushNotify: draft.pushNotify, discordDm: draft.discordDm, discordUserId: draft.discordUserId.trim() || null } }, refetchQueries: [{ query: GET_DUET_AGENT }], awaitRefetchQueries: true });
+      await saveSettings({ variables: { input: { model: draft.model, effort: draft.effort, pushNotify: draft.pushNotify, discordDm: draft.discordDm, discordUserId: draft.discordUserId.trim() || null, mergeDocsSync: draft.mergeDocsSync } }, refetchQueries: [{ query: GET_DUET_AGENT }], awaitRefetchQueries: true });
       onSaved();
       onClose();
     } catch (failure) {
@@ -80,6 +81,7 @@ export const DuetSettingsDialog: React.FC<{ open: boolean; agent: DuetAgentInfo 
               <label><span className={label}>Start new work only under load</span><Input type="number" min={1} step="any" value={draft.maxLoad} onChange={(event) => patch({ maxLoad: event.target.value })} /></label>
               <label><span className={label}>Keep free RAM (GB)</span><Input type="number" min={0} step="any" value={draft.minFreeRamGb} onChange={(event) => patch({ minFreeRamGb: event.target.value })} /></label>
               <label className="flex items-center gap-3 text-sm"><Checkbox checked={draft.askBeforeMerge} onChange={(event) => patch({ askBeforeMerge: event.target.checked })} />Ask me before merging</label>
+              <label className="flex items-center gap-3 text-sm"><Checkbox checked={draft.mergeDocsSync} onChange={(event) => patch({ mergeDocsSync: event.target.checked })} />Merge docs-sync PRs without asking</label>
               <label className="flex items-center gap-3 text-sm"><Checkbox checked={draft.pushNotify} onChange={(event) => patch({ pushNotify: event.target.checked })} /><Bell size={14} aria-hidden="true" />DOCK push</label>
               <label className="flex items-center gap-3 text-sm"><Checkbox checked={draft.discordDm} onChange={(event) => patch({ discordDm: event.target.checked })} /><MessagesSquare size={14} aria-hidden="true" />Discord DM</label>
               {draft.discordDm && <label><span className={label}>Discord user id</span><Input value={draft.discordUserId} onChange={(event) => patch({ discordUserId: event.target.value })} placeholder="Your Discord user id" /></label>}
