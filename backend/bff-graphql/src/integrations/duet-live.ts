@@ -26,7 +26,7 @@ import { DuetGuess, stripHtml } from './duet-guess';
 import { guardDuetChat } from './duet-guard';
 import { DuetNotify } from './duet-notify';
 import {
-  applyPlanOps, buggedTickets, isClosed, mergeOrder, moveItem, wibDay, workableToday,
+  applyPlanOps, buggedTickets, findContract, isClosed, isPastDev, mergeOrder, moveItem, openBlockers, ticketOrEpicContract, wibDay, workableToday,
   type MergeTicket, type PlanRow, type PlanTicket, type QaLite,
 } from './duet-plan';
 import { DUET_AUTHORITY, DUET_EVENTS, DUET_GATES, DUET_PROMPT, DUET_PROMPT_VERSION } from './duet-prompt';
@@ -110,6 +110,46 @@ async function contractPage(sprint: string | null | undefined): Promise<string |
   return id;
 }
 
+const LINK_FIELDS = 'parent,description,comment,customfield_10330,customfield_10331,customfield_10332,customfield_10333,customfield_10337,customfield_10340,customfield_10341';
+const issueContracts = new Map<string, { id: string | null; parent: string | null; at: number }>();
+async function issueContract(key: string): Promise<{ id: string | null; parent: string | null }> {
+  const known = issueContracts.get(key);
+  if (known && Date.now() - known.at < CONTRACT_TTL_MS) return known;
+  const found: { id: string | null; parent: string | null } = { id: null, parent: null };
+  try {
+    const credentials = await jiraCredentials();
+    if (credentials) {
+      const http = createJiraHttp(credentials);
+      const client = confluenceFrom(credentials);
+      const [issue, remote] = await Promise.all([
+        http.get(`/rest/api/3/issue/${encodeURIComponent(key)}`, { fields: LINK_FIELDS }).catch(() => null),
+        http.get(`/rest/api/3/issue/${encodeURIComponent(key)}/remotelink`).catch(() => null),
+      ]);
+      found.parent = typeof issue?.fields?.parent?.key === 'string' ? issue.fields.parent.key : null;
+      found.id = await findContract(key, JSON.stringify([issue?.fields ?? null, remote]), { page: (id) => client.page(id), search: (cql) => client.search(cql) });
+    }
+  } catch {
+    found.id = null;
+  }
+  issueContracts.set(key, { ...found, at: Date.now() });
+  return found;
+}
+
+async function contractFor(ticket: { key: string; sprintName?: string | null } | null | undefined): Promise<string | null> {
+  if (!ticket?.key) return null;
+  return (await ticketOrEpicContract(ticket.key, issueContract)) ?? (await contractPage(ticket.sprintName));
+}
+
+const blockerStatuses = new Map<string, { status: string | null; at: number }>();
+async function blockerStatus(keys: string[]): Promise<Map<string, string | null>> {
+  const stale = [...new Set(keys)].filter((key) => Date.now() - (blockerStatuses.get(key)?.at ?? 0) > TICKETS_TTL_MS);
+  if (stale.length) {
+    const fetched = await jiraClient().then((client) => client?.statusesOf(stale) ?? null).catch(() => null);
+    if (fetched) for (const key of stale) blockerStatuses.set(key, { status: fetched.get(key) ?? null, at: Date.now() });
+  }
+  return new Map(keys.map((key) => [key, blockerStatuses.get(key)?.status ?? null]));
+}
+
 async function jiraClient(): Promise<JiraSprintClient | null> {
   const credentials = await jiraCredentials();
   return credentials ? new JiraSprintClient(createJiraHttp(credentials)) : null;
@@ -143,17 +183,19 @@ const planLine = (item: PlanRow) => `[${item.id}] ${item.position + 1}. ${item.k
 
 async function planTickets(): Promise<{ rows: any[]; plan: PlanTicket[]; waits: Map<string, string> }> {
   const rows = (await myTickets()).filter((ticket) => !isClosed(ticket.status));
-  const statusOf = new Map(rows.map((ticket) => [ticket.key, ticket.status]));
+  const own = new Map(rows.map((ticket) => [ticket.key, ticket.status]));
+  const fetched = await blockerStatus(rows.flatMap(blockedByKeys).filter((key) => !own.has(key)));
+  const statusOf = (key: string) => own.get(key) ?? fetched.get(key) ?? null;
   const waits = new Map<string, string>();
   const plan: PlanTicket[] = [];
   for (const ticket of rows) {
-    const blockedBy = blockedByKeys(ticket).filter((key) => !/uat|ready|done|rfp/i.test(String(statusOf.get(key) ?? '')));
+    const blockedBy = openBlockers(blockedByKeys(ticket), statusOf);
     for (const key of blockedBy) {
       if (waits.has(key)) continue;
       const open = ((await github.cachedPullRequestsForTicket(key).catch(() => null)) ?? []).filter((pr) => pr.status === 'open' || pr.status === 'draft');
       waits.set(key, open.length ? `waits ${open.map((pr) => `${(prSide(pr.url) ?? pr.repo).toUpperCase()} #${pr.number}`).join(', ')}` : `waits ${key}`);
     }
-    plan.push({ key: ticket.key, title: ticket.title, status: ticket.status, sprintState: ticket.sprintState, acceptanceCriteria: ticket.acceptanceCriteria, blockedBy, contract: !!(await contractPage(ticket.sprintName)) });
+    plan.push({ key: ticket.key, title: ticket.title, status: ticket.status, sprintState: ticket.sprintState, acceptanceCriteria: ticket.acceptanceCriteria, blockedBy, contract: isPastDev(ticket.status) || !!(await contractFor(ticket)) });
   }
   return { rows, plan, waits };
 }
@@ -327,8 +369,8 @@ const duetGuess = new DuetGuess({
   acText: async (key) => (await jiraAPI.getTicket(key))?.acceptanceCriteria ?? null,
   contractText: async (key, ref) => {
     const id = /pages\/(\d+)/.exec(ref)?.[1] ?? /^\d+$/.exec(ref.trim())?.[0];
-    const sprint = (await myTickets()).find((row) => row.key === key)?.sprintName ?? (await jiraAPI.getTicket(key).catch(() => null))?.sprintName;
-    if (!id || id !== (await contractPage(sprint))) return null;
+    const ticket = (await myTickets()).find((row) => row.key === key) ?? (await jiraAPI.getTicket(key).catch(() => null));
+    if (!id || ![await contractFor(ticket), await contractPage(ticket?.sprintName)].includes(id)) return null;
     const credentials = await jiraCredentials();
     const body = credentials && id ? await confluenceFrom(credentials).pageBody(id) : null;
     return body ? { text: stripHtml(body.storage), id: body.page.id, version: body.page.version, title: body.page.title } : null;

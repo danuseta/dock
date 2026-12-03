@@ -31,12 +31,17 @@ export const DuetSettingsDialog: React.FC<{ open: boolean; agent: DuetAgentInfo 
   const [saveLimits, limitsState] = useMutation(SET_CONDUCTOR_LIMITS);
   const saving = settingsState.loading || limitsState.loading;
 
+  const loaded = Boolean(agent);
   useEffect(() => {
-    if (open && agent) {
-      setDraft(draftOf(agent));
+    if (!open) {
+      setDraft(null);
+      return;
+    }
+    if (agent) {
+      setDraft((current) => current ?? draftOf(agent));
       setError(null);
     }
-  }, [open, agent]);
+  }, [open, loaded]);
 
   const patch = (change: Partial<Draft>) => setDraft((current) => (current ? { ...current, ...change } : current));
   const maxLoad = Number(draft?.maxLoad);
