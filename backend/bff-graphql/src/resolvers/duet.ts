@@ -9,6 +9,9 @@ export interface DuetFacade {
   actions(limit?: number | null): Promise<unknown[]>;
   events(limit?: number | null): Promise<unknown[]>;
   agentInfo(): Promise<unknown>;
+  progress(): Promise<unknown>;
+  health(): Promise<unknown>;
+  activity(kind: string): Promise<boolean>;
   start(): Promise<unknown>;
   setPaused(paused: boolean): Promise<unknown>;
   setSettings(input: unknown): Promise<unknown>;
@@ -72,6 +75,10 @@ export function createDuetResolvers(deps: DuetResolverDeps) {
       duetActions: async (_: unknown, { limit }: { limit?: number | null }) => (workspace() ? deps.duet().actions(limit ?? null).catch(inputError) : []),
       duetEvents: async (_: unknown, { limit }: { limit?: number | null }) => (workspace() ? deps.duet().events(limit ?? null).catch(inputError) : []),
       duetAgent: async () => run(() => deps.duet().agentInfo()),
+      duetProgress: async () => (workspace()
+        ? deps.duet().progress().catch(inputError)
+        : { date: today(), sprint: null, deadline: null, total: 0, done: 0, running: 0, todo: 0, waiting: 0, percent: 0, tickets: [] }),
+      duetHealth: async () => (workspace() ? deps.duet().health().catch(inputError) : { ok: false, problems: [DUET_WORKSPACE_ONLY] }),
       conductorStatus: async () => run(() => deps.conductor().status()),
     },
     Mutation: {
@@ -81,6 +88,7 @@ export function createDuetResolvers(deps: DuetResolverDeps) {
       sendDuetMessage: async (_: unknown, { text }: { text: string }) => run(() => deps.duet().send(text)),
       answerDuet: async (_: unknown, { messageId, actionId }: { messageId: string; actionId: string }) => run(() => deps.duet().answer(messageId, actionId)),
       markDuetSeen: async () => run(() => deps.duet().markSeen()),
+      duetActivity: async (_: unknown, { kind }: { kind: string }) => run(() => deps.duet().activity(kind)),
       movePlanItem: async (_: unknown, { id, toIndex }: { id: string; toIndex: number }) => run(() => deps.duet().movePlanItem(id, toIndex)),
       lockPlanItem: async (_: unknown, { id, locked }: { id: string; locked: boolean }) => run(() => deps.duet().lockPlanItem(id, locked)),
       addPlanItem: async (_: unknown, { input }: { input: unknown }) => run(() => deps.duet().addPlanItem(input)),

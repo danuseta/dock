@@ -13,7 +13,11 @@ test('stored limits fall back to the defaults field by field', () => {
 
 test('limits from Settings are checked against their ranges', () => {
   const ok = { heavy: 2, qaSandboxes: 2, maxLoad: 15, minFreeRamGb: 10, askBeforeMerge: true };
-  assert.deepStrictEqual(validateLimits(ok), { ...ok, mergeMethod: 'merge' });
+  assert.deepStrictEqual(validateLimits(ok), { ...ok, mergeMethod: 'merge', totalSlots: 4, workspaceOffHour: 23, qaMaxMinutes: 60 }, 'left-out slot and night fields take the defaults');
+  assert.strictEqual(validateLimits(ok, { ...DEFAULT_LIMITS, totalSlots: 6 }).totalSlots, 6, 'or the current value');
+  assert.strictEqual(validateLimits({ ...ok, totalSlots: 3, workspaceOffHour: 22, qaMaxMinutes: 90 }).workspaceOffHour, 22);
+  assert.throws(() => validateLimits({ ...ok, totalSlots: 0 }), /totalSlots/);
+  assert.throws(() => validateLimits({ ...ok, workspaceOffHour: 24 }), /workspaceOffHour/);
   assert.throws(() => validateLimits({ ...ok, heavy: 7 }), (error: unknown) => error instanceof OrchestratorInputError && /heavy must be a whole number from 1 to 6/.test(error.message));
   assert.throws(() => validateLimits({ ...ok, heavy: 1.5 }), OrchestratorInputError);
   assert.throws(() => validateLimits({ ...ok, qaSandboxes: 5 }), /qaSandboxes/);

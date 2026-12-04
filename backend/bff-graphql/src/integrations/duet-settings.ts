@@ -1,16 +1,20 @@
 import { OrchestratorInputError } from './orchestrator';
 
-export interface DuetSettings { model: string; effort: string; pushNotify: boolean; discordDm: boolean; discordUserId: string | null; mergeDocsSync: boolean }
+/** `idleMinutes`: minutes without DOCK activity after which the developer's work session ends and Duet writes the recap. */
+export interface DuetSettings { model: string; effort: string; pushNotify: boolean; discordDm: boolean; discordUserId: string | null; mergeDocsSync: boolean; idleMinutes: number }
 
 export const DUET_SETTINGS_KEY = 'duetSettings';
 export const DUET_MEMORY_KEY = 'duetMemory';
-export const DEFAULT_DUET_SETTINGS: DuetSettings = { model: 'opus', effort: 'high', pushNotify: true, discordDm: true, discordUserId: null, mergeDocsSync: false };
+export const DEFAULT_DUET_SETTINGS: DuetSettings = { model: 'opus', effort: 'high', pushNotify: true, discordDm: true, discordUserId: null, mergeDocsSync: false, idleMinutes: 60 };
 
 const MODELS = ['opus', 'sonnet', 'haiku'];
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const USER_ID = /^\d{5,25}$/;
 const MAX_RULES = 40;
 const MAX_RULE_CHARS = 300;
+const MIN_IDLE = 15;
+const MAX_IDLE = 480;
+const idleOk = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= MIN_IDLE && value <= MAX_IDLE;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -34,6 +38,7 @@ export function readDuetSettings(raw: string | null | undefined): DuetSettings {
     discordDm: typeof value.discordDm === 'boolean' ? value.discordDm : DEFAULT_DUET_SETTINGS.discordDm,
     discordUserId: id,
     mergeDocsSync: value.mergeDocsSync === true,
+    idleMinutes: idleOk(value.idleMinutes) ? value.idleMinutes : DEFAULT_DUET_SETTINGS.idleMinutes,
   };
 }
 
@@ -47,7 +52,11 @@ export function validateDuetSettings(input: unknown): DuetSettings {
   const rawId = input.discordUserId == null ? '' : String(input.discordUserId).trim();
   if (rawId && !USER_ID.test(rawId)) throw new OrchestratorInputError('discordUserId must be a Discord user id');
   if (input.mergeDocsSync != null && typeof input.mergeDocsSync !== 'boolean') throw new OrchestratorInputError('mergeDocsSync must be true or false');
-  return { model, effort, pushNotify: input.pushNotify, discordDm: input.discordDm, discordUserId: rawId || null, mergeDocsSync: input.mergeDocsSync === true };
+  if (input.idleMinutes != null && !idleOk(input.idleMinutes)) throw new OrchestratorInputError(`idleMinutes must be a whole number from ${MIN_IDLE} to ${MAX_IDLE}`);
+  return {
+    model, effort, pushNotify: input.pushNotify, discordDm: input.discordDm, discordUserId: rawId || null, mergeDocsSync: input.mergeDocsSync === true,
+    idleMinutes: idleOk(input.idleMinutes) ? input.idleMinutes : DEFAULT_DUET_SETTINGS.idleMinutes,
+  };
 }
 
 export function readMemory(raw: string | null | undefined): string[] {

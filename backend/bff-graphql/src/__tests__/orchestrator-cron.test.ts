@@ -2,7 +2,7 @@ import assert from 'node:assert';
 import test from 'node:test';
 import { TICKET_TITLE, isTaskTitle, nextSessionTitle, ticketSessionTitle, ticketTitleFromText } from '../integrations/session-titles';
 import {
-  CronInputError, DEFAULT_CRON_SETTINGS, FLOW_RULES_LEFT_OUT_LINE, MAX_RESUMES, START_PROMPT_MAX, fitStartPrompt, OrchestratorCron, PARKED_TEXT, RESUME_GAVE_UP_TEXT, START_FAILED_TEXT, candidates, hasAcceptanceCriteria, labelOrder, ticketHasAcceptanceCriteria, outsideWindow, parseCronSettings,
+  CronInputError, DEFAULT_CRON_SETTINGS, DUET_QUEUE_TEXT, FLOW_RULES_LEFT_OUT_LINE, MAX_RESUMES, START_PROMPT_MAX, fitStartPrompt, OrchestratorCron, PARKED_TEXT, RESUME_GAVE_UP_TEXT, START_FAILED_TEXT, candidates, hasAcceptanceCriteria, labelOrder, ticketHasAcceptanceCriteria, outsideWindow, parseCronSettings,
   OWNER_BUSY_TEXT, allMergedToDevelop, confirmedPrompt, dependencyState, isStackable, manualRefusal, stackLine, ownerReplyPrompt, resumePrompt, sousConfirmedPrompt, sousStartPrompt, startPrompt, wib, type CronDeps, type CronRun, type CronSettings, type CronTicket,
 } from '../integrations/orchestrator-cron';
 
@@ -1001,4 +1001,45 @@ test('a dead start whose ticket is already past In Progress (merged, tested) is 
   await w.step();
   assert.deepStrictEqual((await w.cron.lastFill())!.released, [], 'a UAT MERGED ticket is not released');
   assert.deepStrictEqual(w.state.movedTo.filter(([key, to]) => key === 'QRD-1' && to === 'To Do'), []);
+});
+
+test('D1: with Duet on and duetQueueOnly (the default) the fill takes no ticket by itself', async () => {
+  assert.strictEqual(DEFAULT_CRON_SETTINGS.duetQueueOnly, true);
+  assert.throws(() => parseCronSettings('{"duetQueueOnly":"yes"}'), CronInputError);
+  const on = world({ tickets: [ticket('QRD-1'), ticket('QRD-2')] });
+  on.cron.duetActive = async () => true;
+  const log = await on.cron.runFill();
+  assert.deepStrictEqual([log.skipped, log.started, on.state.sessions.length, on.state.moved], [DUET_QUEUE_TEXT, [], 0, []]);
+  const off = world({ tickets: [ticket('QRD-1')] });
+  assert.deepStrictEqual((await off.cron.runFill()).started, ['QRD-1'], 'Duet off: the fill works as before');
+  const unset = world({ tickets: [ticket('QRD-1')], config: { duetQueueOnly: false } });
+  unset.cron.duetActive = async () => true;
+  assert.deepStrictEqual((await unset.cron.runFill()).started, ['QRD-1'], 'the owner turned the setting off');
+});
+
+test('D5: a build job from Duet starts the ticket Task session and moves it to In Progress, under the cron rules', async () => {
+  const tickets = [ticket('QRD-1'), ticket('QRD-2', { description: 'No criteria.' }), ticket('QRD-3'), ticket('QRD-4', { status: 'In Progress' }), ticket('QRD-5')];
+  const w = world({ tickets, dependencies: [{ ticketKey: 'QRD-3', dependsOnKey: 'QRD-9' }], manual: new Set(['QRD-5']) });
+  w.cron.duetActive = async () => true;
+  const started = await w.cron.startFromQueue('QRD-1');
+  assert.deepStrictEqual([started.state, started.sessionId], ['started', 's-1']);
+  assert.match(started.reason, /moved to In Progress/);
+  assert.deepStrictEqual(w.state.movedTo, [['QRD-1', 'In Progress']]);
+  assert.strictEqual(w.state.sessions[0].title, 'Task-QRD-1');
+  assert.strictEqual(w.state.sessions[0].origin, 'cron');
+  assert.match(w.state.sent[0].text, /Build ticket QRD-1/);
+  assert.strictEqual(w.state.runs.find((run) => run.key === 'QRD-1')?.waiting, null, 'the run is saved');
+  assert.deepStrictEqual(((w.state.cache.get('day:2026-10-14') as { started: string[] }).started), ['QRD-1'], 'counted in the daily cap');
+  assert.strictEqual((await w.cron.startFromQueue('QRD-1')).state, 'refused', 'a ticket is started once');
+  const parked = await w.cron.startFromQueue('QRD-2');
+  assert.deepStrictEqual([parked.state, w.state.runs.find((run) => run.key === 'QRD-2')?.waiting], ['parked', PARKED_TEXT]);
+  assert.deepStrictEqual(await w.cron.startFromQueue('QRD-3'), { state: 'held', reason: 'QRD-3 waits on QRD-9', sessionId: null });
+  assert.strictEqual((await w.cron.startFromQueue('QRD-4')).state, 'refused');
+  assert.strictEqual((await w.cron.startFromQueue('QRD-5')).state, 'refused', 'a ticket worked by hand');
+  assert.strictEqual((await w.cron.startFromQueue('QRD-77')).state, 'refused');
+  assert.strictEqual(w.state.sessions.length, 1, 'only QRD-1 opened a session');
+  const late = world({ tickets: [ticket('QRD-1')], now: new Date('2026-10-14T11:00:00.000Z') });
+  assert.match((await late.cron.startFromQueue('QRD-1')).reason, /outside work hours/);
+  const disabled = world({ tickets: [ticket('QRD-1')], config: { enabled: false } });
+  assert.deepStrictEqual(await disabled.cron.startFromQueue('QRD-1'), { state: 'held', reason: 'the cron is off in Settings', sessionId: null });
 });

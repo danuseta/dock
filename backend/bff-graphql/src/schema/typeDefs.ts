@@ -2175,6 +2175,9 @@ export const typeDefs = gql`
     minFreeRamGb: Float!
     askBeforeMerge: Boolean!
     mergeMethod: String!
+    totalSlots: Int!
+    workspaceOffHour: Int!
+    qaMaxMinutes: Int!
   }
 
   input ConductorLimitsInput {
@@ -2184,6 +2187,9 @@ export const typeDefs = gql`
     minFreeRamGb: Float!
     askBeforeMerge: Boolean!
     mergeMethod: String
+    totalSlots: Int
+    workspaceOffHour: Int
+    qaMaxMinutes: Int
   }
 
   type ConductorJob {
@@ -2249,6 +2255,12 @@ export const typeDefs = gql`
     done: String
   }
 
+  "A plain-text table under a Duet message: 2 to 5 columns, at most 20 rows."
+  type DuetTable {
+    columns: [String!]!
+    rows: [[String!]!]!
+  }
+
   type DuetMessage {
     id: ID!
     role: String!
@@ -2258,6 +2270,36 @@ export const typeDefs = gql`
     actions: [DuetMessageAction!]!
     resolved: String
     unseen: Boolean!
+    table: DuetTable
+  }
+
+  type DuetHealth {
+    ok: Boolean!
+    problems: [String!]!
+  }
+
+  "One sprint ticket of the developer: bucket is done (UAT CHECK or later), running, todo or waiting."
+  type DuetProgressTicket {
+    key: String!
+    title: String!
+    status: String
+    bucket: String!
+    next: String!
+    waitsOn: [String!]!
+  }
+
+  type DuetProgress {
+    date: String!
+    sprint: String
+    "ISO end date of the active sprint, or null."
+    deadline: String
+    total: Int!
+    done: Int!
+    running: Int!
+    todo: Int!
+    waiting: Int!
+    percent: Int!
+    tickets: [DuetProgressTicket!]!
   }
 
   type DuetAction {
@@ -2300,6 +2342,8 @@ export const typeDefs = gql`
     discordUserId: String
     "Duet merges the docs-sync PRs that ask the developer's review without asking."
     mergeDocsSync: Boolean!
+    "Minutes without DOCK activity after which the work session ends and Duet writes the recap."
+    idleMinutes: Int!
   }
 
   input DuetSettingsInput {
@@ -2309,6 +2353,7 @@ export const typeDefs = gql`
     discordDm: Boolean!
     discordUserId: String
     mergeDocsSync: Boolean
+    idleMinutes: Int
   }
 
   type DuetGate {
@@ -2341,6 +2386,7 @@ export const typeDefs = gql`
     settings: DuetSettings!
     limits: ConductorLimits!
     paused: Boolean!
+    health: DuetHealth!
   }
 
   input DuetPlanItemInput {
@@ -3311,6 +3357,8 @@ export const typeDefs = gql`
     duetActions(limit: Int): [DuetAction!]!
     duetEvents(limit: Int): [DuetEvent!]!
     duetAgent: DuetAgentInfo!
+    duetProgress: DuetProgress!
+    duetHealth: DuetHealth!
     conductorStatus: ConductorStatus!
   }
 
@@ -3535,6 +3583,8 @@ export const typeDefs = gql`
     sendDuetMessage(text: String!): DuetMessage!
     answerDuet(messageId: ID!, actionId: String!): DuetMessage!
     markDuetSeen: Boolean!
+    "The developer's DOCK activity: active (heartbeat) or end (Done for today)."
+    duetActivity(kind: String!): Boolean!
     movePlanItem(id: ID!, toIndex: Int!): DuetPlan!
     lockPlanItem(id: ID!, locked: Boolean!): DuetPlanItem!
     addPlanItem(input: DuetPlanItemInput!): DuetPlan!

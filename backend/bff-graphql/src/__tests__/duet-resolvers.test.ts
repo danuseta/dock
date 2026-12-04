@@ -21,6 +21,12 @@ function fakeDuet(overrides: Partial<DuetFacade> = {}): DuetFacade & { calls: st
     actions: async () => [],
     events: async () => [],
     agentInfo: record('agentInfo', { slug: 'duet' }),
+    progress: record('progress', { total: 0, tickets: [] }),
+    health: record('health', { ok: true, problems: [] }),
+    activity: async (kind) => {
+      calls.push(`activity:${kind}`);
+      return true;
+    },
     start: record('start', { state: 'active' }),
     setPaused: async (paused) => {
       calls.push(`setPaused:${paused}`);
@@ -104,6 +110,19 @@ test('duet resolvers', async (t) => {
     const r = build('workspace', fakeDuet(), fakeConductor({ view: async () => { throw new Error('boom'); } }));
     assert.strictEqual(await r.WorkspaceResources.conductor(), null);
     assert.deepStrictEqual(await build('workspace').WorkspaceResources.conductor(), { holding: false });
+  });
+
+  await t.test('duetProgress, duetHealth and duetActivity reach the facade on the workspace; laptop gets empty answers', async () => {
+    const duet = fakeDuet();
+    const r = build('workspace', duet);
+    assert.deepStrictEqual(await r.Query.duetProgress(), { total: 0, tickets: [] });
+    assert.deepStrictEqual(await r.Query.duetHealth(), { ok: true, problems: [] });
+    assert.strictEqual(await r.Mutation.duetActivity(null, { kind: 'active' }), true);
+    assert.ok(duet.calls.includes('activity:active'));
+    const laptop = build('laptop');
+    assert.strictEqual(((await laptop.Query.duetProgress()) as { total: number }).total, 0);
+    assert.deepStrictEqual(await laptop.Query.duetHealth(), { ok: false, problems: [DUET_WORKSPACE_ONLY] });
+    await assert.rejects(() => laptop.Mutation.duetActivity(null, { kind: 'active' }), (error: unknown) => error instanceof GraphQLError);
   });
 
   await t.test('the library gets exactly one lead entry, on the workspace DOCK only', () => {

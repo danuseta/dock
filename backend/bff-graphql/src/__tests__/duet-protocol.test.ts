@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { DUET_OP_TYPES, parseDuetReply, validateOp } from '../integrations/duet-protocol';
+import { DUET_OP_TYPES, parseDuetReply, validateOp, validateTable } from '../integrations/duet-protocol';
 
 const block = (data: unknown) => `Thinking done.\n\n\`\`\`duet\n${JSON.stringify(data)}\n\`\`\``;
 const PR = 'https://github.com/o/ms-admin-cf-backend/pull/1348';
@@ -116,5 +116,30 @@ describe('duet protocol', () => {
     assert.deepEqual(parsed.reply.say[0].actions, []);
     assert.match(parsed.reply.refused[0], /put docs-merge in "do"/);
     assert.match(parsed.reply.refused[1], /kept for DOCK's own buttons/);
+  });
+
+  it('validates a table: 2 to 5 columns, at most 20 rows, plain text cells; a top-level table rides on the first say', () => {
+    assert.deepEqual(validateTable({ columns: ['Tiket', 'Aksi'], rows: [['1683', '<b>Ulang</b> | QA\nlokal'], ['1698']] }), { ok: true, value: { columns: ['Tiket', 'Aksi'], rows: [['1683', 'Ulang QA lokal'], ['1698', '']] } });
+    assert.equal(validateTable({ columns: ['Only'], rows: [] }).ok, false);
+    assert.equal(validateTable({ columns: ['a', 'b', 'c', 'd', 'e', 'f'], rows: [] }).ok, false);
+    assert.equal(validateTable({ columns: ['a', 'b'], rows: Array.from({ length: 21 }, () => ['x', 'y']) }).ok, false);
+    assert.equal(validateTable({ columns: ['a', 'b'], rows: [['x', 'y', 'z']] }).ok, false);
+    const parsed = parseDuetReply(block({ say: 'Pagi bos. Ini plan hari ini:', table: { columns: ['Tiket', 'Aksi', 'Alasan', 'Status'], rows: [['1683', 'Ulang QA lokal', 'Run semalam putus', 'running']] } }));
+    assert.ok(parsed.ok);
+    assert.equal(parsed.reply.say[0].text, 'Pagi bos. Ini plan hari ini:');
+    assert.deepEqual(parsed.reply.say[0].table?.rows, [['1683', 'Ulang QA lokal', 'Run semalam putus', 'running']]);
+    const bad = parseDuetReply(block({ say: [{ text: 'x', table: { columns: ['a'], rows: [] } }] }));
+    assert.ok(bad.ok);
+    assert.equal(bad.reply.say[0].table, undefined);
+    assert.match(bad.reply.refused[0], /^table: table needs 2 to 5 columns/);
+  });
+
+  it('keeps undo:* for DOCK and checks the new GUESS sources', () => {
+    const parsed = parseDuetReply(block({ say: [{ text: 'x', actions: [{ id: 'undo:1', label: 'Undo' }] }] }));
+    assert.ok(parsed.ok);
+    assert.equal(parsed.reply.say[0].actions.length, 0);
+    assert.equal(validateOp({ type: 'guess', ticketKey: 'QRD-1', n: 2, answer: 'keep', quote: { source: 'code', ref: 'src/agent/hub.ts', text: 'name + (copy)' } }).ok, false);
+    assert.equal(validateOp({ type: 'guess', ticketKey: 'QRD-1', n: 2, answer: 'keep', quote: { source: 'code', ref: 'src/agent/hub.ts:42', text: 'name + (copy)' } }).ok, true);
+    assert.equal(validateOp({ type: 'guess', ticketKey: 'QRD-1', n: 2, answer: 'keep', quote: { source: 'epic', ref: 'QRD-100', text: 'Every agent has a name' } }).ok, true);
   });
 });

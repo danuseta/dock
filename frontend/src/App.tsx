@@ -28,6 +28,7 @@ import { LoadingSkeleton } from './components/LoadingSkeleton';
 import { Button, Page } from './components/ui';
 import { DockModeContext, hasPage, type DockMode } from './lib/dockMode';
 import { AgentLooksLoader } from './agents/library/AgentLooksLoader';
+import { DuetHeartbeat } from './duet/DuetHeartbeat';
 import { planningRedirect } from './agents/plan';
 import { changesRedirect } from './changes/href';
 import { movedPageRedirect } from './lib/movedPages';
@@ -191,6 +192,7 @@ function App() {
     <DockModeContext.Provider value={mode}>
       <AppLayout currentPath={path === '/ticket' ? '/dashboard' : path} onNavigate={handleNavigate} unreachable={unreachable} onRetry={() => void refetch()} locked={isLocked}>
         {!isLocked && <AgentLooksLoader />}
+        {!isLocked && mode === 'workspace' && <DuetHeartbeat />}
         {!isLocked && <PageBoundary key={path}>{renderPage()}</PageBoundary>}
         <PinLockModal
           isOpen={isLocked}

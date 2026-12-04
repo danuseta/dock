@@ -20,7 +20,7 @@ const run = (over: Partial<QaRun> = {}): QaRun => ({
   passed: 5, failed: 0, blocked: 0, error: null, startedAt: '2026-12-02T04:00:00.000Z', updatedAt: null, finishedAt: null, ...over,
 });
 
-function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; live?: Record<string, Partial<PullLive>>; signal?: Record<string, PullRequestSignal>; conflict?: string[]; blockers?: string[]; impact?: ImpactResult; latest?: QaRun | null; deployed?: boolean; complete?: boolean; tested?: { be: string | null; fe: string | null }; lacks?: string[]; compares?: string[]; docs?: Record<string, Partial<DocsPull>>; files?: Record<string, string[] | null>; me?: string } = {}) {
+function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; live?: Record<string, Partial<PullLive>>; signal?: Record<string, PullRequestSignal>; conflict?: string[]; blockers?: string[]; impact?: ImpactResult; latest?: QaRun | null; deployed?: boolean; complete?: boolean; tested?: { be: string | null; fe: string | null }; lacks?: string[]; compares?: string[]; docs?: Record<string, Partial<DocsPull>>; files?: Record<string, string[] | null>; me?: string; labels?: string[] | null } = {}) {
   const pulls = over.pulls ?? { 'QRD-1': [ticketPull(BE, 'open'), ticketPull(FE, 'open')] };
   const deps: ConductorGatesDeps = {
     ticketPulls: async (key) => ({ prs: pulls[key] ?? [], complete: over.complete ?? true }),
@@ -53,6 +53,7 @@ function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; 
     },
     isDocsPath: (file) => isDocsPath(file),
     me: async () => over.me ?? 'DanuSeta',
+    ...(over.labels !== undefined ? { labels: async () => { if (!over.labels) throw new Error('Jira down'); return over.labels; } } : {}),
   };
   return new ConductorGates(deps);
 }
@@ -215,4 +216,12 @@ test('docs-sync gate: not the bot, not a docs-sync title, outside the owners, fa
   assert.strictEqual(await reason({ signal: { [DOCS]: { checks: 'failing', reviewDecision: 'none' } } }), 'CI failing on ms-client-dashboard-frontend #1359');
   assert.strictEqual(await reason({ docs: { [DOCS]: { state: 'closed' } } }), 'ms-client-dashboard-frontend #1359 is closed');
   assert.strictEqual(await reason({ docs: { [DOCS]: { draft: true } } }), 'ms-client-dashboard-frontend #1359 is a draft');
+});
+
+test('a QA-WAIT-DEPENDENCY ticket is never moved back to UAT MERGED; the labels are read when the job runs', async () => {
+  const merged = { 'QRD-1': [ticketPull(BE, 'merged'), ticketPull(FE, 'merged')] };
+  assert.deepStrictEqual(await world({ pulls: merged, labels: ['QA-WAIT-DEPENDENCY'] }).statusGate('QRD-1', 'UAT MERGED'), { ok: false, reason: 'QRD-1 has QA-WAIT-DEPENDENCY: it stays in UAT CHECK; push the ticket it waits on instead' });
+  assert.match((await world({ pulls: merged, labels: null }).statusGate('QRD-1', 'UAT MERGED')).reason!, /could not be read/);
+  assert.deepStrictEqual(await world({ pulls: merged, labels: ['QA-PASSED'] }).statusGate('QRD-1', 'UAT MERGED'), { ok: true, reason: null });
+  assert.doesNotMatch(String((await world({ labels: ['QA-WAIT-DEPENDENCY'] }).statusGate('QRD-1', 'UAT CHECK')).reason), /QA-WAIT-DEPENDENCY/, 'other targets do not read the labels');
 });

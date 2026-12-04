@@ -1,20 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client';
-import { type LucideIcon, ArrowRight, ArrowUp, Bot, Check, ChevronDown, ChevronUp, Cpu, FlaskConical, Github, GripVertical, Link2, Loader2, Lock, MessagesSquare, Pause, Play, Plus, Settings2, Sparkles, TerminalSquare, Ticket, Trash2, Unlock, User, X } from 'lucide-react';
+import { type LucideIcon, AlertTriangle, ArrowRight, ArrowUp, Bot, Check, ChevronDown, ChevronUp, Cpu, FlaskConical, Github, GripVertical, Link2, Loader2, Lock, MessagesSquare, Moon, Pause, Play, Plus, Settings2, Sparkles, TerminalSquare, Ticket, Trash2, Unlock, User, X } from 'lucide-react';
 import { Button, Card, Dialog, IconButton, Input, Page, Select } from '../components/ui';
 import { Toast } from '../components/Toast';
 import { LoadingSkeleton } from '../components/LoadingSkeleton';
+import { markDoneToday } from '../duet/doneToday';
 import { DuetMessageItem } from '../duet/DuetMessageItem';
 import { sessionUrl } from '../chat/sessionRoute';
 import { isPhone } from '../lib/phone';
 import { cn } from '../lib/cn';
 import { CACHED_QUERY_OPTIONS } from '../lib/queryPolicy';
-import { GET_DUET_ACTIONS, GET_DUET_AGENT, GET_DUET_MESSAGES, GET_DUET_PLAN, GET_DUET_STATUS } from '../graphql/queries';
-import { ADD_PLAN_ITEM, ANSWER_DUET, LOCK_PLAN_ITEM, MARK_DUET_SEEN, MOVE_PLAN_ITEM, REMOVE_PLAN_ITEM, SEND_DUET_MESSAGE, SET_DUET_PAUSED, SET_PLAN_ITEM_STATE, START_DUET } from '../graphql/mutations';
+import { GET_DUET_ACTIONS, GET_DUET_AGENT, GET_DUET_MESSAGES, GET_DUET_PLAN, GET_DUET_PROGRESS, GET_DUET_STATUS } from '../graphql/queries';
+import { ADD_PLAN_ITEM, ANSWER_DUET, DUET_ACTIVITY, LOCK_PLAN_ITEM, MARK_DUET_SEEN, MOVE_PLAN_ITEM, REMOVE_PLAN_ITEM, SEND_DUET_MESSAGE, SET_DUET_PAUSED, SET_PLAN_ITEM_STATE, START_DUET } from '../graphql/mutations';
+import { DuetProgressPanel } from '../duet/DuetProgressPanel';
 import { DuetSettingsDialog } from '../duet/DuetSettingsDialog';
-import { PLAN_FILTERS, actionTarget, TIMELINE_SHOWN, filterPlan, firstUnseenId, matchesFilter, moveTarget, openCount, reorder, workableLine, type DuetAction, type DuetAgentInfo, type DuetMessage, type DuetPlan, type DuetStatus, type MessageAction, type PlanFilter, type PlanItem } from '../duet/types';
+import { PLAN_FILTERS, actionTarget, TIMELINE_SHOWN, filterPlan, firstUnseenId, matchesFilter, moveTarget, openCount, reorder, workableLine, type DuetAction, type DuetAgentInfo, type DuetHealth, type DuetMessage, type DuetPlan, type DuetProgress, type DuetStatus, type MessageAction, type PlanFilter, type PlanItem } from '../duet/types';
 
 const POLL_MS = 5000;
+const SLOW_POLL_MS = 30000;
 const panelClass = 'min-w-0 rounded-md border border-border bg-surface-0';
 const panelHeaderClass = 'flex items-center justify-between gap-3 border-b border-border px-5 py-4';
 const panelTitleClass = 'text-balance font-display text-base font-bold';
@@ -125,6 +128,8 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
   const { data: messageData, loading: messagesLoading, error: messagesError, refetch: refetchMessages } = useQuery<{ duetMessages: DuetMessage[] }>(GET_DUET_MESSAGES, poll);
   const { data: actionData, loading: actionsLoading, error: actionsError, refetch: refetchActions } = useQuery<{ duetActions: DuetAction[] }>(GET_DUET_ACTIONS, poll);
   const { data: agentData, refetch: refetchAgent } = useQuery<{ duetAgent: DuetAgentInfo }>(GET_DUET_AGENT, { ...CACHED_QUERY_OPTIONS, skip: false });
+  const { data: progressData } = useQuery<{ duetProgress: DuetProgress | null; duetHealth: DuetHealth | null }>(GET_DUET_PROGRESS, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? SLOW_POLL_MS : 0 });
+  const [reportActivity, activityState] = useMutation(DUET_ACTIVITY);
   const [sendMessage, sendState] = useMutation<{ sendDuetMessage: DuetMessage }>(SEND_DUET_MESSAGE);
   const [answer] = useMutation<{ answerDuet: DuetMessage }>(ANSWER_DUET);
   const [move] = useMutation<{ movePlanItem: DuetPlan }>(MOVE_PLAN_ITEM);
@@ -226,6 +231,13 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
     lock({ variables: { id: item.id, locked: !item.locked }, optimisticResponse: { lockPlanItem: { ...item, locked: !item.locked } } }).catch(fail);
   };
 
+  const endDay = () => {
+    reportActivity({ variables: { kind: 'end' } }).then(() => {
+      markDoneToday();
+      setToast({ message: 'Marked done for today', type: 'success' });
+    }).catch(() => undefined);
+  };
+
   const markDone = (item: PlanItem) => {
     setState({ variables: { id: item.id, state: 'done' }, optimisticResponse: { setPlanItemState: { ...item, state: 'done' } } }).then(() => void refetchPlan()).catch(fail);
   };
@@ -239,6 +251,8 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
   const listedActions = allActions ? actions : actions.slice(0, TIMELINE_SHOWN);
   const line = plan ? workableLine(plan) : null;
   const agent = agentData?.duetAgent;
+  const health = progressData?.duetHealth;
+  const problems = health && !health.ok ? health.problems : [];
   const updatedAt = plan?.updatedAt ?? null;
 
   return (
@@ -254,9 +268,19 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
         </div>
         <div className="flex flex-none flex-wrap items-center gap-2">
           <Button disabled={pausing.loading} onClick={() => setPaused({ variables: { paused: !status.paused } }).catch(fail)}>{status.paused ? <Play size={15} aria-hidden="true" /> : <Pause size={15} aria-hidden="true" />}{status.paused ? 'Resume' : 'Pause'}</Button>
+          <Button disabled={activityState.loading} onClick={endDay}><Moon size={15} aria-hidden="true" />Done for today</Button>
           <Button variant="ghost" onClick={() => setSettingsOpen(true)}><Settings2 size={15} aria-hidden="true" />Settings</Button>
         </div>
       </header>
+
+      {problems.length > 0 && (
+        <div className="mb-4 flex-none rounded-md border border-status-conflict/40 bg-status-conflict-bg px-4 py-3 text-sm text-status-conflict" role="alert">
+          <p className="flex items-center gap-2 font-semibold"><AlertTriangle size={15} aria-hidden="true" />Duet cannot work properly right now</p>
+          <ul className="m-0 mt-1.5 list-disc pl-9">{problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>
+        </div>
+      )}
+
+      <DuetProgressPanel progress={progressData?.duetProgress ?? null} collapsible={phone} />
 
       {status.paused && (
         <div className="mb-4 flex flex-none flex-wrap items-center justify-between gap-3 rounded-md border border-status-warn/40 bg-status-warn-bg px-4 py-3 text-sm text-status-warn" role="status">

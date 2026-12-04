@@ -262,6 +262,7 @@ export const qaPrompt = (key: string, prs: string[], lessons: string | null = nu
   `QA lokal ${key}${prs.length ? ` setelah PR ${prs.join(' ')}` : ''}${rerun ? ' (Run again dari owner)' : ''}.`,
   ...lessonsLines(lessons),
   ...priorLines(key, prior),
+  '0. Sebelum run: di worktree BE dan FE yang dites jalankan git fetch origin develop, cek git merge-base --is-ancestor origin/develop HEAD, dan catat git rev-parse HEAD keduanya. Laporkan baris persis: QA-HEADS be=<sha> fe=<sha> develop-be=<ya|tidak> develop-fe=<ya|tidak>.',
   `1. Kalau ~/qa-local/tests/${key}/ belum ada atau ac.json-nya lebih tua dari tiket, jalankan "Agent step" v2 di ~/.claude/kit/qa-local/README.md: baca tiket lewat Atlassian MCP (hanya baca), tulis ac.json, TC.md dan *.spec.ts di folder itu saja.`,
   `1b. Test yang sudah ada mungkin ditulis untuk UI lama (develop bisa memindah halaman atau mengganti tombol). Bandingkan head worktree FE dan BE sekarang (git -C <worktree> rev-parse HEAD) dengan ~/qa-local/tests/${key}/written.json. ${rerun ? 'Karena ini Run again, cek setup selalu dijalankan.' : 'Kalau file itu tidak ada atau head-nya berbeda, cek setup dijalankan.'} Cek setup: naikkan stack, jalankan satu TC saja; kalau gagal sebelum assertion bagian Then (navigasi, tombol, form persiapan), lihat UI di head ini lalu perbarui helper dan langkah persiapan di spec dan cara_membuat di plan/plan.json, tanpa mengubah assertion Then, sampai TC itu lewat persiapan. Setelah itu tulis written.json berisi {"fe": "<sha>", "be": "<sha>", "at": "<waktu ISO>"}.`,
   `2. Jalankan: ${sandboxEnv(sandbox)}qonflo-qa-local ${key} (worktree wt-<nomor>-be dan -fe dipilih otomatis; pakai --be dan --fe kalau ada lebih dari satu).`,
@@ -310,7 +311,16 @@ export interface QaAutoDeps {
   queuedKeys?(): Promise<string[]>;
   /** The QA sandbox the ticket's run uses (QA_SANDBOX_SLOT); null leaves the command as it was. */
   sandbox?(key: string): Promise<number | null>;
+  /**
+   * Hands the QA start to the Conductor's qa job while Duet is on: true when queued, false when it refused a duplicate,
+   * null when it does not take it (Duet off) and the session opens here. The qa job starts it again with `direct`.
+   */
+  viaConductor?(key: string, run: QaStartInput): Promise<boolean | null>;
+  /** Whether a REVISION run's failed test cases may go to the Task session as a fix order; left out, they always may. With Duet on, Duet triages first. */
+  fixAllowed?(key: string, runId: string | null): boolean | Promise<boolean>;
 }
+
+export interface QaStartInput { prs: string[]; round: number; rerun: boolean; prior: QaTrigger['fixResult'] | null; resumed: boolean }
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 
@@ -424,14 +434,15 @@ export class QaAuto {
 
   /** Sends the failed test cases of a finished REVISION run to the Task session, once per run and while fix rounds are left. */
   async revision(key: string): Promise<boolean> {
-    return (await this.sendFix(key)) === null;
+    return (await this.sendFix(key, false, true)) === null;
   }
 
   /**
    * The fix message of the newest REVISION run, to the ticket's Task session; null when it went out, else why not. `force`
-   * is the owner's confirmation to send one past the fix-round limit.
+   * is the owner's confirmation to send one past the fix-round limit. Only an automatic send (`auto`) waits for fixAllowed;
+   * the owner's own Send fix is a human decision.
    */
-  async sendFix(key: string, force = false): Promise<string | null> {
+  async sendFix(key: string, force = false, auto = false): Promise<string | null> {
     if (!isTicketKey(key)) return 'Not a ticket key';
     if (!this.deps.available()) return 'qonflo-qa-local is not installed on this DOCK';
     if (this.sending.has(key) || this.opening.has(key)) return 'A QA message for this ticket is already going out';
@@ -444,6 +455,7 @@ export class QaAuto {
     // A run made before the trigger belongs to an earlier set of pull requests.
     if (Date.parse(run.startedAt ?? '') < Date.parse(last.at)) return 'The newest run is older than the current pull requests';
     if (last.round >= MAX_FIX_ROUNDS && !force) return `The ${MAX_FIX_ROUNDS} fix rounds are used; confirm to send one more`;
+    if (auto && this.deps.fixAllowed && !(await this.deps.fixAllowed(key, run.runId))) return 'Duet has not triaged this REVISION as a code bug yet';
     this.sending.add(key);
     try {
       const heads: Record<string, string> = {};
@@ -481,11 +493,11 @@ export class QaAuto {
   }
 
   /** QA from the start in a new QA session on the pull requests known now; the fix rounds already used stay counted. */
-  async runAgain(key: string, prs: string[]): Promise<string | null> {
+  async runAgain(key: string, prs: string[], direct = false): Promise<string | null> {
     if (!isTicketKey(key)) return 'Not a ticket key';
     if (this.deps.latest(key)?.state === 'running') return 'A QA run is still going for this ticket';
     const last = readTrigger(await this.deps.last(key));
-    const started = await this.start(key, prs.length ? prs : last?.prs ?? [], last?.round ?? 0, true, last?.fixResult ?? null);
+    const started = await this.start(key, prs.length ? prs : last?.prs ?? [], last?.round ?? 0, true, last?.fixResult ?? null, false, direct);
     if (started) return null;
     return readTrigger(await this.deps.last(key))?.error ?? 'A QA session for this ticket is already starting';
   }
@@ -516,6 +528,14 @@ export class QaAuto {
       if (!last?.queued) continue;
       const { queued, ...rest } = last;
       if (this.opening.has(key)) return false;
+      if (this.deps.viaConductor) {
+        const routed = await this.deps.viaConductor(key, { prs: rest.prs, round: rest.round, rerun: queued.rerun, prior: queued.prior, resumed: rest.resumed === true });
+        if (routed === false) continue;
+        if (routed === true) {
+          await this.deps.save(key, rest);
+          return true;
+        }
+      }
       this.opening.add(key);
       try {
         const at = this.deps.now().toISOString();
@@ -545,7 +565,11 @@ export class QaAuto {
   }
 
   /** A QA session for a ticket now, from the panel's button; the pull requests it records are the ones known now. */
-  async start(key: string, prs: string[], round = 0, rerun = false, prior: QaTrigger['fixResult'] | null = null, resumed = false): Promise<boolean> {
+  async start(key: string, prs: string[], round = 0, rerun = false, prior: QaTrigger['fixResult'] | null = null, resumed = false, direct = false): Promise<boolean> {
+    if (!direct && this.deps.viaConductor) {
+      const routed = await this.deps.viaConductor(key, { prs, round, rerun, prior, resumed });
+      if (routed !== null) return routed;
+    }
     if (this.opening.has(key)) return false;
     this.opening.add(key);
     try {

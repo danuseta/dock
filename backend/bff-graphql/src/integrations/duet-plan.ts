@@ -217,6 +217,132 @@ function upsert(rows: PlanRow[], op: PlanUpsertOp, by: 'duet' | 'developer', new
   return [...rows, { id: newId(), position, locked: false, removed: false, ...fields }];
 }
 
+export type Bucket = 'done' | 'running' | 'todo' | 'waiting';
+/** One sprint ticket of the developer: `waitsOn` holds the open blocker tickets and their open PRs, `since` when the wait was first seen. */
+export interface BoardTicket {
+  key: string;
+  title: string;
+  status: string | null;
+  labels: string[];
+  waitsOn: string[];
+  /** Blocker tickets among `waitsOn`, for matching merge and status events. */
+  waitKeys: string[];
+  /** Blocker tickets of a teammate (not the developer's own). */
+  teammate: boolean;
+  since: string | null;
+  /** Open own PRs waiting for approval, and since when DOCK saw them waiting. */
+  reviewWait: { prs: string[]; since: string | null } | null;
+}
+export interface BoardRow { key: string; title: string; status: string | null; bucket: Bucket; next: string; waitsOn: string[] }
+export interface Progress { total: number; done: number; running: number; todo: number; waiting: number; percent: number; tickets: BoardRow[] }
+
+const DONE_STATUSES = new Set(['uatcheck', 'uattested', 'readyforproduction', 'rfp', 'done', 'closed', 'cancelled', 'canceled']);
+const TODO_STATUSES = new Set(['todo', 'open', 'backlog', 'selectedfordevelopment', 'new']);
+export const QA_WAIT_DEPENDENCY = 'QA-WAIT-DEPENDENCY';
+export const QA_ESCALATED = 'QA-ESCALATED';
+export const QA_DONE_PASSED = 'QA-DONE-PASSED';
+export const isDoneStatus = (status: string | null | undefined) => DONE_STATUSES.has(flat(status));
+export const isTodoStatus = (status: string | null | undefined) => TODO_STATUSES.has(flat(status));
+export const isUatCheck = (status: string | null | undefined) => flat(status) === 'uatcheck';
+export const isUatTested = (status: string | null | undefined) => flat(status) === 'uattested';
+/** UAT TESTED with the UAT QA's own QA-DONE-PASSED label (UAT CHECK moves strip every QA-* label, so no label is no verdict). */
+export const uatPassed = (ticket: { status: string | null; labels: string[] }) => isUatTested(ticket.status) && ticket.labels.includes(QA_DONE_PASSED);
+
+export function bucketOf(ticket: Pick<BoardTicket, 'status' | 'waitsOn'>): Bucket {
+  if (isDoneStatus(ticket.status)) return 'done';
+  if (ticket.waitsOn.length) return 'waiting';
+  return isTodoStatus(ticket.status) ? 'todo' : 'running';
+}
+
+function nextStep(ticket: BoardTicket, bucket: Bucket): string {
+  const status = flat(ticket.status);
+  if (bucket === 'waiting') return `nunggu ${ticket.waitsOn.join(', ')}`;
+  if (bucket === 'todo') return 'build, antre sesuai urutan dependensi';
+  if (bucket === 'done') {
+    if (status === 'uattested') return uatPassed(ticket) ? 'pindah RFP lewat status gate' : 'tunggu hasil QA UAT';
+    if (status === 'uatcheck') return ticket.labels.includes(QA_ESCALATED) ? 'buktikan TC escalated' : ticket.labels.includes(QA_WAIT_DEPENDENCY) ? 'tetap di UAT CHECK, dorong dependensinya' : 'tunggu QA UAT';
+    return 'selesai';
+  }
+  if (isUatBug(ticket.status)) return 'triase lalu fix';
+  if (status === 'uatmerged') return 'QA lokal, lalu UAT CHECK';
+  if (ticket.reviewWait?.prs.length) return 'tunggu approve + CI, merge lewat gate';
+  return 'build jalan';
+}
+
+/** Every sprint ticket gets a row with its bucket, next step and what it waits on; done means UAT CHECK or later. */
+export function progressOf(board: BoardTicket[]): Progress {
+  const tickets = board.map((ticket) => {
+    const bucket = bucketOf(ticket);
+    return { key: ticket.key, title: ticket.title, status: ticket.status, bucket, next: nextStep(ticket, bucket), waitsOn: ticket.waitsOn };
+  });
+  const count = (bucket: Bucket) => tickets.filter((row) => row.bucket === bucket).length;
+  const done = count('done');
+  return { total: tickets.length, done, running: count('running'), todo: count('todo'), waiting: count('waiting'), percent: tickets.length ? Math.round((done / tickets.length) * 100) : 0, tickets };
+}
+
+/** To Do tickets with nothing to wait on, those that unblock more of the developer's tickets first. */
+export function buildOrder(board: BoardTicket[]): string[] {
+  const blocks = (key: string) => board.filter((other) => other.waitKeys.includes(key)).length;
+  return board.filter((ticket) => bucketOf(ticket) === 'todo').map((ticket) => ticket.key)
+    .sort((a, b) => blocks(b) - blocks(a) || a.localeCompare(b, undefined, { numeric: true }));
+}
+
+export const DAY_MS = 24 * 3600_000;
+export const LATE_WAIT_MS = 2 * DAY_MS;
+export const daysSince = (since: string | null, now: Date) => {
+  const at = Date.parse(since ?? '');
+  return Number.isFinite(at) ? Math.floor((now.getTime() - at) / DAY_MS) : 0;
+};
+
+/** A wait on a teammate is late after two days, or once the sprint deadline is less than a day away. */
+export function lateWaits(board: BoardTicket[], now: Date, deadline: string | null): Array<{ key: string; waitsOn: string[]; days: number; why: string }> {
+  const end = Date.parse(deadline ?? '');
+  const close = Number.isFinite(end) && end - now.getTime() < DAY_MS;
+  return board.filter((ticket) => ticket.teammate && ticket.waitsOn.length && !isDoneStatus(ticket.status)).flatMap((ticket) => {
+    const days = daysSince(ticket.since, now);
+    const old = Date.parse(ticket.since ?? '') <= now.getTime() - LATE_WAIT_MS;
+    if (!old && !close) return [];
+    return [{ key: ticket.key, waitsOn: ticket.waitsOn, days, why: old ? `sudah ${days} hari` : 'deadline sprint kurang dari sehari' }];
+  });
+}
+
+export type RevisionCause = 'code-bug' | 'spec-wrong' | 'environment' | 'unknown';
+export interface RevisionEvidence {
+  /** Local QA run counts and the failed or blocked TCs with their AC numbers and notes. */
+  run?: { runId: string; failed: number; blocked: number; tcs: Array<{ id: string; state: string; ac: number[]; note: string | null }> } | null;
+  /** AC numbers the ticket has. */
+  acCount?: number | null;
+  /** The UAT QA comment text. */
+  comment?: string | null;
+}
+export interface Triage { cause: RevisionCause; evidence: string }
+
+const ENV_TEXT = /ECONNREFUSED|ETIMEDOUT|timed? ?out|executor|\b50[234]\b|network|not reachable|unreachable|workspace (was )?(down|off|mati)|server (down|mati)|login gagal karena env|environment|lingkungan|infra/i;
+
+/** Sorts a REVISION into a code bug, a wrong spec or the environment, quoting the evidence; only a code bug opens a fix session. */
+export function classifyRevision(input: RevisionEvidence): Triage {
+  if (input.comment !== undefined && input.comment !== null) {
+    const text = input.comment.replace(/\s+/g, ' ').trim();
+    if (ENV_TEXT.test(text)) return { cause: 'environment', evidence: `QA comment: "${text.slice(0, 160)}"` };
+    return text ? { cause: 'code-bug', evidence: `QA comment: "${text.slice(0, 160)}"` } : { cause: 'unknown', evidence: 'the QA comment has no text' };
+  }
+  const run = input.run;
+  if (!run) return { cause: 'unknown', evidence: 'no QA run or QA comment to read' };
+  const bad = run.tcs.filter((tc) => tc.state === 'failed' || tc.state === 'blocked');
+  const failed = bad.filter((tc) => tc.state === 'failed');
+  const where = `run ${run.runId}`;
+  if (run.failed === 0 && run.blocked > 0) return { cause: 'environment', evidence: `${where}: 0 failed, ${run.blocked} blocked (${bad.map((tc) => `${tc.id}${tc.note ? `: ${tc.note.slice(0, 60)}` : ''}`).join('; ').slice(0, 200)})` };
+  if (failed.length && failed.every((tc) => ENV_TEXT.test(tc.note ?? ''))) return { cause: 'environment', evidence: `${where}: ${failed.map((tc) => `${tc.id}: ${(tc.note ?? '').slice(0, 60)}`).join('; ').slice(0, 200)}` };
+  const acCount = input.acCount ?? null;
+  const outside = failed.filter((tc) => !tc.ac.length || (acCount !== null && tc.ac.every((n) => n < 1 || n > acCount)));
+  if (failed.length && outside.length === failed.length) return { cause: 'spec-wrong', evidence: `${where}: ${outside.map((tc) => tc.id).join(', ')} test${outside.length === 1 ? 's' : ''} no AC of the ticket${acCount !== null ? ` (AC-1..AC-${acCount})` : ''}` };
+  if (failed.length) {
+    const inside = failed.filter((tc) => !outside.includes(tc));
+    return { cause: 'code-bug', evidence: `${where}: ${inside.map((tc) => `${tc.id} (AC-${tc.ac.join('/AC-')})${tc.note ? ` ${tc.note.slice(0, 60)}` : ''}`).join('; ').slice(0, 220)}` };
+  }
+  return { cause: 'unknown', evidence: `${where}: ${run.failed} failed but no failed TC in the run summary` };
+}
+
 export function moveUp(items: PlanRow[], id: string): PlanRow[] {
   const free = live(items).filter((item) => !item.locked);
   if (!free.some((item) => item.id === id)) return items;

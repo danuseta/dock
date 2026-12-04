@@ -3,20 +3,34 @@ import { OrchestratorInputError } from './orchestrator';
 import { parsePull, prSide } from './conductor-gates';
 import { isQuiet, type DuetBus, type StoredEvent } from './duet-bus';
 import { DUET_PERMISSION_MODE } from './duet-guard';
-import { applyPlanOps, moveUp, wibDay, wibHour, WIB_OFFSET_MS, type BugTicket, type PlanRow } from './duet-plan';
+import {
+  applyPlanOps, bucketOf, buildOrder, classifyRevision, daysSince, isDoneStatus, isUatBug, isUatCheck, lateWaits, LATE_WAIT_MS, moveUp, progressOf, QA_ESCALATED,
+  QA_WAIT_DEPENDENCY, uatPassed, wibDay, WIB_OFFSET_MS, type BoardTicket, type BugTicket, type PlanRow, type Progress, type RevisionEvidence, type Triage,
+} from './duet-plan';
 import { bootPrompt, failedTurnPrompt, retryPrompt, wakePrompt, type PromptFacts } from './duet-prompt';
-import { parseDuetReply, type DuetOp, type DuetReply, type DuetSayAction } from './duet-protocol';
+import { parseDuetReply, type DuetOp, type DuetReply, type DuetSayAction, type DuetTable, type PlanUpsertOp } from './duet-protocol';
 import type { DuetSettings } from './duet-settings';
 import type { NotifyInput } from './duet-notify';
 import type { DuetMessageRow, RunnerStore } from './duet-store';
-import { uatReadyMessage, uatReadySignature, type UatReadyRow } from './duet-uat-ready';
+import { uatReadySignature, type UatReadyRow } from './duet-uat-ready';
 
 export interface RunnerJob { kind: string; ticketKey?: string | null; payload?: Record<string, unknown>; planItemId?: string | null; dedupKey?: string | null; reason?: string }
+export interface RunnerCapacity { total: number; reviews: number; heavyRunning: number; free: number; qaFree: boolean }
 export interface RunnerConductor {
   enqueue(input: RunnerJob): Promise<{ state: string; jobId: string | null; reason: string | null }>;
   limits(): Promise<{ askBeforeMerge: boolean }>;
+  /** Slots Duet may still fill after the owner's manual review sessions; null when unknown. */
+  capacity?(): Promise<RunnerCapacity | null>;
+  /** Stops a queued or running job (an Undo of a session Duet started); false when it could not. */
+  cancel?(jobId: string): Promise<boolean>;
+  /** The chat session a job started, once it runs. */
+  jobSession?(jobId: string): Promise<string | null>;
+  /** Build jobs queued or held but not started yet: `capacity().free` does not count them. */
+  pendingBuilds?(): Promise<number>;
 }
 export interface RunnerFacts extends PromptFacts { bugs: BugTicket[] }
+export interface RunnerBoard { tickets: BoardTicket[]; sprint: string | null; deadline: string | null }
+export interface RunnerQaRun { runId: string; state: string; verdict: string | null; passed: number; failed: number; blocked: number; startedAt: string | null }
 
 export interface DuetRunnerDeps {
   developer(): string;
@@ -38,6 +52,8 @@ export interface DuetRunnerDeps {
   notify(input: NotifyInput): Promise<unknown>;
   /** True when the UAT-bug fix flow is on: it sends the QA comment of a UAT BUG ticket to the Task session itself. */
   uatFixFlow?(): Promise<boolean>;
+  /** True when local QA is on and runs the ticket: it sends a REVISION run's failed TCs to the Task session itself once triage says code bug. */
+  qaAutoFix?(key: string): Promise<boolean>;
   /** The developer's UAT MERGED tickets and whether each may move to UAT CHECK; `fresh` skips the short cache. */
   uatReady?(fresh: boolean): Promise<UatReadyRow[] | null>;
   /** The signature of the last UAT CHECK proposal posted, and saving a new one. */
@@ -48,6 +64,16 @@ export interface DuetRunnerDeps {
   /** The signature of the last docs-sync set handled, and saving a new one. */
   lastDocsSync?(): Promise<string | null>;
   saveDocsSync?(signature: string): Promise<unknown>;
+  /** Every ticket of the developer in the active sprint, with what each waits on; null when Jira cannot be read. */
+  board?(): Promise<RunnerBoard | null>;
+  /** The labels Jira holds now for the ticket; throws when they cannot be read. */
+  labels?(key: string): Promise<string[]>;
+  /** What the triage of a REVISION reads: the latest local run with its TCs, the AC count, the UAT QA comment. */
+  triageEvidence?(bug: BugTicket): Promise<RevisionEvidence | null>;
+  /** The newest local QA run of the ticket by run name. */
+  latestRun?(key: string): RunnerQaRun | null;
+  /** Problems with Duet itself (machine, tool profile, ingest token, Conductor gate); empty when healthy. */
+  health?(): Promise<string[]>;
   newId(): string;
   setTimer(fn: () => void, ms: number): unknown;
   clearTimer(handle: unknown): void;
@@ -68,10 +94,17 @@ const LIVE_STATES = new Set(['queued', 'running', 'held', 'done']);
 export const MAX_WAIT_MS = 3 * 60_000;
 export const YOU_MS = 5_000;
 const LATER_MS = 2 * 3600_000;
-const DAY_START_HOUR = 6;
-const EVENING_HOUR = 17;
+const REMIND_ASK_MS = 2 * 3600_000;
+const REMIND_ASK = /\b(ingat\w*|inget\w*|remind\w*|kabar(?:i|in)\w*)\b/i;
 const MAX_EVENTS = 60;
 const UAT_READY_KINDS = new Set(['qa.run-finished', 'github.merged', 'github.teammate-pr', 'jira.status-changed', 'jira.moved']);
+/** Events that may free a plan item waiting on that ticket. */
+const RELEASE_KINDS = new Set(['github.merged', 'github.teammate-pr', 'jira.status-changed', 'jira.moved']);
+const REPORTED_OPS = new Set<DuetOp['type']>(['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping']);
+const REPORT_COLUMNS = ['Tiket', 'Aksi', 'Hasil'];
+const PROOF_TTL_MS = 3 * 24 * 3600_000;
+const short = (key: string | null) => key ?? '-';
+const statusDid = (key: string, target: string) => `Queued status ${key} to ${target}`;
 const UAT_READY_ASK = /\b(uat[ -]?check|ready|siap)\b/i;
 /** A per-ticket button of the UAT CHECK proposal: it marks only itself done and leaves the others open. */
 const UAT_SINGLE = /^uat-(?:move|rerun)-(?!all$)/;
@@ -110,6 +143,18 @@ export class DuetRunner {
   private readonly discarded = new Set<string>();
   private proposing = false;
   private docsProposing = false;
+  private flowing = false;
+  private idleTimer: unknown = null;
+  private remindAskedAt: number | null = null;
+  private healthSaid: string | null = null;
+  private lastJobId: string | null = null;
+  /** Own tickets that wait, with the blocker tickets each waits on; null until the board was read once. */
+  private waits: Map<string, string[]> | null = null;
+  private readonly triaged = new Map<string, Triage>();
+  /** Spec-fix jobs per ticket: QA reruns after that job's own session finishes a turn. */
+  private readonly rerunAfterSpec = new Map<string, string>();
+  private readonly openAsks = new Map<string, string>();
+  private readonly latestRevision = new Map<string, string>();
 
   constructor(private readonly deps: DuetRunnerDeps) {}
 
@@ -141,8 +186,8 @@ export class DuetRunner {
     return true;
   }
 
-  async say(text: string, level: 'info' | 'important' | 'need-you', actions: DuetSayAction[] = [], ticketKey: string | null = null, override: string | null = null): Promise<DuetMessageRow> {
-    const message = await this.deps.store.addMessage({ developer: this.developer, role: 'duet', level, text, actions, ...(override ? { override } : {}) });
+  async say(text: string, level: 'info' | 'important' | 'need-you', actions: DuetSayAction[] = [], ticketKey: string | null = null, override: string | null = null, table: DuetTable | null = null): Promise<DuetMessageRow> {
+    const message = await this.deps.store.addMessage({ developer: this.developer, role: 'duet', level, text, actions, ...(override ? { override } : {}), ...(table ? { table } : {}) });
     await this.deps.notify({ level, title: level === 'need-you' ? 'Duet needs you' : 'Duet', body: text, actions: actions.filter((action) => !action.href).map(({ id, label }) => ({ id, label })), ticketKey, messageId: message.id })
       .catch(() => undefined);
     return message;
@@ -158,8 +203,10 @@ export class DuetRunner {
     if (!session || session.paused) return null;
     const now = this.deps.now();
     const today = wibDay(now);
-    const newDay = session.sessionDate !== today && wibHour(now) >= DAY_START_HOUR;
+    const activeToday = !!session.activeAt && wibDay(session.activeAt) === today;
+    const newDay = session.sessionDate !== today && activeToday;
     if (session.chatSessionId && !newDay) return session.chatSessionId;
+    if (!session.chatSessionId && !activeToday) return null;
     const handoff = session.handoff && session.handoffAt && wibDay(session.handoffAt) === session.sessionDate ? session.handoff : await this.handoffFromDb(session.sessionDate);
     let items = await this.deps.store.planItems(this.developer, today);
     if (items.length === 0 && session.sessionDate) {
@@ -167,7 +214,12 @@ export class DuetRunner {
       items = carried.map((item, index) => ({ ...item, id: this.deps.newId(), position: index }));
       if (items.length) await this.deps.store.savePlan(this.developer, today, items);
     }
-    const facts = await this.deps.facts(items);
+    const board = await this.readBoard();
+    if (board) {
+      await this.coverPlan(board.tickets);
+      items = await this.deps.store.planItems(this.developer, today);
+    }
+    const facts = this.withBoard(await this.deps.facts(items), board);
     const decisions = (await this.deps.store.openDecisions(this.developer)).map((item) => `${item.ticketKey ? `${item.ticketKey}: ` : ''}${item.question}`);
     const options = await this.options();
     const chat = await this.deps.createSession(sessionTitle(this.developer, today), options);
@@ -183,8 +235,138 @@ export class DuetRunner {
     this.failRetries = 0;
     await this.handleBugs(facts.bugs);
     await this.proposeUatReady().catch(() => false);
+    await this.runFlow(board).catch((error) => console.warn('[Duet] flow failed:', error instanceof Error ? error.message : 'unknown error'));
     await this.armReminder();
     return chat.id;
+  }
+
+  private async readBoard(): Promise<RunnerBoard | null> {
+    if (!this.deps.board) return null;
+    const board = await this.deps.board().catch(() => null);
+    if (board) this.waits = new Map(board.tickets.filter((ticket) => ticket.waitKeys.length && !isDoneStatus(ticket.status)).map((ticket) => [ticket.key, ticket.waitKeys]));
+    return board;
+  }
+
+  /** Sprint progress and late teammate dependencies, for the briefing. */
+  private withBoard(facts: RunnerFacts, board: RunnerBoard | null): RunnerFacts {
+    if (!board) return facts;
+    const progress = progressOf(board.tickets);
+    const late = lateWaits(board.tickets, this.deps.now(), board.deadline);
+    return {
+      ...facts,
+      progress: [
+        `${progress.done}/${progress.total} tickets at UAT CHECK or later (${progress.percent}%), ${progress.running} running, ${progress.todo} to do, ${progress.waiting} waiting${board.deadline ? `, sprint ends ${board.deadline}` : ''}`,
+        ...progress.tickets.map((row) => `${row.key} [${row.bucket}] ${row.status ?? '?'}: ${row.next}`),
+      ],
+      late: late.map((item) => `${item.key} waits ${item.waitsOn.join(', ')} (${item.why})`),
+    };
+  }
+
+  /** Every not-done sprint ticket gets a plan row; a Waiting row whose ticket waits on nothing anymore goes away. */
+  private async coverPlan(tickets: BoardTicket[]): Promise<void> {
+    const today = this.today();
+    const items = await this.deps.store.planItems(this.developer, today);
+    const ops: Array<PlanUpsertOp | { op: 'remove'; id: string }> = [];
+    const byKey = new Map(tickets.map((ticket) => [ticket.key, ticket]));
+    for (const item of items) {
+      const ticket = item.ticketKey ? byKey.get(item.ticketKey) : undefined;
+      if (!item.removed && !item.locked && item.kind === 'Waiting' && ticket && !ticket.waitsOn.length) ops.push({ op: 'remove', id: item.id });
+    }
+    for (const ticket of tickets) {
+      const bucket = bucketOf(ticket);
+      if (bucket === 'done' && !uatPassed(ticket) && !ticket.labels.includes(QA_ESCALATED)) continue;
+      const kind = bucket === 'waiting' ? 'Waiting' : isUatBug(ticket.status) ? 'Fix UAT' : /uat ?merged/i.test(ticket.status ?? '') ? 'QA' : ticket.reviewWait?.prs.length ? 'Merge' : bucket === 'done' ? 'Follow-up' : 'Build';
+      if (items.some((item) => !item.removed && item.ticketKey === ticket.key && (item.kind === kind || kind !== 'Waiting'))) continue;
+      const row = progressOf([ticket]).tickets[0];
+      ops.push({
+        op: 'upsert', id: null, ticketKey: ticket.key, kind, title: `${ticket.key} ${ticket.title}`.slice(0, 300), why: row.next, weight: kind === 'Waiting' || kind === 'Follow-up' ? 'light' : 'heavy',
+        state: bucket === 'waiting' ? 'blocked' : 'queued', after: bucket === 'waiting' ? ticket.waitsOn.join(', ').slice(0, 200) : null, gate: null, mergeOrder: null, mergeText: null,
+      });
+    }
+    if (!ops.length) return;
+    const applied = applyPlanOps(items, ops, 'duet', () => this.deps.newId());
+    await this.deps.store.savePlan(this.developer, today, applied.items);
+  }
+
+  /**
+   * The developer's DOCK activity. The first "active" of a WIB day opens the day's session and briefing; "active" after the
+   * work session ended starts a new one. "end" (Done for today) writes the recap.
+   */
+  async activity(kind: 'active' | 'end'): Promise<boolean> {
+    const session = await this.deps.store.session(this.developer);
+    if (!session || session.paused) return false;
+    const now = this.deps.now();
+    if (kind === 'end') {
+      await this.deps.store.upsertSession(this.developer, { doneDay: wibDay(now) });
+      return this.endWork('Done for today');
+    }
+    if (session.doneDay === wibDay(now)) return false;
+    const first = !session.activeAt || wibDay(session.activeAt) !== wibDay(now);
+    const resumed = !first && !!session.endedAt && !!session.activeAt && session.endedAt >= session.activeAt;
+    await this.deps.store.upsertSession(this.developer, { activeAt: now });
+    if (first || resumed) {
+      await this.deps.bus.emit({ source: 'You', kind: 'you.active', summary: first ? 'Developer opened DOCK: first activity today' : 'Developer is back in DOCK', dedupKey: `active:${this.developer}:${now.getTime()}`, payload: { quiet: true } });
+    }
+    await this.armIdle();
+    if (first) await this.ensureSession();
+    await this.checkHealth();
+    return true;
+  }
+
+  private async armIdle(): Promise<void> {
+    const minutes = (await this.deps.settings()).idleMinutes ?? 60;
+    if (this.idleTimer) this.deps.clearTimer(this.idleTimer);
+    this.idleTimer = this.deps.setTimer(() => {
+      this.idleTimer = null;
+      void this.checkIdle().catch((error) => console.warn('[Duet] idle check failed:', error instanceof Error ? error.message : 'unknown error'));
+    }, minutes * 60_000);
+  }
+
+  /** Ends the work session once no "active" came for the idle minutes; true when it ended now. */
+  async checkIdle(): Promise<boolean> {
+    const session = await this.deps.store.session(this.developer);
+    if (!session?.activeAt || session.paused) return false;
+    if (session.endedAt && session.endedAt >= session.activeAt) return false;
+    const minutes = (await this.deps.settings()).idleMinutes ?? 60;
+    if (this.deps.now().getTime() - session.activeAt.getTime() < minutes * 60_000) return false;
+    return this.endWork(`no DOCK activity for ${minutes} minutes`);
+  }
+
+  /** The recap of the work session: a table of what is left, rolled over to the next plan. */
+  private async endWork(why: string): Promise<boolean> {
+    const session = await this.deps.store.session(this.developer);
+    if (!session || session.paused) return false;
+    const now = this.deps.now();
+    if (session.endedAt && (wibDay(session.endedAt) === wibDay(now) || !session.activeAt || session.endedAt >= session.activeAt)) return false;
+    const items = (await this.deps.store.planItems(this.developer, this.today())).filter((item) => !item.removed && item.state !== 'done').sort((a, b) => a.position - b.position);
+    const board = await this.readBoard();
+    const progress: Progress | null = board ? progressOf(board.tickets) : null;
+    const next = new Map((progress?.tickets ?? []).map((row) => [row.key, row]));
+    const late = board ? lateWaits(board.tickets, now, board.deadline) : [];
+    const rows = items.slice(0, 20).map((item) => {
+      const row = item.ticketKey ? next.get(item.ticketKey) : undefined;
+      const lateRow = late.find((entry) => entry.key === item.ticketKey);
+      return [short(item.ticketKey), row ? `${row.status ?? '?'}${lateRow ? ` (${lateRow.why})` : ''}` : item.state, row?.next ?? (item.why || item.title)];
+    });
+    const head = progress ? `Rekap: ${progress.done}/${progress.total} tiket sudah UAT CHECK ke atas (${progress.percent}%).` : 'Rekap sesi kerja.';
+    const tail = items.length ? ` Sisa ${items.length} item gw bawa ke plan berikutnya.` : ' Tidak ada sisa.';
+    const lateText = late.length ? ` Dependensi teman telat: ${late.map((entry) => `${entry.key} nunggu ${entry.waitsOn.join(', ')} (${entry.why})`).join('; ')}.` : '';
+    const text = `${head}${tail}${lateText}`;
+    await this.say(text, 'info', [], null, null, rows.length ? { columns: ['Tiket', 'Posisi', 'Yang gw lakukan tanpa lo'], rows } : null);
+    const handoff = [text, ...rows.map((row) => `Not done: ${row.join(' | ')}`)].join('\n');
+    await this.deps.store.upsertSession(this.developer, { endedAt: now, handoff, handoffAt: now });
+    await this.record('Work session ended', 'Wrote the recap and rolled the plan over', `${why}: ${items.length} left`);
+    return true;
+  }
+
+  /** Each wake: machine, tool profile, ingest token and the Conductor gate. A new problem pushes once. */
+  async checkHealth(): Promise<string[]> {
+    if (!this.deps.health) return [];
+    const problems = await this.deps.health().catch((error) => [`the health check failed: ${error instanceof Error ? error.message : 'unknown error'}`]);
+    const signature = problems.join('|');
+    if (problems.length && signature !== this.healthSaid) await this.say(`Duet tidak sehat: ${problems.join('; ')}`, 'need-you');
+    this.healthSaid = problems.length ? signature : null;
+    return problems;
   }
 
   private async handoffFromDb(date: string | null): Promise<string | null> {
@@ -203,6 +385,11 @@ export class DuetRunner {
   onEvent(event: StoredEvent): void {
     if (event.forLead) return;
     if (UAT_READY_KINDS.has(event.kind)) void this.proposeUatReady().catch((error) => console.warn('[Duet] UAT CHECK proposal failed:', error instanceof Error ? error.message : 'unknown error'));
+    if (RELEASE_KINDS.has(event.kind) && event.ticketKey) void this.release(event).catch((error) => console.warn('[Duet] release failed:', error instanceof Error ? error.message : 'unknown error'));
+    if (event.kind === 'conductor.interrupted') void this.say(`Workspace sempat mati: ${event.summary}. Job yang terputus gw lanjutkan.`, 'important').catch(() => undefined);
+    if (event.kind === 'github.merged' && event.ticketKey) void this.expireAsks(event.ticketKey).catch(() => undefined);
+    if (event.kind === 'qa.run-finished') void this.triageRun(event).catch(() => undefined);
+    if (event.kind === 'session.turn-done' && event.ticketKey && this.rerunAfterSpec.has(event.ticketKey)) void this.rerunAfterSpecFix(event).catch(() => undefined);
     if (isQuiet(event)) return;
     if (event.dueAt && event.dueAt.getTime() > this.deps.now().getTime()) {
       void this.armReminder();
@@ -243,10 +430,14 @@ export class DuetRunner {
       const session = await this.deps.store.session(this.developer);
       if (!session || session.paused) return false;
       const now = this.deps.now();
-      if (!session.chatSessionId || (session.sessionDate !== wibDay(now) && wibHour(now) >= DAY_START_HOUR)) {
+      const activeToday = !!session.activeAt && wibDay(session.activeAt) === wibDay(now);
+      if ((!session.chatSessionId && activeToday) || (session.chatSessionId && session.sessionDate !== wibDay(now) && activeToday)) {
         await this.ensureSession();
         return true;
       }
+      if (!session.chatSessionId) return false;
+      await this.checkHealth();
+      await this.checkIdle().catch(() => false);
       if (await this.deps.busy(session.chatSessionId)) return false;
       await this.deps.store.expireLead(this.developer, new Date(now.getTime() - LEAD_TTL_MS), now).catch(() => undefined);
       let events = await this.deps.bus.unread(this.developer, MAX_EVENTS);
@@ -254,16 +445,18 @@ export class DuetRunner {
         await this.deps.bus.markRead(events.map((event) => event.id), 0);
         events = await this.deps.bus.unread(this.developer, MAX_EVENTS);
       }
-      const evening = wibHour(now) >= EVENING_HOUR && !(session.handoffAt && wibDay(session.handoffAt) === wibDay(now) && wibHour(session.handoffAt) >= EVENING_HOUR);
-      if (!events.some((event) => !isQuiet(event)) && !evening) return false;
+      if (!events.some((event) => !isQuiet(event))) return false;
       if (!(await this.takeTurn())) return false;
+      const board = await this.readBoard();
+      if (board) await this.coverPlan(board.tickets);
       const items = await this.deps.store.planItems(this.developer, wibDay(now));
-      const facts = await this.deps.facts(items);
-      const prompt = wakePrompt({ lines: this.deps.bus.coalesce(events), facts, conductor: await this.deps.conductorSummary().catch(() => null), evening });
+      const facts = this.withBoard(await this.deps.facts(items), board);
+      const prompt = wakePrompt({ lines: this.deps.bus.coalesce(events), facts, conductor: await this.deps.conductorSummary().catch(() => null) });
       const sent = await this.deps.sendMessage(session.chatSessionId, prompt, await this.options());
       await this.deps.bus.markRead(events.map((event) => event.id), sent.id);
-      await this.deps.store.upsertSession(this.developer, { lastWakeAt: now, ...(evening ? { handoffAt: now } : {}) });
+      await this.deps.store.upsertSession(this.developer, { lastWakeAt: now });
       await this.handleBugs(facts.bugs);
+      await this.runFlow(board).catch((error) => console.warn('[Duet] flow failed:', error instanceof Error ? error.message : 'unknown error'));
       return true;
     } finally {
       this.waking = false;
@@ -336,8 +529,180 @@ export class DuetRunner {
       await this.deps.store.savePlan(this.developer, today, applied.items);
       for (const refused of applied.refused) await this.record('Duet plan', `Refused: ${refused}`, 'locked items keep their place');
     }
-    for (const op of reply.do) await this.runOp(op, 'duet');
+    const ran: Array<{ op: DuetOp; state: string; jobId: string | null }> = [];
+    for (const op of reply.do) {
+      this.lastJobId = null;
+      const state = await this.runOp(op, 'duet');
+      ran.push({ op, state, jobId: this.lastJobId });
+    }
+    await this.report(ran);
     if (reply.seen.length) await this.deps.bus.markRead(reply.seen, 0);
+  }
+
+  private undoFor(op: DuetOp, state: string, jobId: string | null, index: number): DuetSayAction | null {
+    if (!LIVE_STATES.has(state) || !('ticketKey' in op) || !op.ticketKey) return null;
+    if (op.type === 'status' && op.target === 'UAT CHECK') return { id: `undo:${index}-${op.ticketKey}`, label: `Undo ${op.ticketKey}`, primary: false, op: { type: 'status', ticketKey: op.ticketKey, target: 'UAT MERGED' } };
+    if ((op.type === 'qa' || op.type === 'task') && jobId && state !== 'done' && this.deps.conductor.cancel) return { id: `undo:${index}-${op.ticketKey}`, label: `Stop ${op.type === 'qa' ? 'QA' : 'session'} ${op.ticketKey}`, primary: false, undoJob: jobId };
+    return null;
+  }
+
+  /** Act, then report: one table of what ran, with Undo for what can be taken back (status moves, sessions; never a merge). */
+  private async report(ran: Array<{ op: DuetOp; state: string; jobId: string | null }>): Promise<void> {
+    const done = ran.filter((item) => REPORTED_OPS.has(item.op.type) && item.state !== 'refused' && item.state !== 'asked');
+    if (!done.length) return;
+    const label = (op: DuetOp) => {
+      switch (op.type) {
+        case 'status': return `Pindah ${op.target}${op.target === 'UAT CHECK' ? ', hapus label QA-*' : ''}`;
+        case 'qa': return 'QA lokal';
+        case 'task': return op.fix ? 'Sesi fix' : 'Sesi Task';
+        case 'merge': return 'Merge lewat gate';
+        case 'jira-comment': return 'Komentar Jira';
+        default: return 'Post Discord';
+      }
+    };
+    const rows = done.slice(0, 20).map((item) => [short('ticketKey' in item.op ? item.op.ticketKey : null), label(item.op), item.state]);
+    const undo = done.map((item, index) => this.undoFor(item.op, item.state, item.jobId, index)).filter((item): item is DuetSayAction => !!item).slice(0, 4);
+    await this.say('Udah gw kerjain:', 'info', undo, null, null, { columns: REPORT_COLUMNS, rows });
+  }
+
+  /** A merge or status event of a ticket some plan item waits on: re-reads the board, frees what is safe and says so (E8). */
+  async release(event: Pick<StoredEvent, 'kind' | 'ticketKey' | 'summary'>): Promise<boolean> {
+    if (!this.deps.board || !event.ticketKey) return false;
+    if (event.kind === 'github.teammate-pr' && !/ is merged$/.test(event.summary)) return false;
+    const session = await this.deps.store.session(this.developer);
+    if (!session || session.paused) return false;
+    if (!this.waits) await this.readBoard();
+    const blocker = event.ticketKey.toUpperCase();
+    const waiting = [...(this.waits ?? new Map<string, string[]>())].filter(([, keys]) => keys.includes(blocker)).map(([key]) => key);
+    if (!waiting.length) return false;
+    const board = await this.readBoard();
+    if (!board) return false;
+    const still = waiting.filter((key) => this.waits?.has(key));
+    const freed = waiting.filter((key) => !this.waits?.has(key));
+    const left = still.map((key) => `${key} tinggal nunggu ${(board.tickets.find((ticket) => ticket.key === key)?.waitsOn ?? []).join(', ')}, masih gw tahan.`);
+    await this.say([`${blocker} masuk.`, freed.length ? `${freed.join(', ')} tidak ditahan lagi, gw lanjut sendiri.` : '', ...left].filter(Boolean).join(' '), 'info', [], blocker);
+    await this.record(event.summary, freed.length ? `Released ${freed.join(', ')}` : `Still holding ${still.join(', ')}`, `waited on ${blocker}`, blocker);
+    if (freed.length) {
+      await this.coverPlan(board.tickets);
+      await this.runFlow(board);
+      this.schedule(YOU_MS);
+    }
+    return true;
+  }
+
+  /** An open question about a ticket goes stale once a newer merge of it lands (E2). */
+  private async expireAsks(key: string): Promise<void> {
+    const id = this.openAsks.get(key);
+    if (!id) return;
+    this.openAsks.delete(key);
+    const message = await this.deps.store.message(id);
+    if (message && !message.resolved) await this.deps.store.resolveMessage(id, `Expired: a newer merge of ${key} landed · ${hhmm(this.deps.now())}`);
+  }
+
+  /**
+   * The flow brain on each wake: starts To Do tickets whose dependencies are safe within the free slots, moves passed
+   * UAT TESTED tickets to RFP, proves QA-ESCALATED TCs, follows up own PRs waiting for approval, then reports in one table.
+   */
+  async runFlow(board: RunnerBoard | null = null): Promise<void> {
+    if (this.flowing) return;
+    const read = board ?? (await this.readBoard());
+    if (!read) return;
+    this.flowing = true;
+    try {
+      const rows: string[][] = [];
+      await this.startBuilds(read.tickets, rows);
+      await this.moveRfp(read.tickets, rows);
+      await this.proveEscalated(read.tickets, rows);
+      await this.followUpReviews(read.tickets, rows);
+      if (rows.length) await this.say('Udah gw kerjain:', 'info', [], null, null, { columns: REPORT_COLUMNS, rows: rows.slice(0, 20) });
+    } finally {
+      this.flowing = false;
+    }
+  }
+
+  private async ranToday(did: string): Promise<boolean> {
+    return (await this.recent(did, wibMidnight(this.deps.now()))).some((row) => LIVE_STATES.has(row.result.split(':')[0]));
+  }
+
+  /** D5: To Do tickets with no open dependency start as Conductor build jobs, in dependency order, within the free slots. */
+  private async startBuilds(tickets: BoardTicket[], rows: string[][]): Promise<void> {
+    const order = buildOrder(tickets);
+    if (!order.length) return;
+    const capacity = await this.deps.conductor.capacity?.().catch(() => null) ?? null;
+    const pending = capacity ? await this.deps.conductor.pendingBuilds?.().catch(() => 0) ?? 0 : 0;
+    let free = capacity ? Math.max(0, capacity.free - pending) : 0;
+    for (const key of order) {
+      if (free <= 0) break;
+      const did = `Queued build ${key}`;
+      if (await this.ranToday(did)) continue;
+      const result = await this.deps.conductor.enqueue({ kind: 'build', ticketKey: key, payload: { ticketKey: key }, dedupKey: `build:${key}:${this.today()}`, planItemId: null, reason: 'Duet flow: To Do, dependencies safe' });
+      await this.record('Duet flow', did, result.reason ? `${result.state}: ${result.reason}` : result.state, key, result.jobId);
+      if (!LIVE_STATES.has(result.state)) continue;
+      free -= 1;
+      rows.push([key, 'Mulai build (To Do ke In Progress)', result.state]);
+    }
+  }
+
+  /** D2: UAT TESTED with the UAT QA passed moves to Ready for Production through the status gate. */
+  private async moveRfp(tickets: BoardTicket[], rows: string[][]): Promise<void> {
+    for (const ticket of tickets.filter(uatPassed)) {
+      if (await this.ranToday(statusDid(ticket.key, 'Ready for Production'))) continue;
+      const state = await this.runOp({ type: 'status', ticketKey: ticket.key, target: 'Ready for Production' }, 'duet');
+      rows.push([ticket.key, 'Pindah Ready for Production (QA UAT pass)', state]);
+    }
+  }
+
+  /**
+   * D4: a UAT CHECK ticket labelled QA-ESCALATED gets a proof run of its TCs. A LOLOS proof continues the flow with a Jira
+   * comment; anything else asks the owner once, with the evidence.
+   */
+  private async proveEscalated(tickets: BoardTicket[], rows: string[][]): Promise<void> {
+    const now = this.deps.now();
+    for (const ticket of tickets.filter((item) => isUatCheck(item.status) && item.labels.includes(QA_ESCALATED))) {
+      const did = `Queued proof ${ticket.key}`;
+      const queued = (await this.recent(did, new Date(now.getTime() - PROOF_TTL_MS))).filter((row) => LIVE_STATES.has(row.result.split(':')[0]));
+      if (!queued.length) {
+        const result = await this.deps.conductor.enqueue({ kind: 'qa', ticketKey: ticket.key, payload: { prs: [], proof: true, escalated: true }, dedupKey: `proof:${ticket.key}:${this.today()}`, planItemId: null, reason: 'Duet flow: prove the QA-ESCALATED TCs' });
+        await this.record('Duet flow', did, result.reason ? `${result.state}: ${result.reason}` : result.state, ticket.key, result.jobId);
+        rows.push([ticket.key, 'Buktikan TC escalated (QA ulang)', result.state]);
+        continue;
+      }
+      const run = this.deps.latestRun?.(ticket.key) ?? null;
+      const started = Date.parse(run?.startedAt ?? '');
+      if (!run || run.state !== 'done' || !Number.isFinite(started) || started < queued[0].at.getTime()) continue;
+      const signal = `escalated:${ticket.key}:${run.runId}`;
+      if (await this.deps.bus.has(signal)) continue;
+      const counts = `${run.passed}/${run.failed}/${run.blocked}`;
+      await this.deps.bus.emit({ source: 'Duet', kind: 'duet.escalated-proof', ticketKey: ticket.key, summary: `Proof run ${run.runId} of ${ticket.key}: ${run.verdict ?? run.state} ${counts}`, dedupKey: signal, payload: { quiet: true } });
+      if (run.verdict === 'LOLOS') {
+        const state = await this.runOp({ type: 'jira-comment', ticketKey: ticket.key, text: `QA-ESCALATED dibuktikan ulang di lokal: LOLOS ${counts} (passed/failed/blocked). Penyebabnya lingkungan, bukan kode; mohon dites ulang.`, evidence: run.runId }, 'duet');
+        rows.push([ticket.key, `Bukti LOLOS ${counts}, lanjut (komentar Jira)`, state]);
+        continue;
+      }
+      await this.runOp({ type: 'ask', ticketKey: ticket.key, question: `${ticket.key} QA-ESCALATED: run bukti ${run.runId} ${run.verdict ?? run.state} ${counts} (passed/failed/blocked), tidak bisa gw buktikan lolos. Butuh lo: lanjut atau tahan?`, choices: ['Lanjut', 'Tahan'] }, 'duet');
+      rows.push([ticket.key, 'Tanya owner (tidak bisa dibuktikan)', 'asked']);
+    }
+  }
+
+  /** L16: an own PR waiting for approval more than two days gets one follow-up a day in its Discord thread. */
+  private async followUpReviews(tickets: BoardTicket[], rows: string[][]): Promise<void> {
+    const now = this.deps.now();
+    for (const ticket of tickets) {
+      const wait = ticket.reviewWait;
+      if (!wait?.prs.length || !wait.since || Date.parse(wait.since) > now.getTime() - LATE_WAIT_MS) continue;
+      const signal = `followup:${ticket.key}:${this.today()}`;
+      if (await this.deps.bus.has(signal)) continue;
+      const days = daysSince(wait.since, now);
+      const state = await this.runOp({ type: 'discord-post', ticketKey: ticket.key, text: `Izin follow-up review ${wait.prs.join(' ')}, sudah ${days} hari nunggu approve. Terima kasih.`, users: [] }, 'duet');
+      await this.deps.bus.emit({ source: 'Duet', kind: 'duet.follow-up', ticketKey: ticket.key, summary: `Followed up ${ticket.key}: waiting ${days} days for approval`, dedupKey: signal, payload: { quiet: true } });
+      rows.push([ticket.key, `Follow-up review di Discord (sudah ${days} hari)`, state]);
+    }
+  }
+
+  /** The progress of the developer's sprint, every ticket with a row. */
+  async progress(): Promise<(Progress & { sprint: string | null; deadline: string | null }) | null> {
+    const board = await this.readBoard();
+    return board ? { ...progressOf(board.tickets), sprint: board.sprint, deadline: board.deadline } : null;
   }
 
   private async recent(did: string, since?: Date) {
@@ -355,6 +720,7 @@ export class DuetRunner {
     const queue = async (kind: string, ticketKey: string | null, payload: Record<string, unknown>, dedupKey: string | null = null, did = `Queued ${kind}${ticketKey ? ` ${ticketKey}` : ''}`) => {
       const result = await this.deps.conductor.enqueue({ kind, ticketKey, payload, dedupKey, planItemId: null, reason: saw });
       await this.record(saw, did, result.reason ? `${result.state}: ${result.reason}` : result.state, ticketKey, result.jobId);
+      this.lastJobId = result.jobId;
       return result.state;
     };
     if (OWN_TICKET.has(op.type) && ticket && !(await this.deps.myKeys()).has(ticket.toUpperCase())) return refuse(`${ticket} is not one of your tickets`);
@@ -375,12 +741,11 @@ export class DuetRunner {
         return result.state;
       }
       case 'task': {
-        const bug = by === 'duet' ? this.bugs.get(op.ticketKey.toUpperCase()) : undefined;
-        if (bug && !autoFix(bug)) {
-          if (await this.deps.bus.has(`fix-asked:${bug.signal}`)) return refuse(`${op.ticketKey} only has ${bug.why}: the developer decides on a fix session`);
-          await this.askFix(bug, op);
-          await this.record(saw, `Asked before task ${op.ticketKey}`, `only ${bug.why}`, op.ticketKey);
-          return 'asked';
+        const bug = by === 'duet' && extra.specFix !== true ? this.bugs.get(op.ticketKey.toUpperCase()) : undefined;
+        if (bug) {
+          const triage = this.triaged.get(bug.signal);
+          if (!triage) return refuse(`${op.ticketKey}: ${bug.why} is not triaged yet; only a code bug opens a session on it`);
+          if (triage.cause !== 'code-bug') return refuse(`${op.ticketKey}: triage says ${triage.cause} (${triage.evidence}); only a code bug opens a session on it`);
         }
         if (counted(await this.recent(`Queued task ${op.ticketKey}`, new Date(now.getTime() - TASK_COOLDOWN_MS)))) {
           return refuse(`a task for ${op.ticketKey} was queued less than ${TASK_COOLDOWN_MS / 60_000} minutes ago`);
@@ -391,8 +756,14 @@ export class DuetRunner {
       }
       case 'qa':
         return queue('qa', op.ticketKey, { prs: op.prs });
-      case 'status':
-        return queue('status', op.ticketKey, { target: op.target });
+      case 'status': {
+        if (op.target === 'UAT MERGED') {
+          const labels = this.deps.labels ? await this.deps.labels(op.ticketKey).catch(() => null) : null;
+          if (!labels) return refuse(`the labels of ${op.ticketKey} could not be read: a move back to UAT MERGED needs them`);
+          if (labels.includes(QA_WAIT_DEPENDENCY)) return refuse(`${op.ticketKey} has ${QA_WAIT_DEPENDENCY}: it stays in UAT CHECK; push the ticket it waits on instead`);
+        }
+        return queue('status', op.ticketKey, { target: op.target }, null, statusDid(op.ticketKey, op.target));
+      }
       case 'jira-comment': {
         if (counted(await this.recent(`Queued jira-comment ${op.ticketKey}`, wibMidnight(now))) >= MAX_COMMENTS_PER_DAY) {
           return refuse(`${MAX_COMMENTS_PER_DAY} Jira comments on ${op.ticketKey} today already`);
@@ -415,6 +786,7 @@ export class DuetRunner {
         return queue('guess', op.ticketKey, { ticketKey: op.ticketKey, n: op.n, answer: op.answer, text: op.text, quote: op.quote, ...approved }, `guess:${op.ticketKey}:${op.n}:${tries.length + 1}${by === 'developer' ? ':developer' : ''}`, did);
       }
       case 'remind': {
+        if (by === 'duet' && (this.remindAskedAt === null || now.getTime() - this.remindAskedAt > REMIND_ASK_MS)) return refuse('Duet sets a reminder only when the developer asked for one');
         const dueAt = op.at.startsWith('+') ? new Date(now.getTime() + Number(op.at.slice(1)) * 60_000) : new Date(op.at);
         if (Number.isNaN(dueAt.getTime()) || dueAt.getTime() <= now.getTime()) return refuse('the reminder time is in the past');
         if ((await this.deps.store.openReminders(this.developer, now)) >= MAX_REMINDERS) return refuse(`${MAX_REMINDERS} reminders are open already`);
@@ -424,7 +796,8 @@ export class DuetRunner {
       }
       case 'ask': {
         const decision = await this.deps.store.addDecision(this.developer, op.ticketKey, op.question, op.choices);
-        await this.say(op.question, 'need-you', op.choices.map((choice, index) => ({ id: `choice-${index + 1}`, label: choice.slice(0, 40), primary: index === 0, decisionId: decision.id })), op.ticketKey);
+        const asked = await this.say(op.question, 'need-you', op.choices.map((choice, index) => ({ id: `choice-${index + 1}`, label: choice.slice(0, 40), primary: index === 0, decisionId: decision.id })), op.ticketKey);
+        if (op.ticketKey) this.openAsks.set(op.ticketKey, asked.id);
         return 'asked';
       }
       case 'for-lead': {
@@ -463,44 +836,124 @@ export class DuetRunner {
     if (item) await this.deps.store.savePlan(this.developer, today, moveUp(items, item.id));
   }
 
-  /** A bug signal that is not a Jira UAT BUG: the developer decides whether a fix session opens. */
-  private async askFix(bug: BugTicket, op: Extract<DuetOp, { type: 'task' }>): Promise<void> {
-    const question = `${bug.key}: ${bug.why}. Only a Jira UAT BUG opens a fix session by itself. Open one for ${bug.key}?`;
+  /** A REVISION the triage could not place: the developer decides once, with the evidence. */
+  private async askFix(bug: BugTicket, op: Extract<DuetOp, { type: 'task' }>, triage: Triage): Promise<void> {
+    const question = `${bug.key}: ${bug.why}. Triase belum bisa memastikan bug kode (${triage.evidence}). Buka sesi fix untuk ${bug.key}?`;
     const decision = await this.deps.store.addDecision(this.developer, bug.key, question, ['Open fix session', 'Later']);
-    await this.say(question, 'need-you', [
+    const asked = await this.say(question, 'need-you', [
       { id: 'choice-1', label: 'Open fix session', primary: true, op: { ...op, fix: true }, decisionId: decision.id },
       { id: 'later', label: 'Later', primary: false, decisionId: decision.id },
     ], bug.key);
+    this.openAsks.set(bug.key, asked.id);
     await this.deps.bus.emit({ source: 'Duet', kind: 'duet.fix-asked', ticketKey: bug.key, summary: `Asked the developer before a fix session for ${bug.key}: ${bug.why}`, dedupKey: `fix-asked:${bug.signal}` });
   }
 
+  /**
+   * True only when DOCK's triage of the ticket's latest local REVISION (that run, when a run id is given) says code bug: the gate
+   * QA's own fix message passes while the Conductor runs (E5). Not triaged yet is false.
+   */
+  fixAllowed(key: string, runId: string | null): boolean {
+    const signal = runId ? `qa:${runId}` : this.latestRevision.get(key.toUpperCase());
+    return !!signal && this.triaged.get(signal)?.cause === 'code-bug';
+  }
+
+  /** A local QA run that ended REVISION is triaged right away, before anything may send a fix for it. */
+  private async triageRun(event: StoredEvent): Promise<void> {
+    let data: { runId?: unknown; verdict?: unknown } | null = null;
+    try {
+      data = JSON.parse(event.payload ?? 'null');
+    } catch {
+      data = null;
+    }
+    if (!event.ticketKey || data?.verdict !== 'REVISION' || typeof data.runId !== 'string') return;
+    await this.triage({ key: event.ticketKey, why: `local QA run ${data.runId} is REVISION`, kind: 'Fix', signal: `qa:${data.runId}` });
+  }
+
+  /** QA reruns after the spec-fix job's own session finished a turn, not after any session of the ticket. */
+  private async rerunAfterSpecFix(event: StoredEvent): Promise<void> {
+    const key = event.ticketKey;
+    const jobId = key ? this.rerunAfterSpec.get(key) : undefined;
+    if (!key || !jobId || !this.deps.conductor.jobSession) return;
+    let sessionId: unknown = null;
+    try {
+      sessionId = (JSON.parse(event.payload ?? 'null') as { sessionId?: unknown } | null)?.sessionId ?? null;
+    } catch {
+      sessionId = null;
+    }
+    const own = await this.deps.conductor.jobSession(jobId).catch(() => null);
+    if (!own || own !== sessionId) return;
+    this.rerunAfterSpec.delete(key);
+    await this.runOp({ type: 'qa', ticketKey: key, prs: [] }, 'duet');
+  }
+
+  /** Sorts a bug signal into code bug, wrong spec or environment with its evidence (E5); a Jira UAT BUG with nothing to read stays a code bug. */
+  async triage(bug: BugTicket): Promise<Triage> {
+    if (bug.signal.startsWith('qa:')) this.latestRevision.set(bug.key.toUpperCase(), bug.signal);
+    const known = this.triaged.get(bug.signal);
+    if (known) return known;
+    const evidence = await this.deps.triageEvidence?.(bug).catch(() => null) ?? null;
+    let triage = classifyRevision(evidence ?? {});
+    if (triage.cause === 'unknown' && autoFix(bug)) triage = { cause: 'code-bug', evidence: bug.why };
+    this.triaged.set(bug.signal, triage);
+    return triage;
+  }
+
+  /**
+   * Triage before any fix (L13): only a code bug opens the fix session by itself (L7); a wrong spec gets a spec-fix session
+   * and a QA rerun after it; the environment gets a proof run; an unclear one asks the developer once.
+   */
   async handleBugs(bugs: BugTicket[]): Promise<void> {
     this.bugs = new Map(bugs.map((bug) => [bug.key.toUpperCase(), bug]));
+    const rows: string[][] = [];
     for (const bug of bugs) {
       const dedupKey = `fix:${bug.signal}`;
       if (await this.deps.bus.has(dedupKey) || await this.deps.bus.has(`fix-asked:${bug.signal}`)) continue;
-      const op = { type: 'task' as const, ticketKey: bug.key, prompt: fixPrompt(bug), fix: true };
-      if (!autoFix(bug)) {
-        await this.askFix(bug, op);
+      const triage = await this.triage(bug);
+      const op = { type: 'task' as const, ticketKey: bug.key, prompt: `${fixPrompt(bug)} Triage evidence: ${triage.evidence}`, fix: true };
+      await this.record(bug.why, `Triaged ${bug.key}: ${triage.cause}`, triage.evidence, bug.key);
+      if (triage.cause === 'unknown') {
+        await this.askFix(bug, op, triage);
         continue;
       }
-      const viaUatFlow = (await this.deps.uatFixFlow?.().catch(() => false)) === true;
-      const state = viaUatFlow ? 'queued' : await this.runOp(op, 'duet');
+      if (triage.cause === 'spec-wrong') {
+        this.lastJobId = null;
+        const state = await this.runOp({ type: 'task', ticketKey: bug.key, prompt: `Spec fix ${bug.key}: ${triage.evidence}. Change only the local QA spec so it follows the AC (no product code), then report with the usual checkpoint.`, fix: false }, 'duet', { specFix: true });
+        if (!LIVE_STATES.has(state)) continue;
+        if (this.lastJobId) this.rerunAfterSpec.set(bug.key, this.lastJobId);
+        await this.deps.bus.emit({ source: 'Duet', kind: 'duet.spec-fix', ticketKey: bug.key, summary: `Spec fix for ${bug.key}: ${triage.evidence}`, dedupKey, payload: { quiet: true } });
+        rows.push([bug.key, 'spec salah', triage.evidence, 'Perbaiki spec, lalu QA ulang']);
+        continue;
+      }
+      if (triage.cause === 'environment') {
+        const result = await this.deps.conductor.enqueue({ kind: 'qa', ticketKey: bug.key, payload: { prs: [], proof: true }, dedupKey: `proof:${bug.signal}`, planItemId: null, reason: 'Duet triage: prove an environment cause' });
+        await this.record('Duet triage', `Queued proof ${bug.key}`, result.reason ? `${result.state}: ${result.reason}` : result.state, bug.key, result.jobId);
+        if (!LIVE_STATES.has(result.state)) continue;
+        await this.deps.bus.emit({ source: 'Duet', kind: 'duet.proof', ticketKey: bug.key, summary: `Proof run for ${bug.key}: ${triage.evidence}`, dedupKey, payload: { quiet: true } });
+        rows.push([bug.key, 'lingkungan', triage.evidence, 'QA bukti ulang']);
+        continue;
+      }
+      const viaUatFlow = autoFix(bug) && (await this.deps.uatFixFlow?.().catch(() => false)) === true;
+      const viaQaAuto = !viaUatFlow && bug.signal.startsWith('qa:') && (await this.deps.qaAutoFix?.(bug.key).catch(() => false)) === true;
+      const state = viaUatFlow || viaQaAuto ? 'queued' : await this.runOp(op, 'duet');
       if (!LIVE_STATES.has(state)) continue;
       if (viaUatFlow) await this.record('Jira UAT BUG', `Left ${bug.key} to the UAT-bug fix flow`, 'it sends the QA comment to the Task session', bug.key);
-      await this.deps.bus.emit({ source: 'Duet', kind: 'duet.fix-opened', ticketKey: bug.key, summary: viaUatFlow ? `The UAT-bug fix flow handles ${bug.key}: ${bug.why}` : `Opened a fix session for ${bug.key}: ${bug.why}`, dedupKey });
+      if (viaQaAuto) await this.record('Local QA REVISION', `Left ${bug.key} to the local QA fix round`, 'it sends the failed TCs to the Task session now that triage said code bug', bug.key);
+      await this.deps.bus.emit({ source: 'Duet', kind: 'duet.fix-opened', ticketKey: bug.key, summary: viaUatFlow ? `The UAT-bug fix flow handles ${bug.key}: ${bug.why}` : viaQaAuto ? `The local QA fix round handles ${bug.key}: ${bug.why}` : `Opened a fix session for ${bug.key}: ${bug.why}`, dedupKey });
+      rows.push([bug.key, 'bug kode', triage.evidence, viaUatFlow ? 'Alur fix UAT jalan' : viaQaAuto ? 'Ronde fix QA lokal jalan' : 'Sesi fix dibuka']);
       const today = this.today();
       const applied = applyPlanOps(await this.deps.store.planItems(this.developer, today), [{ op: 'upsert', id: null, ticketKey: bug.key, kind: bug.kind, title: `Fix ${bug.key}`, why: bug.why, weight: 'heavy', state: 'queued', after: null, gate: null, mergeOrder: null, mergeText: null }], 'duet', () => this.deps.newId());
       const row = applied.items.find((item) => !item.removed && item.ticketKey === bug.key && item.kind === bug.kind);
       await this.deps.store.savePlan(this.developer, today, row ? moveUp(applied.items, row.id) : applied.items);
     }
+    if (rows.length) await this.say('Triase REVISION, sudah gw tindak lanjuti:', 'info', [], null, null, { columns: ['Tiket', 'Triase', 'Bukti', 'Langkah'], rows: rows.slice(0, 20) });
   }
 
   /**
-   * One need-you message listing the UAT MERGED tickets as ready, rerun first or not ready, with DOCK's own Move and Rerun QA
-   * buttons. It goes out again only when the set or a run id changes, unless the developer asked for it.
+   * The UAT MERGED tickets, act-then-report (L3): a ready one moves to UAT CHECK (the status gate is checked again when the job
+   * runs, E1, and drops the QA-* labels), a stale one gets a QA rerun; one table reports it with Undo per move. It runs again
+   * only when the set or a run id changes. `act` false (the developer asking in chat) only reports where each ticket stands.
    */
-  async proposeUatReady(force = false): Promise<boolean> {
+  async proposeUatReady(force = false, act = true): Promise<boolean> {
     if (!this.deps.uatReady || this.proposing) return false;
     this.proposing = true;
     try {
@@ -510,15 +963,40 @@ export class DuetRunner {
       if (!rows) return false;
       const signature = uatReadySignature(rows);
       if (!force && signature === ((await this.deps.lastUatReady?.()) ?? null)) return false;
+      if (!act) {
+        if (!rows.length) await this.say('None of your tickets is in UAT MERGED.', 'info');
+        else {
+          const label = { ready: 'Siap pindah UAT CHECK', rerun: 'Perlu QA ulang dulu', 'not-ready': 'Belum' } as const;
+          await this.say('Posisi tiket UAT MERGED (cuma laporan; gw gerakkan saat ada kejadian QA atau merge):', 'info', [], null, null, {
+            columns: ['Tiket', 'Posisi', 'Alasan', 'Status'],
+            rows: rows.slice(0, 20).map((row) => [row.key, label[row.kind], row.why, row.kind === 'not-ready' ? 'waiting' : 'queued']),
+          });
+        }
+        return true;
+      }
       await this.deps.saveUatReady?.(signature);
       if (!rows.length) {
         if (force) await this.say('None of your tickets is in UAT MERGED.', 'info');
         return false;
       }
-      const { text, actions } = uatReadyMessage(rows);
-      await this.say(text, actions.length ? 'need-you' : 'info', actions);
+      const table: string[][] = [];
+      const undo: DuetSayAction[] = [];
+      for (const row of rows) {
+        if (row.kind === 'not-ready') {
+          table.push([row.key, 'Belum', row.why, 'waiting']);
+          continue;
+        }
+        this.lastJobId = null;
+        const op: DuetOp = row.kind === 'ready' ? { type: 'status', ticketKey: row.key, target: 'UAT CHECK' } : { type: 'qa', ticketKey: row.key, prs: [] };
+        const state = await this.runOp(op, 'duet');
+        table.push([row.key, row.kind === 'ready' ? 'Pindah UAT CHECK, hapus label QA-*' : 'Ulang QA lokal', row.why, state]);
+        const action = this.undoFor(op, state, this.lastJobId, undo.length);
+        if (action && undo.length < 4) undo.push(action);
+      }
+      const acted = rows.filter((row) => row.kind !== 'not-ready').length;
+      await this.say(acted ? 'Udah gw kerjain (UAT MERGED):' : 'Tiket UAT MERGED, belum ada yang siap:', 'info', undo, null, null, { columns: ['Tiket', 'Aksi', 'Alasan', 'Status'], rows: table.slice(0, 20) });
       const count = (kind: UatReadyRow['kind']) => rows.filter((row) => row.kind === kind).length;
-      await this.record('UAT MERGED tickets', 'Proposed UAT CHECK moves', `${count('ready')} ready, ${count('rerun')} rerun QA, ${count('not-ready')} not ready`);
+      await this.record('UAT MERGED tickets', 'Moved ready tickets and reran stale QA', `${count('ready')} ready, ${count('rerun')} rerun QA, ${count('not-ready')} not ready`);
       return true;
     } finally {
       this.proposing = false;
@@ -600,6 +1078,14 @@ export class DuetRunner {
         throw new OrchestratorInputError(`${action.label} did not run (${stale.join('; ')}); the message stays open`);
       }
     }
+    if (action.undoJob) {
+      const stopped = await this.deps.conductor.cancel?.(action.undoJob).catch(() => false);
+      if (!stopped) {
+        await this.deps.store.releaseMessage(messageId).catch(() => undefined);
+        throw new OrchestratorInputError(`${action.label} did not run: the job could not be stopped; the message stays open`);
+      }
+      await this.record('Developer answered', action.label, `stopped job ${action.undoJob}`);
+    }
     if (ops.length) {
       const states: string[] = [];
       for (const op of ops) {
@@ -640,8 +1126,9 @@ export class DuetRunner {
     const body = text.trim();
     if (!body || body.length > 4000) throw new OrchestratorInputError('A message needs between 1 and 4000 characters');
     const message = await this.deps.store.addMessage({ developer: this.developer, role: 'user', text: body });
+    if (REMIND_ASK.test(body)) this.remindAskedAt = this.deps.now().getTime();
     await this.deps.bus.emit({ source: 'You', kind: 'you.message', summary: `Developer: ${body.slice(0, 400)}`, dedupKey: `message:${message.id}` });
-    if (UAT_READY_ASK.test(body)) void this.proposeUatReady(true).catch(() => false);
+    if (UAT_READY_ASK.test(body)) void this.proposeUatReady(true, false).catch(() => false);
     return message;
   }
 }

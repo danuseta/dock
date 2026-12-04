@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { DEFAULT_LIMITS, limitsText, validateLimits, type ConductorLimits } from './conductor-limits';
 import type { ConductorGates } from './conductor-gates';
 
-export type JobKind = 'task' | 'qa' | 'resume' | 'merge' | 'status' | 'jira-comment' | 'discord-post' | 'guess' | 'notify' | 'docs-merge';
+export type JobKind = 'task' | 'build' | 'qa' | 'resume' | 'merge' | 'status' | 'jira-comment' | 'discord-post' | 'guess' | 'notify' | 'docs-merge';
 export type JobWeight = 'heavy' | 'qa' | 'light';
 export type JobState = 'queued' | 'held' | 'running' | 'done' | 'failed' | 'dropped';
 
@@ -83,6 +83,10 @@ export interface ConductorDeps {
   active(): Promise<boolean>;
   /** True when the ticket is closed or done in Jira; its closed sessions are not resumed. */
   ticketClosed?(key: string): Promise<boolean>;
+  /** The ticket's newest finished local QA run started at or after `since`, with the BE and FE commits it tested; null when there is none yet. */
+  qaTested?(key: string, since: Date): { runId: string; be: string | null; fe: string | null } | null;
+  /** Stops a session's turn the way the stop action does; cancel uses it for a job whose session already started. */
+  stopSession?(sessionId: string): Promise<unknown>;
   store: ConductorStore;
   gates: ConductorGates | null;
   now(): Date;
@@ -91,6 +95,7 @@ export interface ConductorDeps {
 export interface ConductorSlotView { name: string; holder: string | null; sessionId: string | null; ticketKey: string | null; state: string }
 export interface ConductorView { holding: boolean; reason: string; slots: ConductorSlotView[]; queue: number; limits: string; gates: string | null }
 export interface ConductorJobView { id: string; kind: string; ticketKey: string | null; state: string; slot: string | null; holdReason: string | null; sessionId: string | null; attempts: number; result: string | null; createdAt: string; startedAt: string | null; finishedAt: string | null }
+export interface ConductorCapacity { total: number; reviews: number; heavyRunning: number; free: number; qaFree: boolean }
 export interface ConductorStatusView { conductor: ConductorView; limits: ConductorLimits; load1: number | null; freeRamGb: number | null; mongoUp: boolean | null; redisUp: boolean | null; jobs: ConductorJobView[] }
 
 export const HEAVY_TITLE = /^(Task|Review|Scout)-/;
@@ -108,8 +113,14 @@ const HELD_RETRY_MAX_MS = 30 * 60 * 1000;
 export const HELD_MAX_ATTEMPTS = 8;
 export const HELD_MAX_AGE_MS = 24 * 3600 * 1000;
 export const RESTARTED = 'DOCK restarted';
+export const INTERRUPTED = 'interrupted by workspace shutdown';
 const inPass = new AsyncLocalStorage<boolean>();
 const WIB_OFFSET_MS = 7 * 3600 * 1000;
+const DAY_MS = 24 * 3600 * 1000;
+const TESTED_MAX_AGE_MS = 24 * 3600 * 1000;
+/** How long before a shutdown a cut-off session may have last spoken and still be resumed at boot. */
+const SHUTDOWN_WINDOW_MS = 3 * 3600 * 1000;
+export const SHUTDOWN_DETAIL = 'the workspace shut down';
 
 export type SessionClass = 'heavy' | 'qa' | 'exempt' | 'other';
 
@@ -121,8 +132,32 @@ export function sessionClass(session: Pick<SessionLite, 'title' | 'mode'>): Sess
   return QA_TITLE.test(title) ? 'qa' : 'other';
 }
 
+/** A Review session the developer opened by hand: it takes one of the total slots, not a heavy slot. */
+export const manualReview = (session: Pick<SessionLite, 'title' | 'origin' | 'mode'>) => /^Review-/.test(session.title ?? '') && session.origin !== 'cron' && session.mode !== 'gm';
+
+/** The most recent `workspaceOffHour` WIB at or before `now`. */
+export function lastShutdown(limits: Pick<ConductorLimits, 'workspaceOffHour'>, now: Date): Date {
+  const wibNow = now.getTime() + WIB_OFFSET_MS;
+  let off = Math.floor(wibNow / DAY_MS) * DAY_MS + limits.workspaceOffHour * 3600 * 1000;
+  if (off > wibNow) off -= DAY_MS;
+  return new Date(off - WIB_OFFSET_MS);
+}
+
+/** A cron Task session whose first turn waits for its start, not held by the Conductor: it is about to take a heavy slot. */
+const firstTurnWaiting = (session: SessionLite) => session.status === 'queued' && session.origin === 'cron' && /^Task-/.test(session.title ?? '')
+  && !session.claudeSessionId && !(session.statusDetail ?? '').startsWith('Held by Conductor');
+
+/** Why a QA run may not start now: it could not finish before the workspace shuts down at `workspaceOffHour` WIB; else null. */
+export function qaNightHold(limits: Pick<ConductorLimits, 'workspaceOffHour' | 'qaMaxMinutes'>, now: Date): string | null {
+  const wibNow = now.getTime() + WIB_OFFSET_MS;
+  let off = Math.floor(wibNow / DAY_MS) * DAY_MS + limits.workspaceOffHour * 3600 * 1000;
+  if (off <= wibNow) off += DAY_MS;
+  if (wibNow + limits.qaMaxMinutes * 60 * 1000 <= off) return null;
+  return `the workspace shuts down at ${String(limits.workspaceOffHour).padStart(2, '0')}:00 WIB and a QA run takes up to ${limits.qaMaxMinutes} min: it starts after the next boot`;
+}
+
 export function weightOf(kind: JobKind, payload: Record<string, unknown> = {}): JobWeight {
-  if (kind === 'task') return 'heavy';
+  if (kind === 'task' || kind === 'build') return 'heavy';
   if (kind === 'qa') return 'qa';
   if (kind === 'resume') return payload.weight === 'qa' ? 'qa' : 'heavy';
   return 'light';
@@ -189,7 +224,7 @@ export class Conductor {
   }
 
   async setLimits(input: unknown): Promise<ConductorLimits> {
-    const limits = validateLimits(input);
+    const limits = validateLimits(input, await this.limits());
     await this.deps.saveLimits?.(limits);
     void this.pump();
     return limits;
@@ -231,10 +266,10 @@ export class Conductor {
     return { state: after.state as JobState, jobId: after.id, reason: after.holdReason ?? (after.state === 'failed' ? after.result : null) };
   }
 
-  /** Why a new job is a duplicate, or null: the same dedup key, an open task or QA job of the ticket, or a live QA session of it. */
+  /** Why a new job is a duplicate, or null: the same dedup key, an open task, build or QA job of the ticket, or a live QA session of it. */
   private async duplicateOf(kind: JobKind, ticketKey: string | null, dedupKey: string | null): Promise<string | null> {
     if (dedupKey && (await this.deps.store.listJobs({ dedupKey, limit: 1 })).length) return `already queued as ${dedupKey}`;
-    if ((kind === 'task' || kind === 'qa') && ticketKey) {
+    if ((kind === 'task' || kind === 'build' || kind === 'qa') && ticketKey) {
       const open = await this.deps.store.openJobFor(kind, ticketKey);
       if (open) return `${kind} ${ticketKey} is already ${open.state}`;
       if (kind === 'qa' && (await this.deps.sessions()).some((session) => QA_TITLE.test(session.title) && session.ticketKey === ticketKey && LIVE(session.status))) {
@@ -270,8 +305,10 @@ export class Conductor {
     ]);
     const jobs = [...queued, ...held].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
     const started: Record<'heavy' | 'qa', number> = { heavy: 0, qa: 0 };
+    const now = this.deps.now().getTime();
     for (const job of jobs) {
       if (job.state === 'held' && job.weight === 'light') continue;
+      if (job.state === 'held' && job.startedAt && now - job.startedAt.getTime() < heldWait(job.attempts)) continue;
       const run = this.executors.get(job.kind);
       if (!run) {
         const reason = `no ${job.kind} runner on this DOCK yet`;
@@ -303,7 +340,7 @@ export class Conductor {
       const saw = `${job.kind}${job.ticketKey ? ` ${job.ticketKey}` : ''}`;
       if (out.held) {
         await this.deps.store.updateJob(job.id, { state: 'held', holdReason: out.held, slot: null, result: out.result || null });
-        await this.note({ source: 'Duet', saw, did: `Held ${job.kind}`, result: out.held, ticketKey: job.ticketKey, jobId: job.id });
+        if (job.holdReason !== out.held) await this.note({ source: 'Duet', saw, did: `Held ${job.kind}`, result: out.held, ticketKey: job.ticketKey, jobId: job.id });
         continue;
       }
       await this.deps.store.updateJob(job.id, { state: out.ok ? 'done' : 'failed', result: out.result, sessionId: out.sessionId ?? running.sessionId, finishedAt: this.deps.now(), ...(out.ok ? {} : { dedupKey: null }) });
@@ -311,8 +348,17 @@ export class Conductor {
     }
   }
 
-  private async busy(weight: 'heavy' | 'qa', exceptSessionId: string | null): Promise<number> {
-    return (await this.deps.sessions()).filter((session) => session.id !== exceptSessionId && session.status === 'running' && sessionClass(session) === weight).length;
+  /**
+   * Heavy: running Task, Review and Scout sessions but the developer's manual reviews, plus cron Task sessions whose first
+   * turn waits to start. QA: live QA sessions, a first turn still queued included.
+   */
+  private async busy(weight: 'heavy' | 'qa', exceptSessionId: string | null, sessions?: SessionLite[]): Promise<number> {
+    return (sessions ?? await this.deps.sessions()).filter((session) => session.id !== exceptSessionId && sessionClass(session) === weight
+      && (weight === 'qa' ? LIVE(session.status) : (session.status === 'running' || firstTurnWaiting(session)) && !manualReview(session))).length;
+  }
+
+  private static reviews(sessions: SessionLite[], exceptSessionId: string | null): number {
+    return sessions.filter((session) => session.id !== exceptSessionId && manualReview(session) && LIVE(session.status)).length;
   }
 
   /** Why the machine cannot take one more job of this weight now, or null. */
@@ -325,10 +371,29 @@ export class Conductor {
     const [limits, sample] = await Promise.all([this.limits(), this.deps.sample()]);
     const machine = machineHold(limits, sample);
     if (machine) return machine;
-    const busy = await this.busy(weight, exceptSessionId) + extra[weight];
-    if (weight === 'heavy' && busy >= limits.heavy) return `${busy} of ${limits.heavy} heavy in use`;
-    if (weight === 'qa' && busy >= limits.qaSandboxes) return `${busy} of ${limits.qaSandboxes} QA sandboxes in use`;
+    if (weight === 'qa') {
+      const night = qaNightHold(limits, this.deps.now());
+      if (night) return night;
+    }
+    const sessions = await this.deps.sessions();
+    const busy = await this.busy(weight, exceptSessionId, sessions) + extra[weight];
+    if (weight === 'qa') return busy >= limits.qaSandboxes ? `${busy} of ${limits.qaSandboxes} QA sandboxes in use` : null;
+    if (busy >= limits.heavy) return `${busy} of ${limits.heavy} heavy in use`;
+    const reviews = Conductor.reviews(sessions, exceptSessionId);
+    if (busy + reviews >= limits.totalSlots) return `${busy + reviews} of ${limits.totalSlots} slots in use (${reviews} manual ${reviews === 1 ? 'review' : 'reviews'})`;
     return null;
+  }
+
+  /**
+   * The slots Duet may still fill: total slots minus the developer's live manual Review sessions minus running heavy
+   * sessions, never past the heavy limit; and whether the single QA slot is free.
+   */
+  async capacity(): Promise<ConductorCapacity> {
+    const [limits, sessions] = await Promise.all([this.limits(), this.deps.sessions()]);
+    const reviews = Conductor.reviews(sessions, null);
+    const heavyRunning = await this.busy('heavy', null, sessions);
+    const free = Math.max(0, Math.min(limits.totalSlots - reviews - heavyRunning, limits.heavy - heavyRunning));
+    return { total: limits.totalSlots, reviews, heavyRunning, free, qaFree: !(await this.qaFull(null)) };
   }
 
   /**
@@ -403,7 +468,50 @@ export class Conductor {
     if (!(await this.deps.active().catch(() => false))) return;
     for (const session of await this.deps.sessions()) await this.resume(session);
     await this.retryHeld();
+    await this.recordTested().catch(() => undefined);
     await this.pump();
+  }
+
+  /** A finished QA job gets the run and the BE and FE commits it tested on its result, once the run is done. */
+  private async recordTested(): Promise<void> {
+    const tested = this.deps.qaTested;
+    if (!tested) return;
+    const since = new Date(this.deps.now().getTime() - TESTED_MAX_AGE_MS);
+    for (const job of await this.deps.store.listJobs({ kind: 'qa', states: ['done'], since, limit: 50 })) {
+      if (!job.ticketKey || !job.startedAt || /\btested BE\b/.test(job.result ?? '')) continue;
+      const run = tested(job.ticketKey, job.startedAt);
+      if (!run) continue;
+      const line = `run ${run.runId} tested BE ${run.be ?? 'unknown'} FE ${run.fe ?? 'unknown'}`;
+      await this.deps.store.updateJob(job.id, { result: job.result ? `${job.result}; ${line}` : line });
+    }
+  }
+
+  /**
+   * At boot: heavy and QA jobs left running by the process before go back to the queue in their old order, unless a live
+   * session still does their work (then they are done). One quiet event reports the jobs requeued.
+   */
+  async requeueInterrupted(): Promise<number> {
+    const running = (await this.deps.store.listJobs({ states: ['running'], weights: ['heavy', 'qa'], limit: 200 })).filter((job) => !this.runningIds.has(job.id));
+    if (!running.length) return 0;
+    const sessions = await this.deps.sessions().catch(() => [] as SessionLite[]);
+    let requeued = 0;
+    for (const job of running) {
+      const saw = `${job.kind}${job.ticketKey ? ` ${job.ticketKey}` : ''}`;
+      const alive = sessions.find((session) => LIVE(session.status) && (job.sessionId ? session.id === job.sessionId : job.ticketKey !== null && session.ticketKey === job.ticketKey && sessionClass(session) === job.weight));
+      if (alive) {
+        const result = `${alive.title} kept running across the restart`;
+        await this.deps.store.updateJob(job.id, { state: 'done', result, sessionId: alive.id, finishedAt: this.deps.now() });
+        await this.note({ source: 'Machine', saw, did: `Kept ${job.kind}`, result, ticketKey: job.ticketKey, jobId: job.id });
+        continue;
+      }
+      await this.deps.store.updateJob(job.id, { state: 'queued', holdReason: INTERRUPTED, slot: null, startedAt: null });
+      await this.note({ source: 'Machine', saw, did: `Queued ${job.kind} again`, result: INTERRUPTED, ticketKey: job.ticketKey, jobId: job.id });
+      requeued += 1;
+    }
+    if (requeued) {
+      await this.emitEvent({ source: 'Machine', kind: 'conductor.interrupted', summary: `${requeued} ${requeued === 1 ? 'job' : 'jobs'} ${INTERRUPTED} went back to the queue`, dedupKey: `interrupted:${this.deps.now().toISOString()}`, payload: { quiet: true } });
+    }
+    return requeued;
   }
 
   /**
@@ -422,9 +530,8 @@ export class Conductor {
         await this.emitEvent({ source: 'Machine', kind: 'conductor.job-failed', ticketKey: job.ticketKey, summary: `${saw} gave up: ${reason}`, dedupKey: `job-failed:${job.id}`, payload: { level: 'need-you', jobId: job.id, reason } });
         continue;
       }
-      const wait = Math.min(HELD_RETRY_MAX_MS, HELD_RETRY_BASE_MS * 2 ** Math.max(0, job.attempts - 1));
       const last = (job.startedAt ?? job.createdAt).getTime();
-      if (now - last >= wait) await this.deps.store.updateJob(job.id, { state: 'queued' });
+      if (now - last >= heldWait(job.attempts)) await this.deps.store.updateJob(job.id, { state: 'queued' });
     }
   }
 
@@ -439,6 +546,57 @@ export class Conductor {
       failed += 1;
     }
     return failed;
+  }
+
+  /**
+   * At boot: a cron Task or QA session cut off by the last `workspaceOffHour` shutdown (an error the bridge gave) and last
+   * updated in the 3 h before it gets one resume (Task) or a new QA job, once per session and shutdown, unless its ticket
+   * already has an open job or is closed. The 30 min resume window does not apply. A session still live in the database is
+   * left to the stale sweep and its resume, so it is not resumed twice.
+   */
+  async resumeAfterShutdown(): Promise<number> {
+    if (!(await this.deps.active().catch(() => false))) return 0;
+    const now = this.deps.now();
+    const off = lastShutdown(await this.limits(), now);
+    let queued = 0;
+    for (const session of await this.deps.sessions()) {
+      const isTask = session.origin === 'cron' && /^Task-/.test(session.title);
+      const isQa = QA_TITLE.test(session.title);
+      if ((!isTask && !isQa) || !session.ticketKey || !session.updatedAt) continue;
+      const cut = session.status === 'error' && RESUME_TEXTS.has(session.statusDetail ?? '');
+      const at = session.updatedAt.getTime();
+      if (!cut || at > off.getTime() || at < off.getTime() - SHUTDOWN_WINDOW_MS) continue;
+      const kinds = isQa ? ['qa'] : ['resume', 'task', 'build'];
+      if ((await Promise.all(kinds.map((kind) => this.deps.store.openJobFor(kind, session.ticketKey!)))).some(Boolean)) continue;
+      if (this.deps.ticketClosed && (await this.deps.ticketClosed(session.ticketKey).catch(() => false))) continue;
+      const dedupKey = `boot:${session.id}:${off.toISOString()}`;
+      const result = isQa
+        ? await this.enqueue({ kind: 'qa', ticketKey: session.ticketKey, payload: { prs: [] }, dedupKey, reason: `${session.title}: ${SHUTDOWN_DETAIL}` })
+        : await this.enqueue({ kind: 'resume', ticketKey: session.ticketKey, payload: { sessionId: session.id, title: session.title, detail: SHUTDOWN_DETAIL, weight: 'heavy' }, dedupKey, reason: `${session.title}: ${SHUTDOWN_DETAIL}` });
+      if (result.state !== 'dropped') queued += 1;
+    }
+    return queued;
+  }
+
+  /**
+   * Cancels a job: a queued or held one is dropped; a finished one that started a session stops that session's turn.
+   * False when the job is unknown, still running its executor, or has nothing left to stop.
+   */
+  async cancel(jobId: string): Promise<boolean> {
+    const job = await this.deps.store.getJob(jobId);
+    if (!job) return false;
+    const saw = `${job.kind}${job.ticketKey ? ` ${job.ticketKey}` : ''}`;
+    if (job.state === 'queued' || job.state === 'held') {
+      await this.deps.store.updateJob(job.id, { state: 'dropped', result: 'cancelled by the developer', slot: null, finishedAt: this.deps.now(), dedupKey: null });
+      await this.note({ source: 'You', saw, did: `Cancelled ${job.kind}`, result: 'dropped from the queue', ticketKey: job.ticketKey, jobId: job.id });
+      return true;
+    }
+    if (job.state !== 'done' || !job.sessionId || !this.deps.stopSession) return false;
+    await this.deps.stopSession(job.sessionId);
+    const result = `${job.result ? `${job.result}; ` : ''}cancelled by the developer: its session was stopped`;
+    await this.deps.store.updateJob(job.id, { state: 'dropped', result, dedupKey: null });
+    await this.note({ source: 'You', saw, did: `Cancelled ${job.kind}`, result: 'stopped its session', ticketKey: job.ticketKey, jobId: job.id });
+    return true;
   }
 
   /** Queues one resume for a Task or QA session whose turn DOCK closed in the last 30 min, at most twice per session per WIB day, unless its ticket is closed. */
@@ -503,6 +661,9 @@ export class Conductor {
   }
 
 }
+
+/** The wait before a held job runs again: 1 min doubling with each try, at most 30 min. */
+const heldWait = (attempts: number) => Math.min(HELD_RETRY_MAX_MS, HELD_RETRY_BASE_MS * 2 ** Math.max(0, attempts - 1));
 
 const GB = 1024 ** 3;
 
