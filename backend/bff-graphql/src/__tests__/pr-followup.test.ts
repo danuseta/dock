@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
-import { sendBroadcast, type BroadcastDeps } from '../integrations/broadcast';
+import { isUatFixPost, sendBroadcast, type BroadcastDeps } from '../integrations/broadcast';
 import { DiscordService } from '../integrations/discord';
 import { DEFAULT_PR_TAG_TEMPLATE, RoleLookup, normalizePrTagTemplate, sendPrFollowUps, slotsFor, type AllowedMentions, type PrFollowUpDeps } from '../integrations/pr-followup';
 import type { PushMessage } from '../integrations/push';
@@ -35,6 +35,13 @@ test('one ticket that is not a Bug asks for two reviewers', async () => {
   await sendPrFollowUps(deps, { settings: {}, tickets: [bug('QRD-1565'), task('QRD-1579')] });
   assert.strictEqual(sent[0].content, '<@&555> -2 mas mas, thanks');
   assert.deepStrictEqual([slotsFor(['bug']), slotsFor(['Story']), slotsFor(['Bug', 'Sub-task']), slotsFor(['Bug', null])], ['-1', '-2', '-2', null]);
+});
+
+test('a UAT fix asks for one reviewer whatever the issue type, and is not told about a missing type', async () => {
+  const { deps, sent, pushes } = world();
+  await sendPrFollowUps(deps, { settings: {}, tickets: [task('QRD-1584'), { key: 'QRD-1583', issueType: null }], uatFix: true });
+  assert.strictEqual(sent[0].content, '<@&555> -1 mas mas, thanks');
+  assert.deepStrictEqual(pushes, []);
 });
 
 test('without an issue type from Jira the tag asks for two and the owner is told', async () => {
@@ -116,6 +123,17 @@ test('the broadcast hands the thread, the tickets and the notes to the follow-up
   assert.strictEqual(posts[0].threadId, 'thread-9');
   assert.strictEqual(posts[0].notes, 'see the seed');
   assert.deepStrictEqual(posts[0].tickets.map((ticket: { issueType: string }) => ticket.issueType), ['Task']);
+});
+
+test('the broadcast marks a [UAT Fix] thread or a ticket back from UAT as a UAT fix, and a new ticket as not', async () => {
+  const posts: any[] = [];
+  const { deps } = broadcastDeps({ followUp: async (post) => { posts.push(post); } });
+  await sendBroadcast(deps, { ticketKey: 'QRD-1579', threadName: '[UAT Fix] [QRD-1579] Custom tool' });
+  await sendBroadcast(deps, { ticketKey: 'QRD-1579' });
+  const uatBug = broadcastDeps({ followUp: async (post) => { posts.push(post); }, ticket: async (key) => ({ key, title: `T ${key}`, status: 'UAT BUG / Improvement', issueType: 'Story' }) });
+  await sendBroadcast(uatBug.deps, { ticketKey: 'QRD-1579' });
+  assert.deepStrictEqual(posts.map((post) => post.uatFix), [true, false, true]);
+  assert.deepStrictEqual([isUatFixPost({}, [{ status: 'UAT CHECK' }]), isUatFixPost({ customMessage: 'fix [uat fix]' }, []), isUatFixPost({}, [{ status: 'PR Review' }])], [true, true, false]);
 });
 
 test('a failing follow-up does not fail or undo the broadcast', async () => {
