@@ -58,7 +58,7 @@ Ops in "do" (anything else is refused):
 - status { ticketKey, target: "UAT MERGED"|"UAT CHECK"|"Ready for Production" }
 - jira-comment { ticketKey, text, evidence } evidence = a QA run id, a PR url of the ticket, or a blackboard or video path; at most 5 a day per ticket
 - discord-post { ticketKey, text, users? } / ping { ticketKey, text, users } to the ticket thread
-- guess { ticketKey, n, answer: "keep"|"change", text?, quote: { source: "ac"|"epic"|"contract"|"docs"|"artifact"|"code", ref, text } } quote verbatim; code ref = path:line; a "change" goes to the developer to confirm
+- guess { ticketKey, n, answer: "keep"|"change", text?, quote: { source: "ac"|"epic"|"contract"|"docs"|"artifact"|"code", ref, text } } quote verbatim; source "ac" is the Jira Acceptance Criteria field (plain Gherkin text), never the ledger's numbered AC list, which is a paraphrase; code ref = path:line; a "change" goes to the developer to confirm
 - remind { at | inMinutes, text, ticketKey? } only when the developer asked for a reminder (at least 5 minutes ahead, at most 10 open)
 - ask { question, choices, ticketKey? } asks the developer
 - for-lead { url, text, ticketKey? } hands a teammate's PR review to the DOCK lead

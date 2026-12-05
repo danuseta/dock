@@ -39,6 +39,18 @@ describe('Duet GUESS answers', () => {
     assert.deepEqual(t.calls, ['ask:QRD-1:2:the quote is not in ac QRD-1']);
   });
 
+  it('a first miss on the AC hands Duet the Jira AC file instead of asking; a second miss asks', async () => {
+    const saved: string[] = [];
+    const t = setup({ saveAc: async (key, text) => { saved.push(`${key}:${text}`); return `/state/duet-ac/${key}.txt`; } });
+    const first = await t.guess.run(job('The list shows twenty rows per page'));
+    assert.equal(first.ok, false);
+    assert.match(first.result, /The Jira AC text is in \/state\/duet-ac\/QRD-1\.txt/);
+    assert.deepEqual(saved, [`QRD-1:${AC}`]);
+    assert.deepEqual(t.calls, []);
+    await t.guess.run(job('The list shows twenty rows per page'));
+    assert.deepEqual(t.calls, ['ask:QRD-1:2:the quote is not in ac QRD-1']);
+  });
+
   it('a quote present in the AC confirms with "Duet: ac"', async () => {
     const t = setup();
     const out = await t.guess.run(job('The list shows ten rows per page'));
