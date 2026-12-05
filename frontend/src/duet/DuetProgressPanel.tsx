@@ -7,13 +7,13 @@ const BUCKET_LABEL: Record<string, string> = { done: 'Done', running: 'Running',
 const pillClass = 'inline-flex items-center whitespace-nowrap rounded-xs px-2 py-0.5 text-xs font-semibold';
 
 /** Sprint progress: percent, bucket counts, deadline countdown and every ticket with its next step. */
-export const DuetProgressPanel: React.FC<{ progress: DuetProgress | null; collapsible: boolean }> = ({ progress, collapsible }) => {
+export const DuetProgressPanel: React.FC<{ progress: DuetProgress | null; collapsible: boolean; className?: string }> = ({ progress, collapsible, className }) => {
   const [open, setOpen] = useState(!collapsible);
   if (!progress) return null;
   const deadline = deadlineLabel(progress.deadline);
   const counts: Array<[string, number]> = [['Done', progress.done], ['Running', progress.running], ['Todo', progress.todo], ['Waiting', progress.waiting]];
   return (
-    <section className="mb-4 min-w-0 flex-none rounded-md border border-border bg-surface-0" aria-label="Sprint progress">
+    <section className={cn('min-w-0 flex-none rounded-md border border-border bg-surface-0', className ?? 'mb-4')} aria-label="Sprint progress">
       <button type="button" className="flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3 text-left max-[760px]:min-h-11" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
         <h2 className="text-balance font-display text-base font-bold">Progress{progress.sprint ? ` · ${progress.sprint}` : ''}</h2>
         <span className="font-display text-xl font-bold tabular-nums">{progress.percent}%</span>

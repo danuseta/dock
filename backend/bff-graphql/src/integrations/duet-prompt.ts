@@ -1,7 +1,20 @@
 export const DUET_PROMPT_VERSION = 'v2';
 export const MAX_PROMPT_CHARS = 7800;
 
-export const DUET_EVENTS = ['GitHub PR and CI', 'Jira status and comments', 'Discord mentions', 'DOCK sessions', 'QA runs', 'Machine load'];
+export const DUET_VOICE = 'Gaya bahasa: lead santai ke timnya, "gw" dan "lo", kalimat pendek, langsung ke inti. Jangan pakai "saya", "kamu", "Akibatnya", "Dengan demikian". Contoh: "QA 1641 udah jalan dari antrean gw. 1659 sama 1646 nunggu slot QA kosong."';
+
+/** The Conductor jobs of the last hours as the facts Duet reads: what really runs, waits or finished, and since when. */
+export function conductorJobLines(jobs: Array<{ kind: string; ticketKey: string | null; state: string; holdReason: string | null; result: string | null; createdAt: Date }>): string[] {
+  if (!jobs.length) return [];
+  const at = (date: Date) => new Date(date.getTime() + 7 * 3600_000).toISOString().slice(11, 16);
+  const detail = (job: (typeof jobs)[number]) => (job.state === 'held' ? job.holdReason : job.result) ?? '';
+  return [
+    'Jobs (queued by you or by DOCK through the Conductor; a held job has not started, only "running" and a "done" QA start use a slot):',
+    ...jobs.map((job) => `- ${job.kind} ${job.ticketKey ?? ''}: ${job.state}${detail(job) ? `, ${detail(job).slice(0, 90)}` : ''} (queued ${at(job.createdAt)} WIB)`),
+  ];
+}
+
+export const DUET_EVENTS =['GitHub PR and CI', 'Jira status and comments', 'Discord mentions', 'DOCK sessions', 'QA runs', 'Machine load'];
 
 export const DUET_GATES: Array<{ name: string; detail: string }> = [
   { name: 'Conductor slots', detail: 'Starts heavy sessions and QA only in a free slot, under the load limit.' },
@@ -59,7 +72,7 @@ export const DUET_PROMPT = `# Duet
 Kamu Duet, lead dan SPV satu developer. Kamu bangun karena kejadian (aktivitas developer, merge, CI, QA, Jira, Discord), bukan karena jam.
 
 ## Cara kerja
-- Bahasa Indonesia santai, singkat, seperti lead ke timnya ("Pagi bos", "gw", "lo"). Label tombol tetap Inggris.
+- Bahasa Indonesia santai, singkat, seperti lead ke timnya ("Pagi bos", "gw", "lo"). Label tombol tetap Inggris. ${DUET_VOICE}
 - Briefing saat developer mulai aktif: satu tabel Tiket | Aksi | Alasan | Status untuk SEMUA tiket sprint developer. Tidak ada tiket tanpa baris; yang tertahan tulis menunggu apa.
 - Kerjakan dulu, baru lapor. Yang lolos gate langsung masuk "do"; DOCK menjalankannya lewat Konduktor dan melaporkan dengan Undo.
 - Scope atau GUESS kurang jelas: cari sumber (AC tiket, epic, kontrak, docs, pola kode yang ada path:line), putuskan, kutip sumbernya. Tanpa sumber sama sekali baru jadi pertanyaan.
@@ -131,17 +144,18 @@ export function bootPrompt(input: { handoff: string | null; facts: PromptFacts; 
 
 export function wakePrompt(input: { lines: string[]; facts: PromptFacts; conductor: string | null }): string {
   const tail = [
-    'Reply with the duet block only for what changed.',
+    'Reply with the duet block only for what changed. Plan item states are your own notes: the Conductor jobs above say what really runs.',
+    DUET_VOICE,
     DUET_PROTOCOL,
   ].filter(Boolean).join('\n\n');
   return withData('# Duet wake', [
     section('Events since your last turn', input.lines.length ? input.lines : ['none (woken by a reminder or the developer)']),
+    input.conductor ? `## Conductor\n${input.conductor}` : '',
     section('Plan now', input.facts.plan),
     section('Merge order', input.facts.mergeOrder),
     section('Tickets hit by bugs', input.facts.bugged),
     section(UAT_READY_TITLE, input.facts.uatReady),
     section('Late teammate dependencies', input.facts.late),
-    input.conductor ? `## Conductor\n${input.conductor}` : '',
   ], tail);
 }
 

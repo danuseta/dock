@@ -280,8 +280,6 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
         </div>
       )}
 
-      <DuetProgressPanel progress={progressData?.duetProgress ?? null} collapsible={phone} />
-
       {status.paused && (
         <div className="mb-4 flex flex-none flex-wrap items-center justify-between gap-3 rounded-md border border-status-warn/40 bg-status-warn-bg px-4 py-3 text-sm text-status-warn" role="status">
           <span className="flex items-center gap-2"><Pause size={15} aria-hidden="true" />Duet is paused. It takes no new actions until you resume.</span>
@@ -334,7 +332,8 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
           </div>
         </article>
 
-        <div className="grid min-w-0 gap-5 min-[1101px]:h-full min-[1101px]:min-h-0 min-[1101px]:grid-rows-[minmax(0,55fr)_minmax(0,45fr)]">
+        <div className={cn('grid min-w-0 gap-5 min-[1101px]:h-full min-[1101px]:min-h-0', progressData?.duetProgress ? 'min-[1101px]:grid-rows-[auto_minmax(0,55fr)_minmax(0,45fr)]' : 'min-[1101px]:grid-rows-[minmax(0,55fr)_minmax(0,45fr)]')}>
+          <DuetProgressPanel progress={progressData?.duetProgress ?? null} collapsible className="m-0" />
           <Section
             label="Next up"
             title="Next up"
