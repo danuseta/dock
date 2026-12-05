@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DuetBus, type StoredEvent } from '../integrations/duet-bus';
 import type { BoardTicket, BugTicket, PlanRow, RevisionEvidence } from '../integrations/duet-plan';
-import { DuetRunner, MAX_TURNS_PER_DAY, asksWorkOrder, type RunnerBoard, type RunnerCapacity, type RunnerJob, type RunnerQaRun } from '../integrations/duet-runner';
+import { DuetRunner, MAX_TURNS_PER_DAY, asksWorkOrder, nonCodeBlocks, type RunnerBoard, type RunnerCapacity, type RunnerJob, type RunnerQaRun } from '../integrations/duet-runner';
 import { DEFAULT_DUET_SETTINGS } from '../integrations/duet-settings';
 import type { DuetMessageRow, DuetSessionRow, RunnerStore } from '../integrations/duet-store';
 import type { UatReadyRow } from '../integrations/duet-uat-ready';
@@ -856,6 +856,27 @@ describe('DuetRunner flow (lead)', () => {
     const asks = ask.messages.filter((row) => row.level === 'need-you');
     assert.equal(asks.length, 1);
     assert.match(asks[0].text, /QRD-1647 QA-ESCALATED: run bukti 20261203T040000Z REVISION 10\/0\/4/);
+  });
+
+  it('D4: a proof run with 0 failed whose blocked TCs are a dependency and a test account continues with a Jira comment, no ask', async () => {
+    let latest: RunnerQaRun | null = null;
+    const t = setup({ board: () => boardOf([ticket('QRD-1647', 'UAT CHECK', { labels: ['QA-ESCALATED'] })]), latestRun: () => latest });
+    await t.runner.runFlow();
+    latest = {
+      runId: '20261205T055604Z', state: 'done', verdict: 'ESCALATED', passed: 16, failed: 0, blocked: 2, startedAt: '2026-12-05T05:56:04Z',
+      tcs: [
+        { id: 'QRD-1647-TC001', state: 'passed', note: null },
+        { id: 'QRD-1647-TC013', state: 'blocked', note: "skipped: [AKUN_KEDUA] local2 kini anggota workspace yang sama dengan local@test.com" },
+        { id: 'QRD-1647-TC014', state: 'blocked', note: 'skipped: [DEPENDENSI] Arsip agen belum ada di build lokal: POST /archive menjawab 501' },
+      ],
+    };
+    await t.runner.runFlow();
+    const comment = t.jobs.find((job) => job.kind === 'jira-comment');
+    assert.ok(comment, 'the UAT QA gets the proof on Jira');
+    assert.match(String(comment?.payload?.text), /TC013: \[AKUN_KEDUA\][\s\S]*TC014: \[DEPENDENSI\]/);
+    assert.equal(t.messages.filter((row) => row.level === 'need-you').length, 0);
+    assert.equal(nonCodeBlocks({ ...latest, tcs: [{ id: 'QRD-1647-TC013', state: 'blocked', note: '[LAINNYA] unclear' }], blocked: 1 }), null, 'an unknown cause still goes to the owner');
+    assert.equal(nonCodeBlocks({ ...latest, failed: 1 }), null, 'a failed TC still goes to the owner');
   });
 
   it('E11: an own PR waiting for approval over two days gets one Discord follow-up a day', async () => {

@@ -30,7 +30,7 @@ export interface RunnerConductor {
 }
 export interface RunnerFacts extends PromptFacts { bugs: BugTicket[] }
 export interface RunnerBoard { tickets: BoardTicket[]; sprint: string | null; deadline: string | null }
-export interface RunnerQaRun { runId: string; state: string; verdict: string | null; passed: number; failed: number; blocked: number; startedAt: string | null }
+export interface RunnerQaRun { runId: string; state: string; verdict: string | null; passed: number; failed: number; blocked: number; startedAt: string | null; tcs?: Array<{ id: string; state: string; note: string | null }> }
 
 export interface DuetRunnerDeps {
   developer(): string;
@@ -117,6 +117,16 @@ const autoFix = (bug: BugTicket) => bug.signal.startsWith('uat-bug:');
 const fixPrompt = (bug: BugTicket) => `Fix ${bug.key}: ${bug.why}. Read the latest findings, fix them, and report with the usual checkpoint.`;
 const pullNumber = (url: string) => /\/pull\/(\d+)/.exec(url)?.[1] ?? url;
 const counted = (rows: Array<{ result: string }>) => rows.filter((row) => !/^dropped/.test(row.result)).length;
+const NON_CODE_BLOCK = /^(?:skipped:\s*)?\[(?:DEPENDENSI|AKUN_KEDUA|DATA_PRASYARAT)\]|^timeout:/i;
+
+/** The blocked TCs of a run with no failed TC when every one of them names a non-code cause (dependency, test account, data, timeout); else null. */
+export function nonCodeBlocks(run: RunnerQaRun): string[] | null {
+  const blocked = (run.tcs ?? []).filter((tc) => tc.state === 'blocked');
+  if (run.failed > 0 || !blocked.length || blocked.length !== run.blocked) return null;
+  if (!blocked.every((tc) => NON_CODE_BLOCK.test(tc.note ?? ''))) return null;
+  return blocked.map((tc) => `${tc.id.replace(/^[A-Z]+-\d+-/, '')}: ${(tc.note ?? '').replace(/^skipped:\s*/i, '').slice(0, 160)}`);
+}
+
 /** An ask not tied to one ticket whose choices name more than one ticket: it asks which work goes first. */
 export const asksWorkOrder = (op: { ticketKey?: string | null; question: string; choices: string[] }) =>
   !op.ticketKey && new Set(`${op.question}\n${op.choices.join('\n')}`.toUpperCase().match(/\b[A-Z][A-Z0-9]+-\d+\b/g) ?? []).size > 1;
@@ -656,8 +666,9 @@ export class DuetRunner {
   }
 
   /**
-   * D4: a UAT CHECK ticket labelled QA-ESCALATED gets a proof run of its TCs. A LOLOS proof continues the flow with a Jira
-   * comment; anything else asks the owner once, with the evidence.
+   * D4: a UAT CHECK ticket labelled QA-ESCALATED by the UAT QA gets a proof run of its TCs. A LOLOS proof, or one with no
+   * failed TC whose blocked TCs all name a non-code cause, continues the flow with a Jira comment for the UAT QA; anything
+   * else asks the owner once, with the evidence.
    */
   private async proveEscalated(tickets: BoardTicket[], rows: string[][]): Promise<void> {
     const now = this.deps.now();
@@ -680,6 +691,12 @@ export class DuetRunner {
       if (run.verdict === 'LOLOS') {
         const state = await this.runOp({ type: 'jira-comment', ticketKey: ticket.key, text: `QA-ESCALATED dibuktikan ulang di lokal: LOLOS ${counts} (passed/failed/blocked). Penyebabnya lingkungan, bukan kode; mohon dites ulang.`, evidence: run.runId }, 'duet');
         rows.push([ticket.key, `Bukti LOLOS ${counts}, lanjut (komentar Jira)`, state]);
+        continue;
+      }
+      const causes = nonCodeBlocks(run);
+      if (causes) {
+        const state = await this.runOp({ type: 'jira-comment', ticketKey: ticket.key, text: `QA-ESCALATED dibuktikan ulang di lokal: ${counts} (passed/failed/blocked), tidak ada yang gagal. Yang blocked bukan bug kode:\n${causes.map((cause) => `- ${cause}`).join('\n')}`, evidence: run.runId }, 'duet');
+        rows.push([ticket.key, `Bukti ${counts}: 0 gagal, blocked bukan bug kode (komentar Jira)`, state]);
         continue;
       }
       await this.runOp({ type: 'ask', ticketKey: ticket.key, question: `${ticket.key} QA-ESCALATED: run bukti ${run.runId} ${run.verdict ?? run.state} ${counts} (passed/failed/blocked), tidak bisa gw buktikan lolos. Butuh lo: lanjut atau tahan?`, choices: ['Lanjut', 'Tahan'] }, 'duet');
