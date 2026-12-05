@@ -45,11 +45,15 @@ export interface DuetGuessDeps {
   askDeveloper(key: string, n: number, why: string): Promise<unknown>;
   /** A change is never applied by Duet: the developer confirms it first. */
   askChange(job: GuessJob, source: string): Promise<unknown>;
+  /** Writes the ticket's Jira AC text where Duet can read it; returns the file path. */
+  saveAc?(key: string, text: string): Promise<string | null>;
 }
 
 export interface GuessOutcome { ok: boolean; result: string }
 
 export class DuetGuess {
+  private readonly shownAc = new Set<string>();
+
   constructor(private readonly deps: DuetGuessDeps) {}
 
   async source(job: GuessJob): Promise<{ text: string | null; label: string }> {
@@ -85,6 +89,14 @@ export class DuetGuess {
     const echo = normalise(decision.text).includes(normalise(job.quote.text).replace(/^[-*\s]+/, ''));
     if (echo || !quoteFound(found.text, job.quote.text)) {
       const why = echo ? 'the quote repeats the decision itself' : found.text === null ? `${found.label} could not be read` : `the quote is not in ${found.label}`;
+      const retry = `${job.ticketKey}:${job.n}`;
+      if (!echo && found.text && job.quote.source === 'ac' && this.deps.saveAc && !this.shownAc.has(retry)) {
+        const file = await this.deps.saveAc(job.ticketKey, found.text).catch(() => null);
+        if (file) {
+          this.shownAc.add(retry);
+          return { ok: false, result: `No source for D-${job.n}: ${why}. The Jira AC text is in ${file}: quote a line from it verbatim and send the guess again` };
+        }
+      }
       await this.deps.askDeveloper(job.ticketKey, job.n, why);
       return { ok: false, result: `No source for D-${job.n}: ${why}` };
     }

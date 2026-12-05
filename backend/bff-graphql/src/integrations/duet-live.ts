@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { GitHubAPI } from '../datasources/GitHubAPI';
 import { JiraAPI } from '../datasources/JiraAPI';
@@ -572,6 +573,13 @@ const duetGuess = new DuetGuess({
     { id: 'decisions', label: 'Open decisions', primary: true, href: '/decisions' },
   ], key),
   askChange: (job, source) => duetRunner.confirmGuess({ type: 'guess', ...job }, source),
+  saveAc: async (key, text) => {
+    const dir = path.join(os.homedir(), '.local/state/dock/duet-ac');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const file = path.join(dir, `${key.replace(/[^A-Z0-9-]/gi, '')}.txt`);
+    await fs.promises.writeFile(file, text, 'utf8');
+    return file;
+  },
 });
 
 const payloadOf = (raw: string): Record<string, any> => {
