@@ -658,13 +658,19 @@ export const SET_DUET_SETTINGS = gql`
 
 export const SEND_DUET_MESSAGE = gql`
   mutation SendDuetMessage($text: String!) {
-    sendDuetMessage(text: $text) { id role level text at resolved unseen actions { id label primary href done } }
+    sendDuetMessage(text: $text) { id role level text at resolved unseen table { columns rows } actions { id label primary href done } }
   }
 `;
 
 export const ANSWER_DUET = gql`
   mutation AnswerDuet($messageId: ID!, $actionId: String!) {
-    answerDuet(messageId: $messageId, actionId: $actionId) { id role level text at resolved unseen actions { id label primary href done } }
+    answerDuet(messageId: $messageId, actionId: $actionId) { id role level text at resolved unseen table { columns rows } actions { id label primary href done } }
+  }
+`;
+
+export const DUET_ACTIVITY = gql`
+  mutation DuetActivity($kind: String!) {
+    duetActivity(kind: $kind)
   }
 `;
 

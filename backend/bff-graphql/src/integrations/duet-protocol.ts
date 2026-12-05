@@ -7,9 +7,9 @@ export type DuetOpType = typeof DUET_OP_TYPES[number];
 export const STATUS_TARGETS = ['UAT MERGED', 'UAT CHECK', 'Ready for Production'] as const;
 export type StatusTarget = typeof STATUS_TARGETS[number];
 
-export const PLAN_KINDS = ['Fix UAT', 'QA', 'Merge', 'Waiting', 'Fix', 'Follow-up'] as const;
+export const PLAN_KINDS = ['Fix UAT', 'QA', 'Merge', 'Waiting', 'Fix', 'Follow-up', 'Build'] as const;
 export const PLAN_STATES = ['running', 'queued', 'blocked', 'done'] as const;
-export const QUOTE_SOURCES = ['ac', 'contract', 'artifact'] as const;
+export const QUOTE_SOURCES = ['ac', 'contract', 'artifact', 'epic', 'docs', 'code'] as const;
 export type QuoteSource = typeof QUOTE_SOURCES[number];
 
 export interface GuessQuote { source: QuoteSource; ref: string; text: string }
@@ -28,8 +28,11 @@ export type DuetOp =
   | { type: 'for-lead'; ticketKey: string | null; url: string; text: string }
   | { type: 'docs-merge'; prs: string[] };
 
-export interface DuetSayAction { id: string; label: string; primary: boolean; href?: string; op?: DuetOp; ops?: DuetOp[]; decisionId?: string; done?: string }
-export interface DuetSay { text: string; level: DuetLevel; actions: DuetSayAction[] }
+/** `undoJob`: the Conductor job an Undo button stops. */
+export interface DuetSayAction { id: string; label: string; primary: boolean; href?: string; op?: DuetOp; ops?: DuetOp[]; decisionId?: string; done?: string; undoJob?: string }
+/** A plain-text table of a Duet message: 2 to 5 columns, at most 20 rows. */
+export interface DuetTable { columns: string[]; rows: string[][] }
+export interface DuetSay { text: string; level: DuetLevel; actions: DuetSayAction[]; table?: DuetTable | null }
 
 export interface PlanUpsertOp {
   op: 'upsert';
@@ -59,9 +62,15 @@ const MAX_TEXT = 4000;
 const MAX_SAY = 10;
 const MAX_OPS = 20;
 const MIN_REMIND_MINUTES = 5;
+export const TABLE_MIN_COLUMNS = 2;
+export const TABLE_MAX_COLUMNS = 5;
+export const TABLE_MAX_ROWS = 20;
+const MAX_COLUMN = 40;
+const MAX_CELL = 300;
+const CODE_REF = /^[\w./ -]+:\d+(?:-\d+)?$/;
 const CONFIRMED_BY_DOCK = new Set<DuetOpType>(['merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'task', 'qa', 'docs-merge']);
 
-export const isReservedActionId = (id: string) => id === 'merge' || id === 'merge-anyway' || id === 'later' || /^(choice|uat|docs)-/i.test(id);
+export const isReservedActionId = (id: string) => id === 'merge' || id === 'merge-anyway' || id === 'later' || /^(choice|uat|docs)-/i.test(id) || /^undo:/i.test(id);
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const str = (value: unknown, max = MAX_TEXT) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
@@ -133,7 +142,8 @@ export function validateOp(input: unknown): OpCheck<DuetOp> {
       const source = quote && (QUOTE_SOURCES as readonly string[]).includes(String(quote.source)) ? quote.source as QuoteSource : null;
       const quoted = quote ? str(quote.text) : '';
       const ref = quote ? str(quote.ref, 500) : '';
-      if (!source || !quoted || !ref) return fail('guess needs a quote { source: ac | contract | artifact, ref, text }');
+      if (!source || !quoted || !ref) return fail(`guess needs a quote { source: ${QUOTE_SOURCES.join(' | ')}, ref, text }`);
+      if (source === 'code' && !CODE_REF.test(ref)) return fail('a code quote needs ref path:line');
       const text = nullable(input.text);
       if (answer === 'change' && !text) return fail('guess change needs the new text');
       return { ok: true, value: { type: 'guess', ticketKey, n, answer, text, quote: { source, ref, text: quoted } } };
@@ -202,10 +212,36 @@ function planOp(input: unknown): OpCheck<PlanOp> {
   };
 }
 
+/** Plain text only: tags, markdown table pipes and line breaks are taken out of a cell. */
+const cell = (value: unknown, max: number) => (typeof value === 'string' || typeof value === 'number' ? String(value) : '')
+  .replace(/<[^>]*>/g, '').replace(/[|\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+
+export function validateTable(input: unknown): OpCheck<DuetTable> {
+  if (!isRecord(input)) return fail('table must be an object with columns and rows');
+  const columns = Array.isArray(input.columns) ? input.columns.map((item) => cell(item, MAX_COLUMN)) : [];
+  if (columns.length < TABLE_MIN_COLUMNS || columns.length > TABLE_MAX_COLUMNS) return fail(`table needs ${TABLE_MIN_COLUMNS} to ${TABLE_MAX_COLUMNS} columns`);
+  if (columns.some((column) => !column)) return fail('table columns must be short text');
+  if (!Array.isArray(input.rows)) return fail('table rows must be a list');
+  if (input.rows.length > TABLE_MAX_ROWS) return fail(`table has at most ${TABLE_MAX_ROWS} rows`);
+  const rows: string[][] = [];
+  for (const raw of input.rows) {
+    if (!Array.isArray(raw)) return fail('each table row must be a list of cells');
+    if (raw.length > columns.length) return fail(`a table row has more cells than the ${columns.length} columns`);
+    rows.push(columns.map((_, index) => cell(raw[index], MAX_CELL)));
+  }
+  return { ok: true, value: { columns, rows } };
+}
+
 function sayItem(input: unknown, refused: string[]): DuetSay | null {
   if (!isRecord(input)) return null;
   const text = str(input.text);
   if (!text) return null;
+  let table: DuetTable | null = null;
+  if (input.table !== undefined && input.table !== null) {
+    const checked = validateTable(input.table);
+    if (checked.ok) table = checked.value;
+    else refused.push(`table: ${checked.error}`);
+  }
   const level = (DUET_LEVELS as readonly string[]).includes(String(input.level)) ? input.level as DuetLevel : 'info';
   const actions: DuetSayAction[] = [];
   for (const raw of Array.isArray(input.actions) ? input.actions.slice(0, 4) : []) {
@@ -226,7 +262,7 @@ function sayItem(input: unknown, refused: string[]): DuetSay | null {
     if (CONFIRMED_BY_DOCK.has(op.value.type)) { refused.push(`action ${id}: put ${op.value.type} in "do"; DOCK asks the developer itself`); continue; }
     actions.push({ id, label, primary: raw.primary === true, op: op.value });
   }
-  return { text, level, actions };
+  return table ? { text, level, actions, table } : { text, level, actions };
 }
 
 export function parseDuetReply(text: string | null | undefined): { ok: true; reply: DuetReply } | { ok: false; error: string } {
@@ -240,7 +276,10 @@ export function parseDuetReply(text: string | null | undefined): { ok: true; rep
   }
   if (!isRecord(data)) return { ok: false, error: 'the duet block must be a JSON object' };
   const refused: string[] = [];
-  const say = (Array.isArray(data.say) ? data.say : []).slice(0, MAX_SAY).map((item) => sayItem(item, refused)).filter((item): item is DuetSay => !!item);
+  const rawSay = typeof data.say === 'string' ? [{ text: data.say }] : Array.isArray(data.say) ? data.say : [];
+  if (data.table !== undefined && data.table !== null && isRecord(rawSay[0]) && rawSay[0].table === undefined) rawSay[0] = { ...rawSay[0], table: data.table };
+  else if (data.table !== undefined && data.table !== null && !rawSay.length) refused.push('table: a table needs a say text');
+  const say = rawSay.slice(0, MAX_SAY).map((item) => sayItem(item, refused)).filter((item): item is DuetSay => !!item);
   const plan: PlanOp[] = [];
   for (const raw of (Array.isArray(data.plan) ? data.plan : []).slice(0, MAX_OPS * 2)) {
     const checked = planOp(raw);

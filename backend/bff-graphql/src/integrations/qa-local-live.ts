@@ -192,6 +192,8 @@ async function pruneOldRunVideos(keys: string[]): Promise<number> {
 
 export const qaEnabled = async () => (await storage.getSettingValues([QA_SETTING])).some((row) => row.key === QA_SETTING && row.value === 'true');
 export const qaTrigger = async (key: string) => readTrigger(await storage.getCache(CACHE, key));
+/** Tickets local QA runs on its own: cron build runs that have pull requests. */
+export const qaTickets = async () => (await orchestratorService.list()).filter((run) => run.kind === 'build' && runPullRequests(run).length > 0).map((run) => run.key);
 
 export const qaAuto = new QaAuto({
   available: qaAvailable,
@@ -209,7 +211,7 @@ export const qaAuto = new QaAuto({
     return match && client ? ((await client.getPRStatus(match[1], match[2], Number(match[3])))?.head?.sha ?? null) : null;
   },
   message: (key, prompt) => orchestratorCron.taskMessage(key, prompt),
-  tickets: async () => (await orchestratorService.list()).filter((run) => run.kind === 'build' && runPullRequests(run).length > 0).map((run) => run.key),
+  tickets: qaTickets,
   openPrs: async (key) => {
     const run = (await orchestratorService.list()).find((item) => item.kind === 'build' && item.key === key);
     return run ? runPullRequests(run, true) : [];
@@ -233,18 +235,37 @@ export const qaAuto = new QaAuto({
     .filter((item) => isTicketKey(item.key) && item.trigger?.queued && !item.trigger.sessionId)
     .sort((a, b) => Date.parse(a.trigger!.at) - Date.parse(b.trigger!.at))
     .map((item) => item.key),
+  fixAllowed: async (key, runId) => {
+    if (!(await conductorActive())) return true;
+    const { duetRunner } = await import('./duet-live');
+    return duetRunner.fixAllowed(key, runId);
+  },
+  viaConductor: async (key, run) => {
+    if (!(await conductorActive())) return null;
+    const result = await conductor.enqueue({ kind: 'qa', ticketKey: key, payload: { ...run }, reason: `QA ${key}` });
+    return result.state !== 'dropped' && result.state !== 'failed';
+  },
 });
 
 useQaRuns(latestQaRun, qaTestedHeads);
 conductor.register('qa', async (job) => {
   if (!job.ticketKey) return { ok: false, result: 'a QA run needs a ticket' };
-  let prs: string[] = [];
+  let payload: Record<string, unknown> = {};
   try {
-    const payload = JSON.parse(job.payload || '{}');
-    prs = Array.isArray(payload?.prs) ? payload.prs.filter((url: unknown): url is string => typeof url === 'string') : [];
+    const value = JSON.parse(job.payload || '{}');
+    if (value && typeof value === 'object') payload = value as Record<string, unknown>;
   } catch { /* no pull requests named: the ones of the last trigger */ }
-  const refused = await qaAuto.runAgain(job.ticketKey, prs);
-  return refused ? { ok: false, result: refused } : { ok: true, result: 'QA session started or queued' };
+  const prs = Array.isArray(payload.prs) ? payload.prs.filter((url: unknown): url is string => typeof url === 'string') : [];
+  let refused: string | null;
+  if (typeof payload.round === 'number') {
+    const started = await qaAuto.start(job.ticketKey, prs, payload.round, payload.rerun === true, readTrigger({ fixResult: payload.prior })?.fixResult ?? null, payload.resumed === true, true);
+    refused = started ? null : (await qaTrigger(job.ticketKey))?.error ?? 'A QA session for this ticket is already starting';
+  } else {
+    refused = await qaAuto.runAgain(job.ticketKey, prs, true);
+  }
+  if (refused) return { ok: false, result: refused };
+  const trigger = await qaTrigger(job.ticketKey);
+  return { ok: true, result: trigger?.queued ? 'QA queued behind another QA session' : 'QA session started', sessionId: trigger?.sessionId ?? null };
 });
 
 const previous = orchestratorService.onLedger;

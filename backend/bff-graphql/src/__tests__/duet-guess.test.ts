@@ -95,4 +95,17 @@ describe('Duet GUESS answers', () => {
     await t.guess.run(job('anything long enough here', { quote: { source: 'artifact', ref: 'ac.md', text: 'anything long enough here' } }));
     assert.deepEqual(t.calls, ['ask:QRD-1:2:artifact ac.md could not be read']);
   });
+
+  it('L8: an epic, docs or code pattern quote is a source; without the reader it becomes a question', async () => {
+    const t = setup({ codeText: async (file, line) => (file === 'src/agent/hub.ts' && line === 42 ? 'const copyName = `${name} (copy)`;' : null), epicText: async () => 'Every agent keeps a unique display name' });
+    const code = await t.guess.run(job('const copyName = `${name} (copy)`', { quote: { source: 'code', ref: 'src/agent/hub.ts:42', text: 'const copyName = `${name} (copy)`' } }));
+    assert.equal(code.ok, true);
+    assert.match(code.result, /code src\/agent\/hub\.ts:42/);
+    const epic = await t.guess.run(job('x', { quote: { source: 'epic', ref: 'QRD-100', text: 'Every agent keeps a unique display name' } }));
+    assert.equal(epic.ok, true);
+    const blind = setup();
+    const docs = await blind.guess.run(job('x', { quote: { source: 'docs', ref: 'docs/agents.md', text: 'Agents are listed by name' } }));
+    assert.equal(docs.ok, false);
+    assert.deepEqual(blind.calls, ['ask:QRD-1:2:docs docs/agents.md could not be read']);
+  });
 });

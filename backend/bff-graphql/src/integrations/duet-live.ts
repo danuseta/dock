@@ -12,7 +12,8 @@ import { blackboard } from './blackboard';
 import { STALE_TEXT, SILENT_TEXT, chatService } from './chat';
 import { TAKEN_HARD_TEXT } from './chat-interactions';
 import { parsePull, prSide } from './conductor-gates';
-import { conductor, conductorActive, conductorGates, useMergeAsk, useMyKeys } from './conductor-live';
+import { cancelJob, conductor, conductorActive, conductorGates, useMergeAsk, useMyKeys } from './conductor-live';
+import { conductorStore } from './conductor-store';
 import type { JobInput } from './conductor';
 import { confluenceFrom } from './confluence';
 import { decisionGate } from './decision-gate';
@@ -26,12 +27,12 @@ import { DuetGuess, stripHtml } from './duet-guess';
 import { guardDuetChat } from './duet-guard';
 import { DuetNotify } from './duet-notify';
 import {
-  applyPlanOps, buggedTickets, findContract, isClosed, isPastDev, mergeOrder, moveItem, openBlockers, ticketOrEpicContract, wibDay, workableToday,
-  type MergeTicket, type PlanRow, type PlanTicket, type QaLite,
+  applyPlanOps, buggedTickets, findContract, isClosed, isDoneStatus, isPastDev, isTodoStatus, mergeOrder, moveItem, openBlockers, ticketOrEpicContract, wibDay, workableToday,
+  type BoardTicket, type BugTicket, type MergeTicket, type PlanRow, type PlanTicket, type QaLite, type RevisionEvidence,
 } from './duet-plan';
 import { DUET_AUTHORITY, DUET_EVENTS, DUET_GATES, DUET_PROMPT, DUET_PROMPT_VERSION } from './duet-prompt';
 import { PLAN_KINDS } from './duet-protocol';
-import { DuetRunner, readActions, type RunnerFacts } from './duet-runner';
+import { DuetRunner, readActions, type RunnerBoard, type RunnerFacts } from './duet-runner';
 import { DuetSenders, type SenderPr } from './duet-senders';
 import { DUET_MEMORY_KEY, DUET_SETTINGS_KEY, readDuetSettings, readMemory, validateDuetSettings, type DuetSettings } from './duet-settings';
 import { DuetSources } from './duet-sources';
@@ -43,9 +44,11 @@ import { UAT_BUG_FIX_KEY, readUatBugFix } from './ops-rules';
 import { OrchestratorInputError, orchestratorService } from './orchestrator';
 import { pushService } from './push';
 import { createJiraHttp, JiraSprintClient } from './jira-sprint';
-import { latestQaRun, qaDir } from './qa-local-live';
+import { latestQaRun, qaDir, qaEnabled, qaTickets } from './qa-local-live';
 import { CONTRACT_PARENT_KEY, contractTitle } from './sprint-contract';
-import { parseUatComment } from './uat-bug';
+import { commentText, parseUatComment } from './uat-bug';
+import { sprintDashboardService } from './sprint-dashboard';
+import { workspaceFiles } from './workspace-files';
 
 const storage = new StorageService();
 const storageAPI = new StorageAPI();
@@ -277,6 +280,110 @@ async function facts(items: PlanRow[]): Promise<RunnerFacts> {
   };
 }
 
+const WAIT_SINCE_KEY = 'wait-since';
+const REVIEW_SINCE_KEY = 'review-since';
+const asSince = (value: unknown): Record<string, string> => (value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, string> : {});
+/** When DOCK first saw each key in its state; keys no longer in it are dropped. */
+async function sinceMap(cacheKey: string, keys: string[], now: string): Promise<Record<string, string>> {
+  const before = asSince(await storage.getCache(SOURCES_CACHE, cacheKey).catch(() => null));
+  const after = Object.fromEntries(keys.map((key) => [key, before[key] ?? now]));
+  if (JSON.stringify(before) !== JSON.stringify(after)) await storage.upsertCache(SOURCES_CACHE, cacheKey, after, 0).catch(() => undefined);
+  return after;
+}
+
+async function sprintDeadline(sprint: string | null): Promise<string | null> {
+  if (!sprint || sprint === 'No Sprint') return null;
+  const found = (await sprintDashboardService.listSprints().catch(() => [])).find((item) => item.name === sprint);
+  return found?.endDate ?? null;
+}
+
+/** Every ticket of the developer in the active sprint, with the open tickets and PRs it waits on (L2, L15). */
+async function board(): Promise<RunnerBoard | null> {
+  const all = await myTickets();
+  if (!all.length) return null;
+  const rows = all.filter((ticket) => String(ticket.sprintState ?? '').toUpperCase() === 'ACTIVE');
+  const own = new Map(all.map((ticket) => [String(ticket.key), ticket.status ?? null]));
+  const fetched = await blockerStatus(rows.flatMap(blockedByKeys).filter((key) => !own.has(key)));
+  const statusOf = (key: string) => (own.has(key) ? own.get(key) : fetched.get(key)) ?? null;
+  const prLabels = new Map<string, string[]>();
+  const tickets: BoardTicket[] = [];
+  const reviewWaits = new Map<string, string[]>();
+  for (const ticket of rows) {
+    const waitKeys = isDoneStatus(ticket.status) ? [] : openBlockers(blockedByKeys(ticket), statusOf);
+    const waitsOn: string[] = [];
+    for (const key of waitKeys) {
+      if (!prLabels.has(key)) {
+        const open = ((await github.cachedPullRequestsForTicket(key).catch(() => null)) ?? []).filter((pr) => pr.status === 'open' || pr.status === 'draft');
+        prLabels.set(key, open.map((pr) => `${(prSide(pr.url) ?? pr.repo).toUpperCase()} #${pr.number}`));
+      }
+      waitsOn.push(key, ...(prLabels.get(key) ?? []));
+    }
+    if (!isDoneStatus(ticket.status) && !isTodoStatus(ticket.status) && !waitKeys.length) {
+      const prs = await prsWithSignals(ticket.key).catch(() => []);
+      const waiting = prs.filter((pr) => (pr.status === 'open' || pr.status === 'draft') && pr.reviewDecision !== 'approved').map((pr) => pr.url);
+      if (waiting.length) reviewWaits.set(ticket.key, waiting);
+    }
+    tickets.push({ key: String(ticket.key), title: String(ticket.title ?? ''), status: ticket.status ?? null, labels: Array.isArray(ticket.labels) ? ticket.labels.map(String) : [], waitsOn, waitKeys, teammate: waitKeys.some((key) => !own.has(key)), since: null, reviewWait: null });
+  }
+  const now = new Date().toISOString();
+  const waitSince = await sinceMap(WAIT_SINCE_KEY, tickets.filter((ticket) => ticket.waitKeys.length).map((ticket) => `${ticket.key}>${ticket.waitKeys.join(',')}`), now);
+  const reviewSince = await sinceMap(REVIEW_SINCE_KEY, [...reviewWaits].map(([key, prs]) => `${key}>${prs.join(',')}`), now);
+  for (const ticket of tickets) {
+    if (ticket.waitKeys.length) ticket.since = waitSince[`${ticket.key}>${ticket.waitKeys.join(',')}`] ?? null;
+    const prs = reviewWaits.get(ticket.key);
+    if (prs) ticket.reviewWait = { prs, since: reviewSince[`${ticket.key}>${prs.join(',')}`] ?? null };
+  }
+  const sprint = rows.find((ticket) => ticket.sprintName && ticket.sprintName !== 'No Sprint')?.sprintName ?? null;
+  return { tickets, sprint, deadline: await sprintDeadline(sprint) };
+}
+
+const acCount = (text: string | null | undefined) => {
+  const numbers = [...String(text ?? '').matchAll(/\bAC[- ]?(\d{1,3})\b/gi)].map((match) => Number(match[1]));
+  return numbers.length ? Math.max(...numbers) : null;
+};
+
+/** The evidence a REVISION triage reads: the local run's failed TCs with their AC, or the UAT QA comment. */
+async function triageEvidence(bug: BugTicket): Promise<RevisionEvidence | null> {
+  if (bug.signal.startsWith('qa:')) {
+    const run = latestQaRun(bug.key);
+    if (!run) return null;
+    const ticket = (await myTickets()).find((row) => row.key === bug.key);
+    return {
+      run: { runId: run.runId, failed: run.failed, blocked: run.blocked, tcs: run.tcs.map((tc) => ({ id: tc.id, state: tc.state, ac: tc.ac, note: tc.note })) },
+      acCount: acCount(ticket?.acceptanceCriteria),
+    };
+  }
+  if (bug.signal.startsWith('qa-comment:') || bug.signal.startsWith('uat-bug:')) {
+    const client = await jiraClient();
+    if (!client) return null;
+    const comments = (await client.comments(bug.key)).filter((comment) => parseUatComment(bug.key, comment));
+    const id = bug.signal.startsWith('qa-comment:') ? bug.signal.slice('qa-comment:'.length) : null;
+    const comment = (id ? comments.find((item) => item.id === id) : null) ?? comments.at(-1);
+    return comment ? { comment: commentText(comment.body).slice(0, 2000) } : null;
+  }
+  return null;
+}
+
+/** L14: the Duet session sits on the workspace machine with the Duet- title and the read-only guard, an ingest token exists, the Conductor answers. */
+async function health(): Promise<string[]> {
+  const problems: string[] = [];
+  if (dockMode() !== 'workspace') problems.push(`DOCK runs in ${dockMode()} mode, not workspace`);
+  if (!guarded) problems.push('the Duet read-only tool profile (guard) is not installed');
+  const session = await duetStore.session(developer()).catch(() => null);
+  if (session?.chatSessionId) {
+    const chat = await storage.getChatSession(session.chatSessionId).catch(() => null);
+    if (!chat) problems.push('the Duet chat session is missing');
+    else {
+      if (chat.machine !== 'workspace') problems.push(`the Duet session runs on machine ${chat.machine}, not workspace`);
+      if (!/^Duet-/.test(chat.title ?? '')) problems.push(`the Duet session title "${chat.title ?? ''}" does not start with Duet-`);
+    }
+  }
+  const tokens = await storage.getIngestTokens().catch(() => null);
+  if (!process.env.DOCK_INGEST_TOKEN && !tokens?.length) problems.push('no ingest token: session hooks cannot report to DOCK');
+  if (!(await conductor.view().then(() => true, () => false))) problems.push('the Conductor gate does not answer');
+  return problems;
+}
+
 export const duetBus = new DuetBus({
   store: duetStore,
   developer,
@@ -317,6 +424,10 @@ export const duetRunner = new DuetRunner({
   conductor: {
     enqueue: (job) => conductor.enqueue(job as JobInput),
     limits: () => conductor.limits(),
+    capacity: () => conductor.capacity(),
+    cancel: (jobId) => cancelJob(jobId),
+    jobSession: async (jobId) => (await conductorStore.getJob(jobId))?.sessionId ?? null,
+    pendingBuilds: async () => (await conductorStore.listJobs({ kind: 'build', states: ['queued', 'held'] })).length,
   },
   conductorSummary: async () => {
     const view = await conductor.view();
@@ -337,6 +448,7 @@ export const duetRunner = new DuetRunner({
   sessionDetail: async (sessionId) => (await storage.getChatSession(sessionId))?.statusDetail ?? null,
   notify: (input) => duetNotify.notify(input),
   uatFixFlow: async () => readUatBugFix(await setting(UAT_BUG_FIX_KEY)).enabled,
+  qaAutoFix: async (key) => (await qaEnabled()) && (await qaTickets()).includes(key),
   uatReady: (fresh) => uatReadyRows(fresh),
   lastUatReady: async () => {
     const value = await storage.getCache(SOURCES_CACHE, UAT_READY_KEY).catch(() => null);
@@ -349,6 +461,11 @@ export const duetRunner = new DuetRunner({
     return typeof value === 'string' ? value : null;
   },
   saveDocsSync: (signature) => storage.upsertCache(SOURCES_CACHE, DOCS_SYNC_KEY, signature, 0),
+  board,
+  labels: (key) => jiraAPI.labelsNow(key),
+  triageEvidence,
+  latestRun: (key) => latestQaRun(key),
+  health,
   newId: () => randomUUID(),
   setTimer: (fn, ms) => setTimeout(fn, ms).unref(),
   clearTimer: (handle) => clearTimeout(handle as NodeJS.Timeout),
@@ -436,6 +553,16 @@ const duetGuess = new DuetGuess({
     return body ? { text: stripHtml(body.storage), id: body.page.id, version: body.page.version, title: body.page.title } : null;
   },
   artifactText: (key, ref) => blackboard.text(key, ref),
+  epicText: async (key) => {
+    const parent = (await issueContract(key)).parent;
+    const epic = parent ? await jiraAPI.getTicket(parent).catch(() => null) : null;
+    return epic ? [epic.acceptanceCriteria, epic.description].filter((part) => typeof part === 'string' && part.trim()).join('\n') || null : null;
+  },
+  docsText: async (ref) => (await workspaceFiles.file(ref).catch(() => null))?.text ?? null,
+  codeText: async (file, line) => {
+    const text = (await workspaceFiles.file(file).catch(() => null))?.text;
+    return text ? text.split(/\r?\n/).slice(Math.max(0, line - 6), line + 5).join('\n') : null;
+  },
   run: (key) => runFor(key),
   confirm: (run, ns, auto) => decisionGate.confirm(run as Parameters<typeof decisionGate.confirm>[0], ns, auto),
   answerTicket: async (key, text) => chatService.answerTicket(key, text, await orchestratorService.machines()),
@@ -475,7 +602,9 @@ useMergeAsk((op, why, override) => duetRunner.askMerge(op, why, override));
 export interface DuetStatusView { developer: string; state: string; sessionId: string | null; paused: boolean; since: string | null; unseen: number; needsYou: number; promptVersion: string; actionsToday: number }
 export interface DuetPlanItemView extends Omit<PlanRow, 'removed' | 'sessionId' | 'session'> { date: string; session: string | null; sessionId: string | null; updatedAt: string }
 export interface DuetPlanView { date: string; items: DuetPlanItemView[]; workable: number; held: string[]; changes: string[]; updatedAt: string | null }
-export interface DuetMessageView { id: string; role: string; level: string; text: string; at: string; actions: Array<{ id: string; label: string; primary: boolean; href: string | null }>; resolved: string | null; unseen: boolean }
+export interface DuetMessageView { id: string; role: string; level: string; text: string; at: string; actions: Array<{ id: string; label: string; primary: boolean; href: string | null }>; resolved: string | null; unseen: boolean; table: { columns: string[]; rows: string[][] } | null }
+export interface DuetProgressView { date: string; sprint: string | null; deadline: string | null; total: number; done: number; running: number; todo: number; waiting: number; percent: number; tickets: Array<{ key: string; title: string; status: string | null; bucket: string; next: string; waitsOn: string[] }> }
+export interface DuetHealthView { ok: boolean; problems: string[] }
 export interface DuetActionView { id: string; at: string; source: string; saw: string; did: string; result: string; ticketKey: string | null }
 export interface DuetEventView { id: string; at: string; source: string; kind: string; ticketKey: string | null; summary: string; readAt: string | null }
 
@@ -484,11 +613,21 @@ const requireWorkspace = () => {
   if (dockMode() !== 'workspace') throw new OrchestratorInputError(UNAVAILABLE);
 };
 
+function readTable(raw: string | null | undefined): DuetMessageView['table'] {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw);
+    return value && Array.isArray(value.columns) && Array.isArray(value.rows) ? { columns: value.columns.map(String), rows: value.rows.map((row: unknown) => (Array.isArray(row) ? row.map(String) : [])) } : null;
+  } catch {
+    return null;
+  }
+}
+
 function messageView(row: DuetMessageRow, seenAt: Date | null): DuetMessageView {
   return {
     id: row.id, role: row.role, level: row.level, text: row.text, at: row.at.toISOString(),
     actions: readActions(row.actions).map((action) => ({ id: action.id, label: action.label, primary: action.primary === true, href: action.href ?? null, done: action.done ?? null })),
-    resolved: row.resolved, unseen: row.role === 'duet' && (!seenAt || row.at > seenAt),
+    resolved: row.resolved, unseen: row.role === 'duet' && (!seenAt || row.at > seenAt), table: readTable(row.table),
   };
 }
 
@@ -565,19 +704,39 @@ export const duetService = {
     }));
   },
 
+  async health(): Promise<DuetHealthView> {
+    const problems = await health().catch((error) => [`the health check failed: ${error instanceof Error ? error.message : 'unknown error'}`]);
+    return { ok: problems.length === 0, problems };
+  },
+
+  async progress(): Promise<DuetProgressView> {
+    const date = wibDay(new Date());
+    const empty = { date, sprint: null, deadline: null, total: 0, done: 0, running: 0, todo: 0, waiting: 0, percent: 0, tickets: [] };
+    if (dockMode() !== 'workspace') return empty;
+    const progress = await duetRunner.progress();
+    return progress ? { date, ...progress } : empty;
+  },
+
+  async activity(kind: string): Promise<boolean> {
+    requireWorkspace();
+    if (kind !== 'active' && kind !== 'end') throw new OrchestratorInputError('kind must be active or end');
+    return duetRunner.activity(kind);
+  },
+
   async agentInfo() {
-    const [settings, limits, status] = await Promise.all([readSettings(), conductor.limits(), duetService.status()]);
+    const [settings, limits, status, healthView] = await Promise.all([readSettings(), conductor.limits(), duetService.status(), duetService.health()]);
     return {
       slug: 'duet', model: settings.model, effort: settings.effort, guardProfile: 'duet-read-only', promptVersion: DUET_PROMPT_VERSION, prompt: DUET_PROMPT,
       events: DUET_EVENTS, gates: DUET_GATES, authority: DUET_AUTHORITY,
       instances: [{ developer: status.developer, state: status.state, detail: status.state === 'active' ? `${status.actionsToday} actions today` : status.state === 'none' ? 'not set up' : status.state }],
-      settings, limits, paused: status.paused,
+      settings, limits, paused: status.paused, health: healthView,
     };
   },
 
   async start(): Promise<DuetStatusView> {
     requireWorkspace();
     await duetStore.upsertSession(developer(), { paused: false });
+    await duetRunner.activity('active');
     await duetRunner.ensureSession();
     return duetService.status();
   },
@@ -593,7 +752,8 @@ export const duetService = {
   settings: readSettings,
 
   async setSettings(input: unknown): Promise<DuetSettings> {
-    const settings = validateDuetSettings(input);
+    const given = input && typeof input === 'object' && (input as Record<string, unknown>).idleMinutes != null;
+    const settings = validateDuetSettings(given ? input : { ...(input as Record<string, unknown>), idleMinutes: (await readSettings()).idleMinutes });
     await storage.upsertSetting(DUET_SETTINGS_KEY, JSON.stringify(settings), 'Duet: model, effort, push and Discord DM');
     return settings;
   },
@@ -688,6 +848,7 @@ export const duetService = {
 
 const timers: NodeJS.Timeout[] = [];
 let started = false;
+let guarded = false;
 
 export function startDuet(): void {
   if (started || dockMode() !== 'workspace') return;
@@ -699,6 +860,7 @@ export function startDuet(): void {
       : duetRunner.refuseRequest(sessionId, what)),
     refuseAsk: () => new OrchestratorInputError('Duet sessions are read-only: DOCK refuses every permission and plan request'),
   });
+  guarded = true;
   const turnEndedBefore = chatService.onTurnEnded;
   chatService.onTurnEnded = (turn) => {
     turnEndedBefore(turn);

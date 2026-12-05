@@ -34,6 +34,8 @@ export interface ConductorGatesDeps {
   isDocsPath(file: string): boolean;
   /** The GitHub login of the token's account: the developer. */
   me(): Promise<string>;
+  /** The ticket's Jira labels now; a move back to UAT MERGED needs them. */
+  labels?(key: string): Promise<string[]>;
 }
 
 export interface DocsPull extends PullLive { author: string; title: string; reviewers: string[]; mergeable: boolean | null }
@@ -43,6 +45,8 @@ const DOCS_SYNC_TITLE = /^docs: sync for #(\d+)/i;
 
 export const STATUS_TARGETS = ['UAT MERGED', 'UAT CHECK', 'Ready for Production'] as const;
 export const QA_PASS = 'LOLOS';
+/** The UAT QA bot's label for a ticket that waits on another one: it stays in UAT CHECK. */
+export const QA_WAIT_DEPENDENCY = 'QA-WAIT-DEPENDENCY';
 /** The QA result labels a move to UAT CHECK clears, so UAT QA tests the ticket again. */
 export const qaResultLabels = (labels: string[]) => labels.filter((label) => label.startsWith('QA-'));
 const PULL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#]|$)/;
@@ -218,6 +222,11 @@ export class ConductorGates {
     const status = STATUS_TARGETS.find((item) => item.toLowerCase() === String(target ?? '').trim().toLowerCase());
     if (!status) return { ok: false, reason: `${target} is not a status Duet may move to` };
     if (status === 'UAT MERGED') {
+      if (this.deps.labels) {
+        const labels = await this.deps.labels(key).catch(() => null);
+        if (!labels) return { ok: false, reason: `the labels of ${key} could not be read: a move back to UAT MERGED needs them` };
+        if (labels.includes(QA_WAIT_DEPENDENCY)) return { ok: false, reason: `${key} has ${QA_WAIT_DEPENDENCY}: it stays in UAT CHECK; push the ticket it waits on instead` };
+      }
       const read = await this.deps.ticketPulls(key);
       if (!read.complete) return { ok: false, reason: 'could not read every pull request' };
       const counted = (await this.deps.ignoreDocsSync()) ? read.prs.filter((pr) => !this.deps.isDocsSync(pr)) : read.prs;

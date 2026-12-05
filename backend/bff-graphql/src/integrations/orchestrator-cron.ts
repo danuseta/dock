@@ -51,6 +51,8 @@ export interface CronSettings {
   blockedManual: BlockedManualMode;
   /** A ticket may start stacked on a dependency's branch that is not merged yet (sous only). */
   stackedAllowed: boolean;
+  /** While the developer's Duet is on, the fill takes no ticket by itself: tickets start only from Duet's build jobs. */
+  duetQueueOnly: boolean;
 }
 
 export const BLOCKED_MANUAL_MODES = ['tell', 'stop', 'off'] as const;
@@ -85,6 +87,7 @@ export const DEFAULT_CRON_SETTINGS: CronSettings = {
   planAfterPublish: false,
   blockedManual: 'tell',
   stackedAllowed: true,
+  duetQueueOnly: true,
 };
 
 const CONFIG_KEY = 'orchestratorCronConfig';
@@ -100,6 +103,7 @@ export const START_FAILED_TEXT = 'The cron session ended before the agent answer
 export const PR_GATE_TEXT = "Ready for review: waiting for the owner";
 export const MAX_RESUMES = 3;
 export const RESUME_GAVE_UP_TEXT = `Stalled again after ${MAX_RESUMES} resumes by the cron. Look at the session and continue it by hand.`;
+export const DUET_QUEUE_TEXT = "Duet's queue only: tickets start from Duet's build jobs";
 
 function ownerText(value: unknown): string {
   const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
@@ -160,6 +164,7 @@ export function parseCronSettings(raw: string | null | undefined): CronSettings 
   if (typeof merged.planAfterPublish !== 'boolean') throw new CronInputError('planAfterPublish must be true or false');
   if (!BLOCKED_MANUAL_MODES.includes(merged.blockedManual as BlockedManualMode)) throw new CronInputError(`blockedManual must be one of ${BLOCKED_MANUAL_MODES.join(', ')}`);
   if (typeof merged.stackedAllowed !== 'boolean') throw new CronInputError('stackedAllowed must be true or false');
+  if (typeof merged.duetQueueOnly !== 'boolean') throw new CronInputError('duetQueueOnly must be true or false');
   return {
     enabled: merged.enabled,
     machine,
@@ -184,6 +189,7 @@ export function parseCronSettings(raw: string | null | undefined): CronSettings 
     planAfterPublish: merged.planAfterPublish,
     blockedManual: merged.blockedManual as BlockedManualMode,
     stackedAllowed: merged.stackedAllowed,
+    duetQueueOnly: merged.duetQueueOnly,
   };
 }
 
@@ -485,6 +491,8 @@ export const ownerReplyPrompt = (key: string, line: string, lessons: string | nu
 export interface DeferredTicket { key: string; reason: string }
 export interface FillLog { at: string; day: string; skipped: string | null; started: string[]; parked: string[]; deferred: DeferredTicket[]; notMoved: string[]; failed: string[]; released: string[]; resumed?: string[]; dryRun?: boolean }
 export interface CronSlots { busy: number; waiting: number }
+/** What startFromQueue did: `held` comes back later, `refused` never starts from the queue. */
+export interface QueueStart { state: 'started' | 'parked' | 'held' | 'refused'; reason: string; sessionId: string | null }
 export interface CronStatus { enabled: boolean; slots: CronSlots; parallel: number; startedToday: number; maxPerDay: number; lastFill: FillLog | null }
 
 export interface CronRun {
@@ -585,6 +593,8 @@ export class OrchestratorCron {
   private readonly trimWarned = new Set<string>();
   /** The lines an owner answer adds for the ticket's held review round; set where the review findings are wired. */
   reviewLines: (key: string) => Promise<string[]> = async () => [];
+  /** True while the developer's Duet is on; set where the Conductor is wired. With duetQueueOnly the fill then takes no ticket. */
+  duetActive: () => Promise<boolean> = async () => false;
 
   constructor(private readonly deps: CronDeps) {}
 
@@ -644,6 +654,7 @@ export class OrchestratorCron {
       log.resumed = await this.resumeStalled(settings, log);
       if (log.resumed.length) log.skipped = `stalled runs are resumed first: ${log.resumed.join(', ')}`;
     }
+    if (!log.skipped && settings.duetQueueOnly && await this.duetActive().catch(() => false)) log.skipped = DUET_QUEUE_TEXT;
     if (!log.skipped) {
       const day = await this.dayCount(date);
       await this.pick(settings, now, log, day);
@@ -710,7 +721,7 @@ export class OrchestratorCron {
           log.started.push(ticket.key);
           if (this.deps.dryRun) continue;
           const extra = how ? [withoutWaitingLine(waitsOn.get(ticket.key) ?? 'its dependencies', how)] : [];
-          if (!(await this.start(ticket, settings, now, await this.startPromptOf(settings, ticket.key, stacked.get(ticket.key), extra)))) log.notMoved.push(ticket.key);
+          if (!(await this.start(ticket, settings, now, await this.startPromptOf(settings, ticket.key, stacked.get(ticket.key), extra))).moved) log.notMoved.push(ticket.key);
         }
       } catch (error) {
         console.error(`[Orchestrator cron] ${ticket.key} failed:`, error instanceof Error ? error.message : 'unknown error');
@@ -877,16 +888,57 @@ export class OrchestratorCron {
 
   /**
    * Opens the cron chat session that builds the ticket and queues its first message; the bridge takes it when a slot is free.
-   * Resolves false when Jira would not move the ticket to In Progress.
+   * `moved` is false when Jira would not move the ticket to In Progress.
    */
-  private async start(ticket: CronTicket, settings: CronSettings, now: Date, prompt: string): Promise<boolean> {
+  private async start(ticket: CronTicket, settings: CronSettings, now: Date, prompt: string): Promise<{ moved: boolean; sessionId: string }> {
     const options = this.turnOptions(settings);
     await this.resetResumes(ticket.key);
     await this.deps.cacheDelete(`quietResumes:${ticket.key}`);
     const session = await this.deps.openSession({ ticketKey: ticket.key, machine: settings.machine, title: ticketSessionTitle('Task', ticket.key), origin: 'cron', options });
     await this.deps.send(session.id, prompt, options);
     await this.saveRun(ticket, settings.machine, now, '', settings.engine);
-    return this.deps.moveTicket(ticket.key, settings.inProgressStatus);
+    return { moved: await this.deps.moveTicket(ticket.key, settings.inProgressStatus), sessionId: session.id };
+  }
+
+  /**
+   * Duet's build job: starts one To Do ticket as the fill would (Task session, start prompt, run saved, moved to In
+   * Progress), under the same rules: the machine, work window and usage brakes, today's cap, the sprint hold, open
+   * dependencies, and a ticket without acceptance criteria is parked. Not the fill's slots: the Conductor counts those.
+   */
+  async startFromQueue(key: string): Promise<QueueStart> {
+    const refuse = (reason: string): QueueStart => ({ state: 'refused', reason, sessionId: null });
+    const hold = (reason: string): QueueStart => ({ state: 'held', reason, sessionId: null });
+    const settings = await this.settings();
+    if (!settings.enabled) return hold('the cron is off in Settings');
+    const now = this.deps.now();
+    const skip = await this.reasonToSkip(settings, now, false);
+    if (skip) return hold(skip);
+    const ticket = await this.deps.ticket(key);
+    if (!ticket) return refuse(`${key} was not found in Jira`);
+    if (!settings.todoStatuses.some((status) => sameText(status, ticket.status))) return refuse(`${key} is ${ticket.status}, not To Do`);
+    const [taken, manual, held, holdOn, starts] = await Promise.all([this.deps.takenKeys(), this.deps.manualKeys(), this.deps.heldKeys(), this.holdOn(), this.sprintStarts()]);
+    if (taken.includes(key)) return refuse(`${key} already has a run`);
+    if (manual.has(key)) return refuse(`${key} is worked by hand`);
+    if (sprintHeld(ticket.sprintName, holdOn, starts)) return hold(HOLD_WAIT_TEXT);
+    if (held.has(key)) return hold(`${key} waits for an inferred dependency to be decided`);
+    const { blocked, stacked, waitsOn } = await this.dependencyState(settings);
+    const how = blocked.has(key) ? startsWithoutWaiting(ticket.description) : null;
+    if (blocked.has(key) && !how) return hold(`${key} waits on ${waitsOn.get(key) ?? 'a dependency'}`);
+    const { date } = wib(now);
+    const day = await this.dayCount(date);
+    if (!ticketHasAcceptanceCriteria(ticket)) {
+      if (day.parked.length >= settings.maxPerDay) return hold(`daily cap reached: ${settings.maxPerDay} parked today`);
+      await this.saveRun(ticket, settings.machine, now, PARKED_TEXT);
+      day.parked.push(key);
+      await this.deps.cacheSet(`day:${date}`, day);
+      return { state: 'parked', reason: PARKED_TEXT, sessionId: null };
+    }
+    if (day.started.length >= settings.maxPerDay) return hold(`daily cap reached: ${settings.maxPerDay} started today`);
+    const extra = how ? [withoutWaitingLine(waitsOn.get(key) ?? 'its dependencies', how)] : [];
+    const started = await this.start(ticket, settings, now, await this.startPromptOf(settings, key, stacked.get(key), extra));
+    day.started.push(key);
+    await this.deps.cacheSet(`day:${date}`, day);
+    return { state: 'started', reason: started.moved ? `started; moved to ${settings.inProgressStatus}` : `started; Jira did not move it to ${settings.inProgressStatus}`, sessionId: started.sessionId };
   }
 
   /**

@@ -1503,7 +1503,7 @@ export const protectedQueries = [
   'planningSprints', 'sprintDraft', 'sprintDraftVisuals', 'planningChatPrompt', 'sprintPlanSignal', 'planningFlow', 'planningSplitPage', 'previewSprintDraftPublish', 'sprintDrift', 'acIncoming', 'ticketSummary', 'ticketReadiness',
   'checkpoints', 'sousFlow', 'ticketSousFlow', 'sousFlowPrompt', 'opsRules', 'sprintStart', 'workspaceResources', 'qaQueue', 'qaQueuePosition', 'worktrees',
   'judgeDays', 'judgeDay', 'judgeWaiting', 'judgeSettings', 'lessons',
-  'duetStatus', 'duetPlan', 'duetMessages', 'duetActions', 'duetEvents', 'duetAgent', 'conductorStatus',
+  'duetStatus', 'duetPlan', 'duetMessages', 'duetActions', 'duetEvents', 'duetAgent', 'duetProgress', 'duetHealth', 'conductorStatus',
 ] as const;
 export const protectedMutations = [
   'saveKamus',
@@ -1651,6 +1651,7 @@ export const protectedMutations = [
   'sendDuetMessage',
   'answerDuet',
   'markDuetSeen',
+  'duetActivity',
   'movePlanItem',
   'lockPlanItem',
   'addPlanItem',

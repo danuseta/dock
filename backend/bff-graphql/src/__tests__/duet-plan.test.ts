@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { applyPlanOps, buggedTickets, findContract, mergeOrder, moveItem, moveUp, openBlockers, ticketOrEpicContract, wibDay, workableToday, type PlanRow } from '../integrations/duet-plan';
+import { applyPlanOps, buggedTickets, buildOrder, classifyRevision, findContract, lateWaits, mergeOrder, moveItem, moveUp, openBlockers, progressOf, ticketOrEpicContract, wibDay, workableToday, type BoardTicket, type PlanRow } from '../integrations/duet-plan';
 
 const row = (id: string, position: number, locked = false, ticketKey: string | null = null): PlanRow => ({
   id, position, kind: 'Fix', ticketKey, title: `item ${id}`, why: '', after: null, weight: 'heavy', state: 'queued', locked,
@@ -160,5 +160,41 @@ describe('duet plan', () => {
   it('WIB day turns at 17:00 UTC', () => {
     assert.equal(wibDay(new Date('2026-12-02T16:59:00Z')), '2026-12-02');
     assert.equal(wibDay(new Date('2026-12-02T17:00:00Z')), '2026-12-03');
+  });
+
+  it('duetProgress buckets: done is UAT CHECK or later, waiting wins over to do, every ticket has a row', () => {
+    const t = (key: string, status: string, extra: Partial<BoardTicket> = {}): BoardTicket => ({ key, title: key, status, labels: [], waitsOn: [], waitKeys: [], teammate: false, since: null, reviewWait: null, ...extra });
+    const progress = progressOf([
+      t('QRD-1', 'UAT CHECK'), t('QRD-2', 'UAT TESTED', { labels: ['QA-DONE-PASSED'] }), t('QRD-3', 'Ready for Production'),
+      t('QRD-4', 'In Progress'), t('QRD-5', 'UAT MERGED'), t('QRD-6', 'To Do'), t('QRD-7', 'To Do', { waitsOn: ['QRD-9', 'BE #1'], waitKeys: ['QRD-9'] }),
+    ]);
+    assert.deepEqual([progress.total, progress.done, progress.running, progress.todo, progress.waiting, progress.percent], [7, 3, 2, 1, 1, 43]);
+    assert.deepEqual(progress.tickets.map((row) => row.bucket), ['done', 'done', 'done', 'running', 'running', 'todo', 'waiting']);
+    assert.equal(progress.tickets[1].next, 'pindah RFP lewat status gate');
+    assert.equal(progress.tickets[6].next, 'nunggu QRD-9, BE #1');
+    assert.deepEqual(progress.tickets[6].waitsOn, ['QRD-9', 'BE #1']);
+    assert.equal(progressOf([]).percent, 0);
+  });
+
+  it('build order puts the ticket that unblocks others first; late waits count days or a close deadline', () => {
+    const t = (key: string, status: string, extra: Partial<BoardTicket> = {}): BoardTicket => ({ key, title: key, status, labels: [], waitsOn: [], waitKeys: [], teammate: false, since: null, reviewWait: null, ...extra });
+    assert.deepEqual(buildOrder([t('QRD-2', 'To Do'), t('QRD-10', 'To Do'), t('QRD-3', 'To Do', { waitsOn: ['QRD-10'], waitKeys: ['QRD-10'] })]), ['QRD-10', 'QRD-2']);
+    const now = new Date('2026-12-05T02:00:00Z');
+    const waiting = t('QRD-1', 'To Do', { waitsOn: ['QRD-9'], waitKeys: ['QRD-9'], teammate: true, since: '2026-12-02T01:00:00Z' });
+    const fresh = t('QRD-2', 'To Do', { waitsOn: ['QRD-9'], waitKeys: ['QRD-9'], teammate: true, since: '2026-12-04T20:00:00Z' });
+    assert.deepEqual(lateWaits([waiting, fresh], now, null).map((row) => [row.key, row.why]), [['QRD-1', 'sudah 3 hari']]);
+    assert.deepEqual(lateWaits([fresh], now, '2026-12-05T20:00:00Z').map((row) => row.why), ['deadline sprint kurang dari sehari']);
+  });
+
+  it('triage sorts a REVISION into code bug, wrong spec or environment with evidence', () => {
+    const run = (tcs: Array<{ id: string; state: string; ac: number[]; note: string | null }>, failed: number, blocked = 0) => ({ run: { runId: 'r1', failed, blocked, tcs }, acCount: 7 });
+    assert.equal(classifyRevision(run([{ id: 'TC014', state: 'failed', ac: [3], note: 'Copy missing' }], 1)).cause, 'code-bug');
+    assert.equal(classifyRevision(run([{ id: 'TC032', state: 'failed', ac: [9], note: 'redirect' }], 1)).cause, 'spec-wrong');
+    assert.equal(classifyRevision(run([{ id: 'TC019', state: 'blocked', ac: [2], note: 'executor down' }], 0, 4)).cause, 'environment');
+    assert.equal(classifyRevision(run([{ id: 'TC020', state: 'failed', ac: [2], note: 'ECONNREFUSED 127.0.0.1:3000' }], 1)).cause, 'environment');
+    assert.equal(classifyRevision({ comment: 'Hasil QA QRD-1: REVISION, tombol Save tidak muncul' }).cause, 'code-bug');
+    assert.equal(classifyRevision({ comment: 'Hasil QA QRD-1: REVISION, server UAT 502' }).cause, 'environment');
+    assert.equal(classifyRevision({}).cause, 'unknown');
+    assert.match(classifyRevision(run([{ id: 'TC032', state: 'failed', ac: [], note: null }], 1)).evidence, /TC032 tests no AC of the ticket \(AC-1\.\.AC-7\)/);
   });
 });

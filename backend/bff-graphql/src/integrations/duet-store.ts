@@ -4,9 +4,9 @@ import type { DuetBusStore, StoredEvent } from './duet-bus';
 import type { PlanRow } from './duet-plan';
 
 export interface ActionInput { developer?: string; source: string; saw: string; did: string; result: string; ticketKey?: string | null; jobId?: string | null }
-export interface MessageInput { developer: string; role: 'duet' | 'user'; level?: string; text: string; actions?: unknown[] | null; override?: string | null }
-export interface DuetSessionRow { developer: string; chatSessionId: string | null; sessionDate: string | null; paused: boolean; handoff: string | null; handoffAt: Date | null; seenAt: Date | null; lastWakeAt: Date | null; turnsDay?: string | null; turns?: number }
-export interface DuetMessageRow { id: string; developer: string; role: string; level: string; text: string; actions: string | null; resolved: string | null; at: Date; override?: string | null }
+export interface MessageInput { developer: string; role: 'duet' | 'user'; level?: string; text: string; actions?: unknown[] | null; override?: string | null; table?: { columns: string[]; rows: string[][] } | null }
+export interface DuetSessionRow { developer: string; chatSessionId: string | null; sessionDate: string | null; paused: boolean; handoff: string | null; handoffAt: Date | null; seenAt: Date | null; lastWakeAt: Date | null; turnsDay?: string | null; turns?: number; activeAt?: Date | null; endedAt?: Date | null; doneDay?: string | null }
+export interface DuetMessageRow { id: string; developer: string; role: string; level: string; text: string; actions: string | null; resolved: string | null; at: Date; override?: string | null; table?: string | null }
 export interface DuetActionRow { id: string; developer: string; at: Date; source: string; saw: string; did: string; result: string; ticketKey: string | null; jobId: string | null }
 export interface DuetDecisionRow { id: string; developer: string; ticketKey: string | null; question: string; choices: string; answer: string | null; answeredAt: Date | null; validUntil: Date | null; createdAt: Date }
 
@@ -125,7 +125,7 @@ export class DuetStore implements DuetBusStore, RunnerStore {
 
   addMessage(input: MessageInput) {
     return this.db.duetMessage.create({
-      data: { developer: input.developer, role: input.role, level: input.level ?? 'info', text: cut(input.text), actions: input.actions?.length ? JSON.stringify(input.actions) : null, override: input.override ?? null },
+      data: { developer: input.developer, role: input.role, level: input.level ?? 'info', text: cut(input.text), actions: input.actions?.length ? JSON.stringify(input.actions) : null, override: input.override ?? null, table: input.table ? JSON.stringify(input.table) : null },
     });
   }
 

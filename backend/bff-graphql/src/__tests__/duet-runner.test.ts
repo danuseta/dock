@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DuetBus, type StoredEvent } from '../integrations/duet-bus';
-import type { PlanRow } from '../integrations/duet-plan';
-import { DuetRunner, MAX_TURNS_PER_DAY, type RunnerJob } from '../integrations/duet-runner';
+import type { BoardTicket, BugTicket, PlanRow, RevisionEvidence } from '../integrations/duet-plan';
+import { DuetRunner, MAX_TURNS_PER_DAY, type RunnerBoard, type RunnerCapacity, type RunnerJob, type RunnerQaRun } from '../integrations/duet-runner';
 import { DEFAULT_DUET_SETTINGS } from '../integrations/duet-settings';
 import type { DuetMessageRow, DuetSessionRow, RunnerStore } from '../integrations/duet-store';
 import type { UatReadyRow } from '../integrations/duet-uat-ready';
@@ -11,12 +11,12 @@ const PR = 'https://github.com/o/ms-admin-cf-backend/pull/1568';
 const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 const block = (data: unknown) => `Done.\n\`\`\`duet\n${JSON.stringify(data)}\n\`\`\``;
 
-function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean } = {}) {
+function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; qaAutoFix?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean; board?: () => RunnerBoard | null; capacity?: RunnerCapacity | null; pendingBuilds?: number; labels?: (key: string) => string[]; evidence?: (bug: BugTicket) => RevisionEvidence | null; latestRun?: (key: string) => RunnerQaRun | null; health?: () => string[]; cancel?: (jobId: string) => boolean; jobSession?: (jobId: string) => string | null } = {}) {
   let clock = options.now ?? new Date('2026-12-03T02:00:00Z');
   let ids = 0;
   const sessions = new Map<string, DuetSessionRow>();
   if (options.session !== null) {
-    sessions.set('Danu', { developer: 'Danu', chatSessionId: null, sessionDate: null, paused: false, handoff: null, handoffAt: null, seenAt: null, lastWakeAt: null, ...options.session });
+    sessions.set('Danu', { developer: 'Danu', chatSessionId: null, sessionDate: null, paused: false, handoff: null, handoffAt: null, seenAt: null, lastWakeAt: null, activeAt: clock, ...options.session });
   }
   const plans: Record<string, PlanRow[]> = options.plans ?? {};
   const messages: DuetMessageRow[] = [];
@@ -33,7 +33,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
     planItems: async (_dev, date) => (plans[date] ?? []).map((row) => ({ ...row })),
     savePlan: async (_dev, date, rows) => { plans[date] = rows.map((row) => ({ ...row })); },
     addMessage: async (input) => {
-      const row = { id: `m${++ids}`, developer: input.developer, role: input.role, level: input.level ?? 'info', text: input.text, actions: input.actions?.length ? JSON.stringify(input.actions) : null, resolved: null, at: clock, override: input.override ?? null };
+      const row = { id: `m${++ids}`, developer: input.developer, role: input.role, level: input.level ?? 'info', text: input.text, actions: input.actions?.length ? JSON.stringify(input.actions) : null, resolved: null, at: clock, override: input.override ?? null, table: input.table ? JSON.stringify(input.table) : null };
       messages.push(row);
       return row;
     },
@@ -97,6 +97,9 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
         return { ...out, jobId: `j${jobs.length}` };
       },
       limits: async () => ({ askBeforeMerge: options.askBeforeMerge ?? true }),
+      ...(options.capacity !== undefined ? { capacity: async () => options.capacity ?? null, pendingBuilds: async () => options.pendingBuilds ?? 0 } : {}),
+      ...(options.cancel ? { cancel: async (jobId: string) => options.cancel!(jobId) } : {}),
+      ...(options.jobSession ? { jobSession: async (jobId: string) => options.jobSession!(jobId) } : {}),
     },
     conductorSummary: async () => 'Taking new work',
     settings: async () => ({ ...DEFAULT_DUET_SETTINGS, mergeDocsSync: options.mergeDocsSync === true }),
@@ -113,8 +116,14 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
     sessionDetail: async () => 'The turn ran too long',
     notify: async (input) => { notified.push(input.level); },
     ...(options.uatFixFlow === undefined ? {} : { uatFixFlow: async () => options.uatFixFlow === true }),
+    ...(options.qaAutoFix === undefined ? {} : { qaAutoFix: async () => options.qaAutoFix === true }),
     ...(options.uatReady ? { uatReady: async () => options.uatReady!(), lastUatReady: async () => uatSignature, saveUatReady: async (signature: string) => { uatSignature = signature; } } : {}),
     ...(options.docsSync ? { docsSync: async () => options.docsSync!(), lastDocsSync: async () => docsSignature, saveDocsSync: async (signature: string) => { docsSignature = signature; } } : {}),
+    ...(options.board ? { board: async () => options.board!() } : {}),
+    ...(options.labels ? { labels: async (key: string) => options.labels!(key) } : {}),
+    ...(options.evidence ? { triageEvidence: async (bug: BugTicket) => options.evidence!(bug) } : {}),
+    ...(options.latestRun ? { latestRun: (key: string) => options.latestRun!(key) } : {}),
+    ...(options.health ? { health: async () => options.health!() } : {}),
     newId: () => `id${++ids}`,
     setTimer: () => null,
     clearTimer: () => undefined,
@@ -197,8 +206,8 @@ describe('DuetRunner', () => {
     assert.equal(t.plans['2026-12-04'][0].locked, true);
   });
 
-  it('keeps the same session on the same day and before 06:00 WIB', async () => {
-    const t = setup({ now: new Date('2026-12-03T22:00:00Z'), session: { chatSessionId: 'chat-old', sessionDate: '2026-12-03' } });
+  it('keeps the same session on the same day and on a new day until the developer is active', async () => {
+    const t = setup({ now: new Date('2026-12-03T22:00:00Z'), session: { chatSessionId: 'chat-old', sessionDate: '2026-12-03', activeAt: new Date('2026-12-03T10:00:00Z') } });
     assert.equal(await t.runner.ensureSession(), 'chat-old');
     assert.equal(t.created.length, 0);
   });
@@ -313,6 +322,8 @@ describe('DuetRunner security gates', () => {
 
   it('reminders refuse a past time and stop at 10 open', async () => {
     const t = setup();
+    assert.equal(await t.runner.runOp({ type: 'remind', at: '+30', text: 'unasked', ticketKey: null }, 'duet'), 'refused', 'only a reminder the developer asked for');
+    await t.runner.send('tolong ingetin gw kalau 1711 sudah approve');
     assert.equal(await t.runner.runOp({ type: 'remind', at: '2026-12-03T01:00:00.000Z', text: 'old', ticketKey: null }, 'duet'), 'refused');
     for (let i = 0; i < 10; i += 1) assert.equal(await t.runner.runOp({ type: 'remind', at: '+30', text: `r${i}`, ticketKey: null }, 'duet'), 'reminder set');
     assert.equal(await t.runner.runOp({ type: 'remind', at: '+30', text: 'one more', ticketKey: null }, 'duet'), 'refused');
@@ -429,16 +440,16 @@ describe('DuetRunner security gates', () => {
     assert.ok(t.events.some((event) => event.kind === 'duet.remind' && event.dueAt));
   });
 
-  it('a task op from Duet on a ticket with only a local REVISION becomes an ask', async () => {
+  it('a fix task from Duet on a bugged ticket runs only after the triage says code bug (L7, L13)', async () => {
     const t = setup();
-    t.runner['bugs'] = new Map([['QRD-1647', { key: 'QRD-1647', why: 'local QA run r9 is REVISION (2 failed)', kind: 'Fix' as const, signal: 'qa:r9' }]]);
-    assert.equal(await t.runner.runOp({ type: 'task', ticketKey: 'QRD-1647', prompt: 'Fix the failed TCs', fix: false }, 'duet'), 'asked');
-    assert.equal(t.jobs.length, 0);
-    assert.equal(t.messages[0].level, 'need-you');
-    assert.equal(await t.runner.runOp({ type: 'task', ticketKey: 'QRD-1647', prompt: 'Fix the failed TCs', fix: false }, 'duet'), 'refused');
-    assert.equal(t.messages.length, 1);
-    await t.runner.answer(t.messages[0].id, 'choice-1');
-    assert.deepEqual(t.jobs.map((job) => [job.kind, job.payload?.prompt, job.payload?.fix]), [['task', 'Fix the failed TCs', true]]);
+    const bug = { key: 'QRD-1647', why: 'local QA run r9 is REVISION (2 failed)', kind: 'Fix' as const, signal: 'qa:r9' };
+    t.runner['bugs'] = new Map([['QRD-1647', bug]]);
+    assert.equal(await t.runner.runOp({ type: 'task', ticketKey: 'QRD-1647', prompt: 'Fix the failed TCs', fix: true }, 'duet'), 'refused', 'not triaged yet');
+    t.runner['triaged'].set('qa:r9', { cause: 'spec-wrong', evidence: 'TC032 tests no AC' });
+    assert.equal(await t.runner.runOp({ type: 'task', ticketKey: 'QRD-1647', prompt: 'Fix the failed TCs', fix: true }, 'duet'), 'refused');
+    t.runner['triaged'].set('qa:r9', { cause: 'code-bug', evidence: 'TC014 (AC-3)' });
+    assert.equal(await t.runner.runOp({ type: 'task', ticketKey: 'QRD-1647', prompt: 'Fix the failed TCs', fix: true }, 'duet'), 'queued');
+    assert.equal(t.messages.filter((row) => row.level === 'need-you').length, 0, 'no ask-first gate for a code bug');
     assert.equal(await t.runner.runOp({ type: 'task', ticketKey: 'QRD-1653', prompt: 'Build the export', fix: false }, 'duet'), 'queued');
   });
 
@@ -448,9 +459,20 @@ describe('DuetRunner security gates', () => {
     await t.runner.handleBugs([bug]);
     await t.runner.handleBugs([bug]);
     assert.equal(t.jobs.length, 0);
-    assert.equal(t.messages.length, 0);
+    assert.equal(t.messages.filter((row) => row.level === 'need-you').length, 0);
+    assert.deepEqual(JSON.parse(t.messages[0].table!).rows, [['QRD-1653', 'bug kode', 'Jira UAT BUG / Improvement', 'Alur fix UAT jalan']]);
     assert.deepEqual(t.plans['2026-12-03'].map((item) => [item.ticketKey, item.kind]), [['QRD-1653', 'Fix UAT']]);
     assert.ok(t.actions.some((action) => action.did === 'Left QRD-1653 to the UAT-bug fix flow'));
+  });
+
+  it('a local REVISION triaged as a code bug is left to the local QA fix round, so only one fix goes out', async () => {
+    const t = setup({ qaAutoFix: true });
+    t.runner['triaged'].set('qa:r9', { cause: 'code-bug', evidence: 'TC014 (AC-3)' });
+    const bug = { key: 'QRD-1690', why: 'local QA run r9 is REVISION', kind: 'Fix' as const, signal: 'qa:r9' };
+    await t.runner.handleBugs([bug]);
+    assert.equal(t.jobs.length, 0, 'Duet opens no second fix session');
+    assert.ok(t.actions.some((action) => action.did === 'Left QRD-1690 to the local QA fix round'));
+    assert.equal(t.runner.fixAllowed('QRD-1690', 'r9'), true, 'the QA fix round may send it');
   });
 
   it('a failed turn after a refused request is not retried or reported as a failure', async () => {
@@ -563,94 +585,72 @@ describe('DuetRunner security gates', () => {
     assert.equal(typeof t.jobs[0].payload?.approvedAt, 'string');
   });
 
-  it('posts one need-you UAT CHECK proposal with DOCK buttons, again only when the set or a run id changes', async () => {
+  it('acts on UAT MERGED tickets: moves the ready, reruns the stale, reports one table with Undo, again only when the set changes', async () => {
     let rows: UatReadyRow[] = [
       { key: 'QRD-1647', kind: 'ready', runId: '20261202T071800Z', why: 'QA LOLOS 13/13 02 Dec 14:18, nothing merged on it after' },
-      { key: 'QRD-1653', kind: 'ready', runId: '20261202T080000Z', why: 'QA LOLOS 22/22 02 Dec 15:00, nothing merged on it after' },
-      { key: 'QRD-9999', kind: 'rerun', runId: '20261201T020000Z', why: 'QA run 01 Dec 09:00 was before ms-client-dashboard-frontend #1352 merged 01 Dec 13:00, which changed src/tool/Editor.tsx' },
+      { key: 'QRD-1653', kind: 'rerun', runId: '20261201T020000Z', why: 'QA run 01 Dec 09:00 is older than its own merge' },
     ];
     const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, uatReady: () => rows });
     assert.equal(await t.runner.proposeUatReady(), true);
-    assert.equal(await t.runner.proposeUatReady(), false, 'same set and run ids: no second message');
-    assert.equal(t.messages.length, 1);
+    assert.equal(await t.runner.proposeUatReady(), false, 'same set and run ids: nothing again');
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey, job.payload?.target ?? null]), [['status', 'QRD-1647', 'UAT CHECK'], ['qa', 'QRD-1653', null]]);
     const message = t.messages[0];
-    assert.equal(message.level, 'need-you');
-    assert.match(message.text, /^Ready to move to UAT CHECK: QRD-1647 \(QA LOLOS 13\/13/);
-    assert.match(message.text, /\nLOLOS but rerun QA first: QRD-9999 \(.*#1352.*src\/tool\/Editor\.tsx\)/);
-    assert.deepEqual(JSON.parse(message.actions!).map((action: { id: string; label: string }) => [action.id, action.label]), [
-      ['uat-move-QRD-1647', 'Move QRD-1647 to UAT CHECK'],
-      ['uat-move-QRD-1653', 'Move QRD-1653 to UAT CHECK'],
-      ['uat-move-all', 'Move all ready'],
-      ['uat-rerun-QRD-9999', 'Rerun QA QRD-9999'],
-    ]);
-
-    await t.runner.answer(message.id, 'uat-move-all');
-    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey, job.payload?.target]), [['status', 'QRD-1647', 'UAT CHECK'], ['status', 'QRD-1653', 'UAT CHECK']]);
-
+    assert.equal(message.level, 'info', 'act then report: no question');
+    assert.deepEqual(JSON.parse(message.table!).columns, ['Tiket', 'Aksi', 'Alasan', 'Status']);
+    assert.deepEqual(JSON.parse(message.table!).rows.map((row: string[]) => [row[0], row[3]]), [['QRD-1647', 'queued'], ['QRD-1653', 'queued']]);
+    assert.deepEqual(JSON.parse(message.actions!).map((action: { id: string; label: string }) => action.label), ['Undo QRD-1647']);
     rows = [{ ...rows[0], runId: '20261203T010000Z' }];
-    assert.equal(await t.runner.proposeUatReady(), true, 'a new run id posts again');
-    assert.equal(t.messages.filter((row) => row.role === 'duet').length, 2);
+    assert.equal(await t.runner.proposeUatReady(), true, 'a new run id acts again');
   });
 
-  it('a per-ticket Move marks only its button done and keeps the others open; Move all then holds the rest', async () => {
-    let rows: UatReadyRow[] = [
-      { key: 'QRD-1647', kind: 'ready', runId: 'r1', why: 'QA LOLOS 13/13 02 Dec 14:18, nothing merged on it after' },
-      { key: 'QRD-1653', kind: 'ready', runId: 'r2', why: 'QA LOLOS 22/22 02 Dec 15:00, nothing merged on it after' },
-      { key: 'QRD-9999', kind: 'ready', runId: 'r3', why: 'QA LOLOS 3/3 02 Dec 16:00, nothing merged on it after' },
-    ];
-    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, uatReady: () => rows });
+  it('E1: the status gate decides when the job runs, and an old Move button re-checks before it runs', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, uatReady: () => [{ key: 'QRD-1647', kind: 'ready', runId: 'r1', why: 'QA LOLOS 9/9' }], enqueue: () => ({ state: 'held', reason: 'latest QA run 02 Dec 10:00 is older than merge 02 Dec 11:00' }) });
+    await t.runner.proposeUatReady();
+    assert.deepEqual(JSON.parse(t.messages[0].table!).rows[0], ['QRD-1647', 'Pindah UAT CHECK, hapus label QA-*', 'QA LOLOS 9/9', 'held']);
+    assert.equal(JSON.parse(t.messages[0].actions!).length, 1, 'a held move can still be undone once it runs');
+
+    let ready: UatReadyRow[] = [{ key: 'QRD-1653', kind: 'ready', runId: 'r2', why: 'QA LOLOS 3/3' }];
+    const old = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, uatReady: () => ready });
+    const legacy = await old.runner.say('Ready to move to UAT CHECK: QRD-1653', 'need-you', [{ id: 'uat-move-QRD-1653', label: 'Move QRD-1653 to UAT CHECK', primary: true, op: { type: 'status', ticketKey: 'QRD-1653', target: 'UAT CHECK' } }]);
+    ready = [{ key: 'QRD-1653', kind: 'rerun', runId: 'r2', why: 'tested FE 304e0b5d6 lacks #1349' }];
+    await assert.rejects(() => old.runner.answer(legacy.id, 'uat-move-QRD-1653'), /no longer ready: tested FE 304e0b5d6 lacks #1349/);
+    assert.equal(old.jobs.length, 0);
+  });
+
+  it('E3: Undo of a UAT CHECK move is refused for a QA-WAIT-DEPENDENCY ticket and when the labels cannot be read', async () => {
+    let labels = ['QA-WAIT-DEPENDENCY'];
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, uatReady: () => [{ key: 'QRD-1647', kind: 'ready', runId: 'r1', why: 'QA LOLOS 9/9' }], labels: () => labels });
     await t.runner.proposeUatReady();
     const message = t.messages[0];
-    const answered = await t.runner.answer(message.id, 'uat-move-QRD-1647');
-    assert.equal(answered.resolved, null, 'the message stays open');
-    const after = JSON.parse(t.messages[0].actions!) as Array<{ id: string; done?: string; ops?: Array<{ ticketKey: string }> }>;
-    assert.match(after.find((action) => action.id === 'uat-move-QRD-1647')!.done!, /^Move QRD-1647 to UAT CHECK · \d\d:\d\d$/);
-    assert.equal(after.find((action) => action.id === 'uat-move-QRD-1653')!.done, undefined);
-    assert.deepEqual(after.find((action) => action.id === 'uat-move-all')!.ops!.map((op) => op.ticketKey), ['QRD-1653', 'QRD-9999']);
-    await assert.rejects(() => t.runner.answer(message.id, 'uat-move-QRD-1647'), /already done/);
-
-    rows = rows.map((row) => (row.key === 'QRD-9999' ? { ...row, kind: 'rerun', why: 'tested FE 304e0b5d6 lacks #1349' } : row));
-    await assert.rejects(() => t.runner.answer(message.id, 'uat-move-QRD-9999'), /QRD-9999 is no longer ready: tested FE 304e0b5d6 lacks #1349/);
-    await assert.rejects(() => t.runner.answer(message.id, 'uat-move-all'), /no longer ready/, 'Move all re-checks too');
-    assert.equal(t.messages[0].resolved, null);
-
-    rows = rows.filter((row) => row.key !== 'QRD-9999');
-    await t.runner.answer(message.id, 'uat-move-QRD-1653');
-    const last = JSON.parse(t.messages[0].actions!) as Array<{ id: string }>;
-    assert.deepEqual(last.map((action) => action.id), ['uat-move-QRD-1647', 'uat-move-QRD-1653', 'uat-move-QRD-9999'], 'Move all goes once one ticket is left');
-    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey]), [['status', 'QRD-1647'], ['status', 'QRD-1653']]);
+    await assert.rejects(() => t.runner.answer(message.id, 'undo:0-QRD-1647'), /did not run/);
+    assert.equal(t.jobs.filter((job) => job.payload?.target === 'UAT MERGED').length, 0);
+    assert.equal(t.messages[0].resolved, null, 'the message stays open');
+    assert.equal(await t.runner.runOp({ type: 'status', ticketKey: 'QRD-1653', target: 'UAT MERGED' }, 'duet'), 'refused');
+    labels = ['QA-PASSED'];
+    await t.runner.answer(message.id, 'undo:0-QRD-1647');
+    assert.deepEqual(t.jobs.at(-1)?.payload, { target: 'UAT MERGED' });
+    const blind = setup();
+    assert.equal(await blind.runner.runOp({ type: 'status', ticketKey: 'QRD-1647', target: 'UAT MERGED' }, 'duet'), 'refused', 'no labels reader: refuse');
   });
 
-  it('Move all resolves the whole message', async () => {
-    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, uatReady: () => [
-      { key: 'QRD-1647', kind: 'ready', runId: 'r1', why: 'ok' },
-      { key: 'QRD-1653', kind: 'ready', runId: 'r2', why: 'ok' },
-      { key: 'QRD-9999', kind: 'rerun', runId: 'r3', why: 'stale' },
-    ] });
+  it('an Undo of a QA run Duet started stops its job', async () => {
+    const stopped: string[] = [];
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, uatReady: () => [{ key: 'QRD-1653', kind: 'rerun', runId: 'r1', why: 'stale' }], cancel: (jobId) => { stopped.push(jobId); return true; } });
     await t.runner.proposeUatReady();
-    const answered = await t.runner.answer(t.messages[0].id, 'uat-move-all');
-    assert.match(answered.resolved!, /^Move all ready · /);
+    const action = JSON.parse(t.messages[0].actions!)[0];
+    assert.equal(action.label, 'Stop QA QRD-1653');
+    await t.runner.answer(t.messages[0].id, action.id);
+    assert.deepEqual(stopped, ['j1']);
   });
 
-  it('Rerun QA queues a qa op, and a refused rerun keeps the message open', async () => {
-    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, uatReady: () => [
-      { key: 'QRD-1647', kind: 'rerun', runId: 'r1', why: 'QA run 01 Dec 09:00 is older than its own merge 02 Dec 10:14' },
-      { key: 'QRD-9999', kind: 'rerun', runId: 'r2', why: 'stale' },
-    ] });
-    await t.runner.proposeUatReady();
-    const message = t.messages[0];
-    await assert.rejects(() => t.runner.answer(message.id, 'uat-rerun-QRD-9999'), /did not run/);
-    await t.runner.answer(message.id, 'uat-rerun-QRD-1647');
-    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey]), [['qa', 'QRD-1647']]);
-  });
-
-  it('a QA run end or a merge triggers the proposal; the developer asking forces it out again', async () => {
+  it('a QA run end or a merge triggers it; the developer asking forces it out again', async () => {
     const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, uatReady: () => [{ key: 'QRD-1647', kind: 'not-ready', runId: 'r1', why: 'REVISION 2/9 failed (QA run 02 Dec 10:00)' }] });
     await t.bus.emit({ source: 'QA', kind: 'qa.run-finished', ticketKey: 'QRD-1647', summary: 'QA run r1 on QRD-1647: REVISION', dedupKey: 'qa-end:r1' });
     await settle();
     assert.equal(t.messages.length, 1);
-    assert.equal(t.messages[0].level, 'info', 'nothing to click: not a need-you');
-    assert.equal(t.messages[0].text, 'Not ready: QRD-1647 (REVISION 2/9 failed (QA run 02 Dec 10:00)).');
+    assert.equal(t.messages[0].level, 'info');
+    assert.deepEqual(JSON.parse(t.messages[0].table!).rows, [['QRD-1647', 'Belum', 'REVISION 2/9 failed (QA run 02 Dec 10:00)', 'waiting']]);
+    assert.equal(t.jobs.length, 0);
     await t.bus.emit({ source: 'GitHub', kind: 'github.merged', ticketKey: 'QRD-1647', summary: 'BE #1 merged', dedupKey: 'gh-merged:1' });
     await settle();
     assert.equal(t.messages.length, 1);
@@ -659,11 +659,230 @@ describe('DuetRunner security gates', () => {
     assert.equal(t.messages.filter((row) => row.role === 'duet').length, 2);
   });
 
-  it('the morning boot posts the proposal after the boot prompt', async () => {
-    const t = setup({ now: new Date('2026-12-04T00:30:00Z'), session: { sessionDate: '2026-12-03' }, uatReady: () => [{ key: 'QRD-1653', kind: 'ready', runId: 'r1', why: 'QA LOLOS 3/3 04 Dec 07:00, nothing merged on it after' }] });
-    await t.runner.ensureSession();
+  it('minor7: asking in chat only reports; the moves wait for an event', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, uatReady: () => [{ key: 'QRD-1647', kind: 'ready', runId: 'r1', why: 'QA LOLOS 9/9' }] });
+    await t.runner.send('mana yang siap UAT CHECK?');
+    await settle();
+    assert.equal(t.jobs.length, 0, 'plain chat never moves a ticket');
+    assert.match(t.messages.at(-1)!.text, /^Posisi tiket UAT MERGED \(cuma laporan/);
+    assert.deepEqual(JSON.parse(t.messages.at(-1)!.table!).rows, [['QRD-1647', 'Siap pindah UAT CHECK', 'QA LOLOS 9/9', 'queued']]);
+    await t.bus.emit({ source: 'QA', kind: 'qa.run-finished', ticketKey: 'QRD-1647', summary: 'QA run r1 on QRD-1647: LOLOS', dedupKey: 'qa-end:r1' });
+    await settle();
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey]), [['status', 'QRD-1647']], 'the report did not use up the signature');
+  });
+
+  it('the first activity of the day boots and moves the ready ticket after the boot prompt', async () => {
+    const t = setup({ now: new Date('2026-12-04T03:30:00Z'), session: { sessionDate: '2026-12-03', activeAt: new Date('2026-12-03T09:00:00Z') }, uatReady: () => [{ key: 'QRD-1653', kind: 'ready', runId: 'r1', why: 'QA LOLOS 3/3 04 Dec 07:00, nothing merged on it after' }] });
+    assert.equal(await t.runner.ensureSession(), null, 'no activity today yet: no new day');
+    await t.runner.activity('active');
     assert.equal(t.sent.length, 1);
-    assert.deepEqual(JSON.parse(t.messages[0].actions!).map((action: { id: string }) => action.id), ['uat-move-QRD-1653']);
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey]), [['status', 'QRD-1653']]);
+  });
+});
+
+const ticket = (key: string, status: string, extra: Partial<BoardTicket> = {}): BoardTicket => ({ key, title: `Ticket ${key}`, status, labels: [], waitsOn: [], waitKeys: [], teammate: false, since: null, reviewWait: null, ...extra });
+const boardOf = (tickets: BoardTicket[], deadline: string | null = null): RunnerBoard => ({ tickets, sprint: 'Sprint 26', deadline });
+
+describe('DuetRunner flow (lead)', () => {
+  it('triggers: only the first active of a WIB day opens the session; end writes the recap once; idle ends after the idle minutes', async () => {
+    const t = setup({ session: { activeAt: null }, board: () => boardOf([ticket('QRD-1647', 'In Progress'), ticket('QRD-1653', 'To Do', { waitsOn: ['QRD-1686', 'BE #1584'], waitKeys: ['QRD-1686'], teammate: true, since: '2026-11-30T02:00:00Z' })]) });
+    assert.equal(await t.runner.ensureSession(), null, 'no clock boot');
+    assert.equal(await t.runner.activity('active'), true);
+    assert.equal(t.created.length, 1);
+    assert.match(t.sent[0].text, /QRD-1653 waits QRD-1686, BE #1584 \(sudah 3 hari\)/, 'D9: the late teammate dependency is in the briefing');
+    await t.runner.activity('active');
+    assert.equal(t.created.length, 1, 'a heartbeat later today opens nothing');
+    assert.equal(t.events.filter((event) => event.kind === 'you.active').length, 1);
+    assert.equal(await t.runner.activity('end'), true);
+    const recap = t.messages.at(-1)!;
+    assert.match(recap.text, /^Rekap: 0\/2 tiket sudah UAT CHECK ke atas \(0%\)\. Sisa 2 item/);
+    assert.deepEqual(JSON.parse(recap.table!).columns, ['Tiket', 'Posisi', 'Yang gw lakukan tanpa lo']);
+    assert.ok(t.sessions.get('Danu')?.endedAt);
+    assert.match(t.sessions.get('Danu')?.handoff ?? '', /Not done: QRD-1653/);
+    assert.equal(await t.runner.activity('end'), false, 'one recap per work session');
+
+    const idle = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03', activeAt: new Date('2026-12-03T01:30:00Z') } });
+    assert.equal(await idle.runner.checkIdle(), false, '30 minutes is not idle');
+    idle.setNow(new Date('2026-12-03T02:31:00Z'));
+    assert.equal(await idle.runner.checkIdle(), true);
+    assert.match(idle.messages.at(-1)!.text, /^Rekap/);
+  });
+
+  it('E9: every not-done sprint ticket gets a plan row, waiting ones with what they wait on', async () => {
+    const t = setup({ board: () => boardOf([ticket('QRD-1', 'To Do'), ticket('QRD-2', 'To Do', { waitsOn: ['QRD-9', 'FE #12'], waitKeys: ['QRD-9'] }), ticket('QRD-3', 'UAT MERGED'), ticket('QRD-4', 'UAT CHECK')]) });
+    await t.runner.ensureSession();
+    const plan = t.plans['2026-12-03'].filter((item) => !item.removed);
+    assert.deepEqual(plan.map((item) => [item.ticketKey, item.kind, item.state]), [['QRD-1', 'Build', 'queued'], ['QRD-2', 'Waiting', 'blocked'], ['QRD-3', 'QA', 'queued']]);
+    assert.equal(plan[1].after, 'QRD-9, FE #12');
+  });
+
+  it('D5: To Do tickets start in dependency order within the free slots minus pending builds; held ones never start', async () => {
+    const tickets = [ticket('QRD-5', 'To Do'), ticket('QRD-3', 'To Do'), ticket('QRD-4', 'To Do', { waitsOn: ['QRD-3'], waitKeys: ['QRD-3'] }), ticket('QRD-6', 'To Do')];
+    const t = setup({ board: () => boardOf(tickets), capacity: { total: 4, reviews: 1, heavyRunning: 0, free: 3, qaFree: true }, pendingBuilds: 1 });
+    await t.runner.runFlow();
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey]), [['build', 'QRD-3'], ['build', 'QRD-5']]);
+    await t.runner.runFlow();
+    assert.deepEqual(t.jobs.filter((job) => job.ticketKey === 'QRD-3' || job.ticketKey === 'QRD-5').length, 2, 'not queued twice the same day');
+    assert.equal(t.jobs.some((job) => job.ticketKey === 'QRD-4'), false, 'a held ticket never starts');
+    const none = setup({ board: () => boardOf(tickets) });
+    await none.runner.runFlow();
+    assert.equal(none.jobs.length, 0, 'no capacity reading: nothing starts');
+  });
+
+  it('E8: a merge of the ticket a plan item waits on wakes Duet and frees it', async () => {
+    let tickets = [ticket('QRD-1653', 'To Do', { waitsOn: ['QRD-1686', 'BE #1584'], waitKeys: ['QRD-1686'], teammate: true }), ticket('QRD-1647', 'To Do', { waitsOn: ['QRD-1686', 'QRD-1680'], waitKeys: ['QRD-1686', 'QRD-1680'] })];
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, board: () => boardOf(tickets), capacity: { total: 4, reviews: 0, heavyRunning: 0, free: 2, qaFree: true } });
+    await t.runner.runFlow();
+    assert.equal(t.jobs.length, 0);
+    tickets = [ticket('QRD-1653', 'To Do'), ticket('QRD-1647', 'To Do', { waitsOn: ['QRD-1680'], waitKeys: ['QRD-1680'] })];
+    assert.equal(await t.runner.release({ kind: 'github.teammate-pr', ticketKey: 'QRD-1686', summary: 'QRD-1686 BE #1584 (blocks your ticket) is merged' }), true);
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey]), [['build', 'QRD-1653']]);
+    assert.match(t.messages[0].text, /^QRD-1686 masuk\. QRD-1653 tidak ditahan lagi, gw lanjut sendiri\. QRD-1647 tinggal nunggu QRD-1680, masih gw tahan\./);
+    assert.equal(await t.runner.release({ kind: 'github.teammate-pr', ticketKey: 'QRD-1686', summary: 'QRD-1686 BE #1584 (blocks your ticket) is open' }), false, 'only a merge frees');
+  });
+
+  it('E5: triage routes a REVISION: code bug opens the fix, wrong spec gets a spec fix then a QA rerun, environment gets a proof run', async () => {
+    const run = (tcs: Array<{ id: string; state: string; ac: number[]; note: string | null }>, failed: number, blocked = 0) => ({ run: { runId: 'r1', failed, blocked, tcs }, acCount: 7 });
+    const evidence: Record<string, RevisionEvidence> = {
+      'qa:code': run([{ id: 'TC014', state: 'failed', ac: [3], note: 'Copy button missing' }], 1),
+      'qa:spec': run([{ id: 'TC032', state: 'failed', ac: [], note: 'no redirect to /login' }], 1),
+      'qa:env': run([{ id: 'TC019', state: 'blocked', ac: [2], note: 'code executor not reachable' }], 0, 4),
+    };
+    const t = setup({ evidence: (bug) => evidence[bug.signal] ?? null, jobSession: (jobId) => (jobId === 'j2' ? 's-spec' : null) });
+    await t.runner.handleBugs([
+      { key: 'QRD-1647', why: 'local QA run r1 is REVISION', kind: 'Fix', signal: 'qa:code' },
+      { key: 'QRD-1653', why: 'local QA run r1 is REVISION', kind: 'Fix', signal: 'qa:spec' },
+    ]);
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey, job.payload?.fix]), [['task', 'QRD-1647', true], ['task', 'QRD-1653', false]]);
+    assert.match(String(t.jobs[1].payload?.prompt), /^Spec fix QRD-1653: run r1: TC032 tests no AC/);
+    await t.bus.emit({ source: 'Session', kind: 'session.turn-done', ticketKey: 'QRD-1653', summary: 'Review-QRD-1653 finished a turn', dedupKey: 'turn:0', payload: { sessionId: 's-other' } });
+    await settle();
+    assert.equal(t.jobs.length, 2, 'minor3: another session of the ticket does not rerun QA');
+    await t.bus.emit({ source: 'Session', kind: 'session.turn-done', ticketKey: 'QRD-1653', summary: 'Task-QRD-1653 finished a turn', dedupKey: 'turn:1', payload: { sessionId: 's-spec' } });
+    await settle();
+    assert.deepEqual(t.jobs.at(-1) && [t.jobs.at(-1)!.kind, t.jobs.at(-1)!.ticketKey], ['qa', 'QRD-1653'], 'QA reruns after the spec fix');
+    assert.equal(await t.runner.runOp({ type: 'task', ticketKey: 'QRD-1653', prompt: 'Change the code so TC032 passes', fix: false }, 'duet'), 'refused', 'M1: a task without fix on a spec-wrong ticket is refused too');
+    const env = setup({ evidence: (bug) => evidence[bug.signal] ?? null });
+    await env.runner.handleBugs([{ key: 'QRD-1647', why: 'local QA run r1 is REVISION', kind: 'Fix', signal: 'qa:env' }]);
+    assert.deepEqual(env.jobs.map((job) => [job.kind, job.payload?.proof]), [['qa', true]]);
+    assert.equal(env.jobs.some((job) => job.kind === 'task'), false, 'no fix session for the environment');
+  });
+
+  it('D2: UAT TESTED with the UAT QA passed moves to RFP through the status gate; a QA-REVISION label keeps it', async () => {
+    const t = setup({ board: () => boardOf([ticket('QRD-1647', 'UAT TESTED', { labels: ['QA-DONE-PASSED'] }), ticket('QRD-1653', 'UAT TESTED', { labels: [] })]) });
+    await t.runner.runFlow();
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey, job.payload?.target]), [['status', 'QRD-1647', 'Ready for Production']], 'M3: no label is no verdict');
+    assert.deepEqual(JSON.parse(t.messages.at(-1)!.table!).rows, [['QRD-1647', 'Pindah Ready for Production (QA UAT pass)', 'queued']]);
+  });
+
+  it('minor4: a UAT CHECK move earlier the same day does not block the RFP move', async () => {
+    const t = setup({ board: () => boardOf([ticket('QRD-1647', 'UAT TESTED', { labels: ['QA-DONE-PASSED'] })]) });
+    await t.runner.runOp({ type: 'status', ticketKey: 'QRD-1647', target: 'UAT CHECK' }, 'duet');
+    await t.runner.runFlow();
+    await t.runner.runFlow();
+    assert.deepEqual(t.jobs.map((job) => job.payload?.target), ['UAT CHECK', 'Ready for Production']);
+  });
+
+  it('B1: fixAllowed is true only for a REVISION triaged as a code bug, triaged as soon as the run ends', async () => {
+    const evidence: Record<string, RevisionEvidence> = {
+      'qa:r-code': { run: { runId: 'r-code', failed: 1, blocked: 0, tcs: [{ id: 'TC014', state: 'failed', ac: [3], note: 'Copy missing' }] }, acCount: 7 },
+      'qa:r-spec': { run: { runId: 'r-spec', failed: 1, blocked: 0, tcs: [{ id: 'TC032', state: 'failed', ac: [], note: null }] }, acCount: 7 },
+    };
+    const t = setup({ evidence: (bug) => evidence[bug.signal] ?? null });
+    assert.equal(t.runner.fixAllowed('QRD-1647', 'r-code'), false, 'not triaged yet');
+    await t.bus.emit({ source: 'QA', kind: 'qa.run-finished', ticketKey: 'QRD-1647', summary: 'QA run r-code on QRD-1647: REVISION', dedupKey: 'qa-end:r-code', payload: { runId: 'r-code', verdict: 'REVISION' } });
+    await settle();
+    assert.equal(t.runner.fixAllowed('QRD-1647', 'r-code'), true);
+    assert.equal(t.runner.fixAllowed('qrd-1647', null), true, 'latest REVISION of the ticket');
+    await t.bus.emit({ source: 'QA', kind: 'qa.run-finished', ticketKey: 'QRD-1647', summary: 'QA run r-spec on QRD-1647: REVISION', dedupKey: 'qa-end:r-spec', payload: { runId: 'r-spec', verdict: 'REVISION' } });
+    await settle();
+    assert.equal(t.runner.fixAllowed('QRD-1647', null), false, 'the newer REVISION is a wrong spec');
+    assert.equal(t.runner.fixAllowed('QRD-1647', 'r-spec'), false);
+    assert.equal(t.runner.fixAllowed('QRD-1653', null), false);
+  });
+
+  it('M5: after Done for today heartbeats are ignored the rest of the WIB day and no second recap is written', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' } });
+    assert.equal(await t.runner.activity('end'), true);
+    assert.equal(t.messages.filter((row) => /^Rekap/.test(row.text)).length, 1);
+    t.setNow(new Date('2026-12-03T05:00:00Z'));
+    assert.equal(await t.runner.activity('active'), false, 'heartbeat after Done for today is ignored');
+    assert.equal(t.sessions.get('Danu')?.activeAt?.toISOString(), '2026-12-03T02:00:00.000Z');
+    await t.runner.activity('end');
+    t.setNow(new Date('2026-12-03T08:00:00Z'));
+    assert.equal(await t.runner.checkIdle(), false);
+    assert.equal(t.messages.filter((row) => /^Rekap/.test(row.text)).length, 1, 'one recap per day');
+    t.setNow(new Date('2026-12-04T01:00:00Z'));
+    assert.equal(await t.runner.activity('active'), true, 'the next WIB day counts again');
+
+    const idle = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03', activeAt: new Date('2026-12-03T00:00:00Z') } });
+    assert.equal(await idle.runner.checkIdle(), true);
+    idle.setNow(new Date('2026-12-03T03:00:00Z'));
+    assert.equal(await idle.runner.activity('active'), true, 'after an idle recap the developer can come back');
+    idle.setNow(new Date('2026-12-03T05:00:00Z'));
+    assert.equal(await idle.runner.checkIdle(), false, 'but no second recap that day');
+  });
+
+  it('D4: QA-ESCALATED in UAT CHECK gets a proof run; LOLOS continues with a Jira comment, anything else asks the owner once', async () => {
+    let latest: RunnerQaRun | null = null;
+    const board = () => boardOf([ticket('QRD-1647', 'UAT CHECK', { labels: ['QA-ESCALATED'] })]);
+    const t = setup({ board, latestRun: () => latest });
+    await t.runner.runFlow();
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.payload?.proof]), [['qa', true]]);
+    await t.runner.runFlow();
+    assert.equal(t.jobs.length, 1, 'waits for the proof run');
+    latest = { runId: '20261203T030000Z', state: 'done', verdict: 'LOLOS', passed: 14, failed: 0, blocked: 0, startedAt: '2026-12-03T03:00:00Z' };
+    await t.runner.runFlow();
+    assert.deepEqual([t.jobs[1].kind, t.jobs[1].payload?.evidence], ['jira-comment', '20261203T030000Z']);
+    assert.equal(t.messages.filter((row) => row.level === 'need-you').length, 0);
+
+    let failing: RunnerQaRun | null = null;
+    const ask = setup({ board, latestRun: () => failing });
+    await ask.runner.runFlow();
+    failing = { runId: '20261203T040000Z', state: 'done', verdict: 'REVISION', passed: 10, failed: 0, blocked: 4, startedAt: '2026-12-03T04:00:00Z' };
+    await ask.runner.runFlow();
+    await ask.runner.runFlow();
+    const asks = ask.messages.filter((row) => row.level === 'need-you');
+    assert.equal(asks.length, 1);
+    assert.match(asks[0].text, /QRD-1647 QA-ESCALATED: run bukti 20261203T040000Z REVISION 10\/0\/4/);
+  });
+
+  it('E11: an own PR waiting for approval over two days gets one Discord follow-up a day', async () => {
+    const t = setup({ board: () => boardOf([ticket('QRD-1647', 'PR Review', { reviewWait: { prs: [PR], since: '2026-11-30T01:00:00Z' } }), ticket('QRD-1653', 'PR Review', { reviewWait: { prs: [PR], since: '2026-12-02T09:00:00Z' } })]) });
+    await t.runner.runFlow();
+    await t.runner.runFlow();
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey]), [['discord-post', 'QRD-1647']]);
+    assert.match(String(t.jobs[0].payload?.text), /sudah 3 hari nunggu approve/);
+  });
+
+  it('E7: a health problem pushes once; a new problem pushes again', async () => {
+    let problems = ['the Duet session runs on machine laptop, not workspace'];
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, health: () => problems });
+    await t.runner.checkHealth();
+    await t.runner.checkHealth();
+    assert.deepEqual(t.notified, ['need-you']);
+    assert.match(t.messages[0].text, /machine laptop/);
+    problems = [];
+    await t.runner.checkHealth();
+    problems = ['no ingest token: session hooks cannot report to DOCK'];
+    await t.runner.checkHealth();
+    assert.deepEqual(t.notified, ['need-you', 'need-you']);
+  });
+
+  it('E2: an open question about a ticket expires when a newer merge of it lands', async () => {
+    const t = setup();
+    await t.runner.runOp({ type: 'ask', ticketKey: 'QRD-1647', question: 'Pindah 1647?', choices: ['Pindah', 'Tahan'] }, 'duet');
+    await t.bus.emit({ source: 'GitHub', kind: 'github.merged', ticketKey: 'QRD-1647', summary: 'BE #2 of QRD-1647 merged', dedupKey: 'gh-merged:2' });
+    await settle();
+    assert.match(t.messages[0].resolved ?? '', /^Expired: a newer merge of QRD-1647 landed/);
+  });
+
+  it('Duet reply ops are reported in one table with Undo for a UAT CHECK move, never for a merge', async () => {
+    const t = setup({ askBeforeMerge: false });
+    await t.runner.apply({ say: [], plan: [], do: [{ type: 'status', ticketKey: 'QRD-1647', target: 'UAT CHECK' }, { type: 'merge', ticketKey: 'QRD-1653', prs: [PR], dependsOn: [] }], seen: [], refused: [] });
+    const report = t.messages.at(-1)!;
+    assert.deepEqual(JSON.parse(report.table!).rows.map((row: string[]) => row[1]), ['Pindah UAT CHECK, hapus label QA-*', 'Merge lewat gate']);
+    assert.deepEqual(JSON.parse(report.actions!).map((action: { label: string }) => action.label), ['Undo QRD-1647']);
   });
 });
 

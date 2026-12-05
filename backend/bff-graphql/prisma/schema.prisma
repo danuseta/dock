@@ -730,6 +730,12 @@ model DuetSession {
   /// WIB date the turn count is for; Duet stops at the daily cap.
   turnsDay      String?
   turns         Int       @default(0)
+  /// The developer's last DOCK activity (heartbeat); the first one of a WIB day opens the day's session.
+  activeAt      DateTime?
+  /// When the developer's work session last ended (Done for today or idle); the recap is written then.
+  endedAt       DateTime?
+  /// WIB date the developer pressed Done for today: heartbeats are ignored for the rest of that day.
+  doneDay       String?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 }
@@ -799,6 +805,8 @@ model DuetMessage {
   resolved  String?
   /// Set by DOCK on the message it built after an impact hit: its merge runs with the impact override.
   override  String?
+  /// JSON { columns: string[], rows: string[][] }: a plain-text table shown under the text.
+  table     String?
   at        DateTime @default(now())
 
   @@index([developer, at])

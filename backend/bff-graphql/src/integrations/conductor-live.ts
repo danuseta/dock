@@ -4,7 +4,7 @@ import { JiraAPI } from '../datasources/JiraAPI';
 import { dockMode } from '../mode';
 import { StorageService } from '../storage/service';
 import { chatService } from './chat';
-import { Conductor, type MachineSample, type SessionLite, type StoredJob, cpuGate, machineSample, resumePrompt, staleApproval } from './conductor';
+import { Conductor, type ConductorCapacity, type MachineSample, type SessionLite, type StoredJob, cpuGate, machineSample, resumePrompt, staleApproval } from './conductor';
 import { ConductorGates, qaResultLabels } from './conductor-gates';
 import { LIMITS_KEY, readLimits, type ConductorLimits } from './conductor-limits';
 import { conductorStore, duetActive } from './conductor-store';
@@ -172,6 +172,7 @@ export const conductorGates = new ConductorGates({
   files: (owner, repo, number) => pullChangedFiles(`https://github.com/${owner}/${repo}/pull/${number}`),
   isDocsPath: (file) => isDocsPath(file),
   me: () => github.viewerLogin(),
+  labels: (key) => jira.labelsNow(key),
 });
 
 export const conductor = new Conductor({
@@ -184,10 +185,23 @@ export const conductor = new Conductor({
   sessions,
   active: conductorActive,
   ticketClosed: async (key) => isClosed((await jira.getTicket(key))?.status),
+  qaTested: (key, since) => {
+    const run = qaRuns(key);
+    if (!run || run.state === 'running' || !(Date.parse(run.startedAt ?? '') >= since.getTime())) return null;
+    return { runId: run.runId, ...qaHeads(key, run.runId) };
+  },
+  stopSession: (sessionId) => chatService.stopTurn(sessionId),
   store: conductorStore,
   gates: conductorGates,
   now: () => new Date(),
 });
+
+orchestratorCron.duetActive = conductorActive;
+
+/** For Duet: the heavy slots it may still fill (total slots minus live manual reviews and running heavy sessions) and whether the QA slot is free. */
+export const capacity = (): Promise<ConductorCapacity> => conductor.capacity();
+/** For Duet's Undo: drops a queued or held job, or stops the session a started job opened. */
+export const cancelJob = (jobId: string): Promise<boolean> => conductor.cancel(jobId);
 
 const payloadOf = (job: StoredJob): Record<string, unknown> => {
   try {
@@ -204,6 +218,13 @@ conductor.register('task', async (job) => {
   if (!job.ticketKey || typeof prompt !== 'string' || !prompt.trim()) return { ok: false, result: 'a task needs a ticket and a prompt' };
   const sent = await orchestratorCron.taskMessage(job.ticketKey, prompt);
   return { ok: true, result: sent.opened ? 'opened a Task session' : 'sent to the Task session', sessionId: sent.sessionId };
+});
+
+conductor.register('build', async (job) => {
+  if (!job.ticketKey) return { ok: false, result: 'a build needs a ticket' };
+  const out = await orchestratorCron.startFromQueue(job.ticketKey);
+  if (out.state === 'held') return { ok: false, result: out.reason, held: out.reason };
+  return { ok: out.state !== 'refused', result: out.reason, sessionId: out.sessionId };
 });
 
 conductor.register('resume', async (job) => {
@@ -300,7 +321,7 @@ let loadHigh = false;
 let servicesDown: string | null = null;
 
 /**
- * The machine ear: running jobs a restart cut off fail at start, then every 30 s a sample, a quiet load event when the CPU
+ * The machine ear: heavy and QA jobs a restart cut off go back to the queue at start (other running jobs fail), then every 30 s a sample, a quiet load event when the CPU
  * crosses its ceiling (it clears only under the ceiling minus 2, or a quarter of it in a small cgroup), service events on a change, closed turns resumed and a pump.
  */
 export function startConductor(): void {
@@ -309,7 +330,13 @@ export function startConductor(): void {
     console.warn('[Conductor] restart cleanup failed:', error instanceof Error ? error.message : 'unknown error');
     return 0;
   });
-  void interrupted();
+  void conductor.requeueInterrupted().catch((error) => {
+    console.warn('[Conductor] requeue after a restart failed:', error instanceof Error ? error.message : 'unknown error');
+    return 0;
+  }).then(interrupted).then(() => conductor.resumeAfterShutdown()).catch((error) => {
+    console.warn('[Conductor] resume after a shutdown failed:', error instanceof Error ? error.message : 'unknown error');
+    return 0;
+  });
   timer = setInterval(() => {
     void (async () => {
       if (!(await conductorActive())) return;

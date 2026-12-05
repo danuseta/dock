@@ -2112,6 +2112,7 @@ export const GET_DUET_MESSAGES = gql`
   query GetDuetMessages($limit: Int) {
     duetMessages(limit: $limit) {
       id role level text at resolved unseen
+      table { columns rows }
       actions { id label primary href done }
     }
   }
@@ -2138,7 +2139,18 @@ export const GET_DUET_AGENT = gql`
       instances { developer state detail }
       settings { model effort pushNotify discordDm discordUserId mergeDocsSync }
       limits { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
+      health { ok problems }
     }
+  }
+`;
+
+export const GET_DUET_PROGRESS = gql`
+  query GetDuetProgress {
+    duetProgress {
+      date sprint deadline total done running todo waiting percent
+      tickets { key title status bucket next waitsOn }
+    }
+    duetHealth { ok problems }
   }
 `;
 

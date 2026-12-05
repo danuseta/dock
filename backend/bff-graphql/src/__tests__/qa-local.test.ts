@@ -135,7 +135,7 @@ test('a QA session opens with the sandbox the Conductor gives the ticket', async
 
 const trig = (extra: Partial<QaTrigger> = {}): QaTrigger => ({ prs: [BE, FE], sessionId: 'old', at: '2026-11-04T07:00:00.000Z', error: null, round: 0, fixFor: null, heads: {}, ...extra });
 
-function world(options: { available?: boolean; enabled?: boolean; machine?: string; last?: QaTrigger | null; failOpen?: boolean; run?: QaRun | null; heads?: Record<string, string | null>; failMessage?: boolean; open?: string[]; github?: Record<string, boolean | null> } = {}) {
+function world(options: { available?: boolean; enabled?: boolean; machine?: string; last?: QaTrigger | null; failOpen?: boolean; run?: QaRun | null; heads?: Record<string, string | null>; failMessage?: boolean; open?: string[]; github?: Record<string, boolean | null>; extra?: Partial<QaAutoDeps> } = {}) {
   const saved: Array<{ key: string; trigger: QaTrigger }> = [];
   const opened: Array<{ key: string; prompt: string }> = [];
   const messages: Array<{ key: string; prompt: string }> = [];
@@ -161,6 +161,7 @@ function world(options: { available?: boolean; enabled?: boolean; machine?: stri
     tickets: async () => ['QRD-1286'],
     openPrs: async () => options.open ?? [BE, FE],
     ...(options.github ? { prOpen: async (url: string) => { const state = options.github![url]; if (state === undefined) throw new Error("GitHub down"); return state; } } : {}),
+    ...options.extra,
   };
   return { auto: new QaAuto(deps), saved, opened, messages };
 }
@@ -586,4 +587,58 @@ test('the tested BE and FE commits come from results.json, else from the Stack l
   assert.deepStrictEqual(parseTestedHeads(null, summary), { be: 'ee76c9678', fe: '304e0b5d6' });
   assert.deepStrictEqual(parseTestedHeads('{not json', summary), { be: 'ee76c9678', fe: '304e0b5d6' });
   assert.deepStrictEqual(parseTestedHeads(JSON.stringify({ stack: { mode: 'external', be: { dir: null }, fe: { dir: null } } }), '- Stack: be  @ ; fe  @ . Stopped: nothing.'), { be: null, fe: null });
+});
+
+test('E4/L11: with Duet on every QA start goes to the Conductor qa job; the qa job opens it with direct', async () => {
+  const opened: string[] = [];
+  const routed: Array<{ key: string; round: number; rerun: boolean }> = [];
+  let duet = true;
+  let refuse = false;
+  const auto = new QaAuto({
+    available: () => true, enabled: async () => true, machine: async () => 'workspace', last: async () => null, save: async () => undefined,
+    open: async (key) => { opened.push(key); return `qa-${key}`; },
+    now: () => NOW, latest: () => null, runDir: () => '', head: async () => null, message: async () => undefined, tickets: async () => [], openPrs: async () => [],
+    viaConductor: async (key, run) => { if (!duet) return null; routed.push({ key, round: run.round, rerun: run.rerun }); return !refuse; },
+  });
+  assert.strictEqual(await auto.start('QRD-1', [BE], 1), true);
+  assert.strictEqual(await auto.runAgain('QRD-2', [FE]), null);
+  assert.deepStrictEqual([routed, opened], [[{ key: 'QRD-1', round: 1, rerun: false }, { key: 'QRD-2', round: 0, rerun: true }], []], 'nothing opens outside the queue');
+  refuse = true;
+  assert.strictEqual(await auto.start('QRD-1', [BE]), false, 'a duplicate the Conductor dropped');
+  assert.strictEqual(await auto.start('QRD-1', [BE], 1, false, null, false, true), true, 'the qa job itself opens the session');
+  assert.strictEqual(await auto.runAgain('QRD-3', [BE], true), null);
+  duet = false;
+  assert.strictEqual(await auto.start('QRD-4', [BE]), true, 'Duet off: opened here as before');
+  assert.deepStrictEqual(opened, ['QRD-1', 'QRD-3', 'QRD-4']);
+});
+
+test('E2: the QA prompt fetches origin/develop in both worktrees and reports the tested heads', () => {
+  assert.match(qaPrompt('QRD-1582', [BE]), /^0\. Sebelum run: .*git fetch origin develop.*QA-HEADS be=<sha> fe=<sha>/m);
+});
+
+test('E5/B1: with Duet on a REVISION goes to the Task session only after Duet triaged it as a code bug', async () => {
+  const asked: Array<[string, string | null]> = [];
+  let allowed = false;
+  const held = world({ last: trig(), run: finished('REVISION'), heads: HEADS, extra: { fixAllowed: (key, runId) => { asked.push([key, runId]); return allowed; } } });
+  assert.strictEqual(await held.auto.revision('QRD-1286'), false);
+  assert.deepStrictEqual([held.messages.length, held.saved.length], [0, 0], 'no fix order, no trigger change');
+  assert.strictEqual(asked[0][1], finished('REVISION').runId);
+  const owner = world({ last: trig(), run: finished('REVISION'), heads: HEADS, extra: { fixAllowed: () => false } });
+  assert.strictEqual(await owner.auto.sendFix('QRD-1286'), null, 'the owner Send fix bypasses the triage gate');
+  assert.strictEqual(owner.messages.length, 1);
+  allowed = true;
+  assert.strictEqual(await held.auto.revision('QRD-1286'), true);
+  assert.strictEqual(held.messages.length, 1);
+  const off = world({ last: trig(), run: finished('REVISION'), heads: HEADS });
+  assert.strictEqual(await off.auto.revision('QRD-1286'), true, 'without the dep (Duet off) as before');
+});
+
+test('a queued QA trigger the Conductor refuses stays queued', async () => {
+  const queued = trig({ sessionId: null, queued: { rerun: false, prior: null } });
+  const w = world({ last: queued, extra: { qaBusy: async () => false, queuedKeys: async () => ['QRD-1286'], viaConductor: async () => false } });
+  assert.strictEqual(await w.auto.startQueued(), false);
+  assert.deepStrictEqual([w.saved.length, w.opened.length], [0, 0]);
+  const taken = world({ last: queued, extra: { qaBusy: async () => false, queuedKeys: async () => ['QRD-1286'], viaConductor: async () => true } });
+  assert.strictEqual(await taken.auto.startQueued(), true);
+  assert.strictEqual(taken.saved[0].trigger.queued, undefined, 'handed to the Conductor: the queued mark goes');
 });

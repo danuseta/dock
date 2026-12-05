@@ -40,6 +40,11 @@ export interface MessageAction {
   done?: string | null;
 }
 
+export interface DuetTable {
+  columns: string[];
+  rows: string[][];
+}
+
 export interface DuetMessage {
   id: string;
   role: string;
@@ -49,6 +54,7 @@ export interface DuetMessage {
   actions: MessageAction[];
   resolved: string | null;
   unseen: boolean;
+  table?: DuetTable | null;
 }
 
 export interface DuetAction {
@@ -91,6 +97,35 @@ export interface DuetSettings {
   mergeDocsSync: boolean;
 }
 
+export interface DuetHealth {
+  ok: boolean;
+  problems: string[];
+}
+
+export type ProgressBucket = 'done' | 'running' | 'todo' | 'waiting';
+
+export interface DuetProgressTicket {
+  key: string;
+  title: string;
+  status: string;
+  bucket: string;
+  next: string | null;
+  waitsOn: string[];
+}
+
+export interface DuetProgress {
+  date: string;
+  sprint: string | null;
+  deadline: string | null;
+  total: number;
+  done: number;
+  running: number;
+  todo: number;
+  waiting: number;
+  percent: number;
+  tickets: DuetProgressTicket[];
+}
+
 export interface DuetAgentInfo {
   slug: string;
   model: string;
@@ -105,6 +140,7 @@ export interface DuetAgentInfo {
   settings: DuetSettings;
   limits: ConductorLimits;
   paused: boolean;
+  health?: DuetHealth;
 }
 
 export type PlanFilter = 'all' | 'open' | 'waiting' | 'merge';
@@ -144,3 +180,40 @@ export const firstUnseenId = (messages: DuetMessage[]) => messages.find((message
 export type ActionTarget = { kind: 'navigate'; to: string } | { kind: 'external'; to: string } | { kind: 'answer' };
 
 export const actionTarget = (action: Pick<MessageAction, 'href'>): ActionTarget => (action.href ? (action.href.startsWith('/') ? { kind: 'navigate', to: action.href } : { kind: 'external', to: action.href }) : { kind: 'answer' });
+
+export type StatusPill = 'running' | 'queued' | 'waiting' | 'done' | 'failed';
+const PILL_WORDS: Record<string, StatusPill> = { running: 'running', jalan: 'running', queued: 'queued', antre: 'queued', waiting: 'waiting', nunggu: 'waiting', done: 'done', selesai: 'done', failed: 'failed', gagal: 'failed' };
+
+/** Maps a Status cell (English or Indonesian) to a pill kind; anything else stays plain text. */
+export const statusPill = (value: string): StatusPill | null => PILL_WORDS[value.trim().toLowerCase()] ?? null;
+
+export const isStatusColumn = (name: string) => name.trim().toLowerCase() === 'status';
+
+export const PILL_CLASS: Record<StatusPill, string> = {
+  running: 'bg-status-open-bg text-status-open',
+  queued: 'bg-surface-2 text-secondary-foreground',
+  waiting: 'bg-status-warn-bg text-status-warn',
+  done: 'bg-status-merged-bg text-status-merged',
+  failed: 'bg-status-conflict-bg text-status-conflict',
+};
+
+export const BUCKET_PILL: Record<string, StatusPill> = { done: 'done', running: 'running', todo: 'queued', waiting: 'waiting' };
+
+/** Whole days from today to a YYYY-MM-DD deadline, or null when there is no valid deadline. */
+export const daysLeft = (deadline: string | null, now: Date = new Date()): number | null => {
+  if (!deadline) return null;
+  const end = new Date(`${deadline.slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(end.getTime())) return null;
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((end.getTime() - today.getTime()) / 86400000);
+};
+
+export const deadlineLabel = (deadline: string | null, now: Date = new Date()): string | null => {
+  const days = daysLeft(deadline, now);
+  if (days === null) return null;
+  if (days < 0) return `${-days} day${days === -1 ? '' : 's'} past the deadline`;
+  if (days === 0) return 'Deadline today';
+  return `${days} day${days === 1 ? '' : 's'} left`;
+};
+
+export const HEARTBEAT_MS = 5 * 60 * 1000;

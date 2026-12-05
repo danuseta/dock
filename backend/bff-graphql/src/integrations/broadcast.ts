@@ -34,6 +34,14 @@ export interface BroadcastDeps {
 
 const isPresent = <T>(value: T | null | undefined): value is T => value != null;
 
+const UAT_FIX_STATUSES = new Set(['uat bug / improvement', 'uat check', 'uat tested']);
+
+/** A post for a UAT fix: its thread name or message says [UAT Fix], or a ticket is already in UAT BUG, UAT CHECK or UAT TESTED. */
+export function isUatFixPost(input: { threadName?: string; customMessage?: string }, tickets: Array<{ status?: string | null }>): boolean {
+  if (/\[uat fix\]/i.test(`${input.threadName ?? ''}\n${input.customMessage ?? ''}`)) return true;
+  return tickets.some((ticket) => UAT_FIX_STATUSES.has(String(ticket.status ?? '').trim().toLowerCase()));
+}
+
 /**
  * The Discord broadcast of a ticket and the tickets grouped with it that have a pull request; tickets before review move
  * to PR Review once it is sent. A grouped ticket without a pull request (a dependent one still in work) is left out.
@@ -85,7 +93,7 @@ export async function sendBroadcast(deps: BroadcastDeps, { ticketKey, customMess
   if (sent) {
     if (deps.markPosted) await Promise.all(tickets.map((ticket) => deps.markPosted?.(ticket.key).catch(() => undefined)));
     if (deps.followUp) {
-      const post = { threadId: typeof result === 'object' ? result.threadId : undefined, settings, tickets, notes };
+      const post = { threadId: typeof result === 'object' ? result.threadId : undefined, settings, tickets, notes, uatFix: isUatFixPost({ threadName, customMessage }, tickets) };
       await deps.followUp(post).catch((error) => console.error(`[Broadcast] follow-up of ${ticketKey} failed:`, error instanceof Error ? error.message : 'unknown error'));
     }
     const notMoved = await moveToReview(tickets, deps.move);

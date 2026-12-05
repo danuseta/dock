@@ -33,6 +33,12 @@ export interface DuetGuessDeps {
   /** The contract page found for the ticket's sprint, when the ref names that page; null for any other page. */
   contractText(key: string, ref: string): Promise<{ text: string; id: string; version: number; title: string } | null>;
   artifactText(key: string, ref: string): Promise<string | null>;
+  /** The AC and description of the ticket's parent epic. */
+  epicText?(key: string): Promise<string | null>;
+  /** A docs file (.md or .html) of the developer's workspace. */
+  docsText?(ref: string): Promise<string | null>;
+  /** The lines around path:line of a code file in the developer's workspace. */
+  codeText?(path: string, line: number): Promise<string | null>;
   run(key: string): Promise<(GuessRun & Record<string, unknown>) | null>;
   confirm(run: GuessRun & Record<string, unknown>, ns: number[], auto: string): Promise<unknown>;
   answerTicket(key: string, text: string): Promise<unknown>;
@@ -52,6 +58,16 @@ export class DuetGuess {
     if (source === 'contract') {
       const page = await this.deps.contractText(job.ticketKey, ref);
       return { text: page?.text ?? null, label: page ? `contract ${page.id} v${page.version}` : `contract ${ref}` };
+    }
+    if (source === 'epic') return { text: this.deps.epicText ? await this.deps.epicText(job.ticketKey) : null, label: `epic of ${job.ticketKey}` };
+    if (source === 'docs') {
+      if (!artifactAllowed(ref)) return { text: null, label: `docs ${ref} (only .md and .html files)` };
+      return { text: this.deps.docsText ? await this.deps.docsText(ref) : null, label: `docs ${ref}` };
+    }
+    if (source === 'code') {
+      const match = /^(.+):(\d+)(?:-\d+)?$/.exec(ref);
+      if (!match || match[1].split(/[\\/]/).includes('..')) return { text: null, label: `code ${ref} (needs path:line)` };
+      return { text: this.deps.codeText ? await this.deps.codeText(match[1], Number(match[2])) : null, label: `code ${ref}` };
     }
     if (!artifactAllowed(ref)) return { text: null, label: `artifact ${ref} (only .md and .html artifacts; ledger, decisions, prompts and status are not sources)` };
     return { text: await this.deps.artifactText(job.ticketKey, ref), label: `artifact ${ref}` };
