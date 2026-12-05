@@ -1,0 +1,26 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { conductorJobLines, DUET_VOICE, wakePrompt } from '../integrations/duet-prompt';
+
+const job = (kind: string, ticketKey: string, state: string, extra: { holdReason?: string; result?: string } = {}) => ({
+  kind, ticketKey, state, holdReason: extra.holdReason ?? null, result: extra.result ?? null, createdAt: new Date('2026-12-05T04:53:22.000Z'),
+});
+
+test('the Conductor jobs tell Duet a held QA has not started and that the running one came from its own queue', () => {
+  const lines = conductorJobLines([
+    job('qa', 'QRD-1641', 'done', { result: 'QA session started' }),
+    job('qa', 'QRD-1659', 'held', { holdReason: '1 of 1 QA sandboxes in use' }),
+  ]);
+  assert.match(lines[0], /queued by you or by DOCK/);
+  assert.equal(lines[1], '- qa QRD-1641: done, QA session started (queued 11:53 WIB)');
+  assert.equal(lines[2], '- qa QRD-1659: held, 1 of 1 QA sandboxes in use (queued 11:53 WIB)');
+  assert.deepEqual(conductorJobLines([]), []);
+});
+
+test('a wake prompt carries the voice and puts the Conductor before a long plan, so the jobs are never cut', () => {
+  const plan = Array.from({ length: 80 }, (_, index) => `- [id${index}] ${index}. QA QRD-${2000 + index}: a long plan line to fill the prompt with text (running)`);
+  const prompt = wakePrompt({ lines: ['- [Session] QA-QRD-1641 (9) started'], facts: { plan }, conductor: 'Taking new work\n- qa QRD-1659: held, 1 of 1 QA sandboxes in use (queued 11:53 WIB)' });
+  assert.ok(prompt.includes('- qa QRD-1659: held'));
+  assert.ok(prompt.includes(DUET_VOICE));
+  assert.ok(prompt.indexOf('## Conductor') < prompt.indexOf('Plan now'));
+});

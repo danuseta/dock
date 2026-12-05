@@ -36,7 +36,7 @@ export const DuetMessageItem: React.FC<{ message: DuetMessage; onAct: (message: 
     );
   }
   return (
-    <MessageShell name="duet" title="Duet" at={message.at} className="max-w-[760px]">
+    <MessageShell name="duet" title="Duet" at={message.at} className="max-w-full">
       <p className="min-w-0 whitespace-pre-wrap break-words text-[0.95rem] leading-relaxed text-foreground [overflow-wrap:anywhere]">{message.text}</p>
       {message.table && message.table.columns.length > 0 && <DuetTableView table={message.table} />}
       {message.actions.length > 0 && !message.resolved && (

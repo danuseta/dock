@@ -30,7 +30,7 @@ import {
   applyPlanOps, buggedTickets, findContract, isClosed, isDoneStatus, isPastDev, isTodoStatus, mergeOrder, moveItem, openBlockers, ticketOrEpicContract, wibDay, workableToday,
   type BoardTicket, type BugTicket, type MergeTicket, type PlanRow, type PlanTicket, type QaLite, type RevisionEvidence,
 } from './duet-plan';
-import { DUET_AUTHORITY, DUET_EVENTS, DUET_GATES, DUET_PROMPT, DUET_PROMPT_VERSION } from './duet-prompt';
+import { conductorJobLines, DUET_AUTHORITY, DUET_EVENTS, DUET_GATES, DUET_PROMPT, DUET_PROMPT_VERSION } from './duet-prompt';
 import { PLAN_KINDS } from './duet-protocol';
 import { DuetRunner, readActions, type RunnerBoard, type RunnerFacts } from './duet-runner';
 import { DuetSenders, type SenderPr } from './duet-senders';
@@ -433,7 +433,9 @@ export const duetRunner = new DuetRunner({
     const view = await conductor.view();
     if (!view) return null;
     const slots = view.slots.map((slot) => `${slot.name}: ${slot.holder ?? 'free'}`).join(', ');
-    return `${view.holding ? `Holding new work: ${view.reason}` : 'Taking new work'} · ${view.limits} · ${view.queue} queued · ${slots}`;
+    const since = new Date(Date.now() - 3 * 3600_000);
+    const jobs = (await conductorStore.listJobs({ since, limit: 40, newestFirst: true }).catch(() => [])).filter((job) => job.state !== 'dropped');
+    return [`${view.holding ? `Holding new work: ${view.reason}` : 'Taking new work'} · ${view.limits} · ${view.queue} queued · ${slots}`, ...conductorJobLines(jobs)].join('\n');
   },
   settings: readSettings,
   memory: async () => readMemory(await setting(DUET_MEMORY_KEY)),
