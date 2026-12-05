@@ -573,7 +573,7 @@ export class DuetRunner {
         default: return 'Post Discord';
       }
     };
-    const rows = done.slice(0, 20).map((item) => [short('ticketKey' in item.op ? item.op.ticketKey : null), label(item.op), item.state]);
+    const rows = done.slice(0, 20).map((item) => [short('ticketKey' in item.op ? item.op.ticketKey : null), label(item.op), item.op.type === 'qa' && item.state === 'done' ? 'masuk antrean QA' : item.state]);
     const undo = done.map((item, index) => this.undoFor(item.op, item.state, item.jobId, index)).filter((item): item is DuetSayAction => !!item).slice(0, 4);
     await this.say('Udah gw kerjain:', 'info', undo, null, null, { columns: REPORT_COLUMNS, rows });
   }
