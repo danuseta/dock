@@ -14,7 +14,7 @@ import {
 import { buildPullRequestCacheKey, hasCanonicalTicketReference } from '../integrations/github';
 import { CalendarUnavailableError, GoogleCalendarService, normalizeCalendarEvent } from '../integrations/google-calendar';
 import { isValidServiceHealthRefreshSeconds, SettingsInputError, StorageAPI } from '../datasources/StorageAPI';
-import { JiraService } from '../integrations/jira';
+import { JiraClient, JiraService } from '../integrations/jira';
 import { JiraAPI, JiraTicketLookupError } from '../datasources/JiraAPI';
 import { UpstreamMonitorService, validateMonitorTarget } from '../integrations/upstream-monitor';
 import { GitHubAPI } from '../datasources/GitHubAPI';
@@ -44,6 +44,18 @@ test('internal integration behavior', async (t) => {
     assert.deepStrictEqual(ticket?.labels, ['fe-pass', 'needs-review', 'uat_pass']);
     assert.match(ticket?.description || '', /Internal call only/);
     assert.strictEqual(ticket?.acceptanceCriteria, null);
+  });
+
+  await t.test('a status move matches the Jira status by its letters: "Ready for Production" finds ReadyForProduction', async () => {
+    const service = new JiraClient();
+    const posted: unknown[] = [];
+    (service as any).getClient = () => ({
+      get: async () => ({ data: { transitions: [{ id: '3', to: { name: 'UAT CHECK' } }, { id: '4', to: { name: 'ReadyForProduction' } }] } }),
+      post: async (_path: string, body: unknown) => { posted.push(body); },
+    });
+    assert.strictEqual(await service.transitionTo({} as any, 'QRD-1677', 'Ready for Production'), true);
+    assert.strictEqual(await service.transitionTo({} as any, 'QRD-1677', 'UAT MERGED'), false);
+    assert.deepStrictEqual(posted, [{ transition: { id: '4' } }]);
   });
 
   await t.test('reads the Jira Acceptance Criteria field as text', () => {

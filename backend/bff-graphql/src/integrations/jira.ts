@@ -64,8 +64,9 @@ export class JiraClient {
     const client = this.getClient(credentials);
     const path = `/rest/api/3/issue/${encodeURIComponent(ticketKey)}/transitions`;
     const response = await client.get(path);
-    const wanted = statusName.trim().toLowerCase();
-    const transition = (response.data?.transitions || []).find((item: any) => String(item?.to?.name || '').trim().toLowerCase() === wanted);
+    const letters = (name: string) => name.toLowerCase().replace(/[^a-z]/g, '');
+    const wanted = letters(statusName);
+    const transition = (response.data?.transitions || []).find((item: any) => letters(String(item?.to?.name || '')) === wanted);
     if (!transition) return false;
     await client.post(path, { transition: { id: transition.id } });
     return true;

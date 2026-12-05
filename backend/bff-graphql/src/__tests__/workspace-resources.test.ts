@@ -146,6 +146,18 @@ test('the Conductor reads the workspace cgroup, not the host load in /proc/loada
   assert.equal(machineHold(DEFAULT_LIMITS, machineSample(await resources.sample(), extra)), 'CPU 5.8/6 cores ≥ 5.4');
 });
 
+test('the inactive page cache does not count as used: 11.3 GB current with 7.7 GB of it inactive cache is 8.4 GB free under 12 GB', async () => {
+  const dirs = fixture();
+  fs.writeFileSync(path.join(dirs.cgroup, 'memory.current'), String(Math.round(11.3 * GB)));
+  fs.writeFileSync(path.join(dirs.cgroup, 'memory.stat'), `anon ${Math.round(0.9 * GB)}\ninactive_file ${Math.round(7.7 * GB)}\n`);
+  const { resources } = reader(dirs);
+  const view = await resources.sample();
+  assert.equal(view.memory.inactiveFile, Math.round(7.7 * GB));
+  const sample = machineSample(view, { cgroup: true, memAvailable: null, mongoUp: true, redisUp: true, at: 0 });
+  assert.equal(Math.round(sample.freeRamGb! * 10) / 10, 8.4);
+  assert.equal(machineHold(DEFAULT_LIMITS, sample), null);
+});
+
 test('without a cgroup the Conductor falls back to the load and MemAvailable', async () => {
   const sample = machineSample({ cpu: { percent: null, limit: null, load1: 21 }, memory: { current: 0, max: null } }, { cgroup: false, memAvailable: memAvailable('MemTotal:       65536000 kB\nMemAvailable:    1048576 kB\n'), mongoUp: true, redisUp: true, at: 0 });
   assert.equal(sample.load1, 21);
