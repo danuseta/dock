@@ -107,6 +107,9 @@ const QA_SLOT_RESERVE_MS = 10 * 60 * 1000;
 export const GATES_TEXT = 'BE before FE · CI green · approved · impact check · QA LOLOS after the last merge';
 const LIGHT_KINDS = new Set<JobKind>(['merge', 'status', 'jira-comment', 'discord-post', 'guess', 'notify', 'docs-merge']);
 const LIVE = (status: string) => status === 'running' || status === 'queued';
+const held = (session: SessionLite) => session.status === 'queued' && (session.statusDetail ?? '').startsWith('Held by Conductor');
+/** A QA session that holds a sandbox: running, or queued and not itself held by the Conductor. */
+const holdsSandbox = (session: SessionLite) => LIVE(session.status) && !held(session);
 const RESUME_MAX_AGE_MS = 30 * 60 * 1000;
 export const HELD_RETRY_BASE_MS = 60 * 1000;
 const HELD_RETRY_MAX_MS = 30 * 60 * 1000;
@@ -354,7 +357,7 @@ export class Conductor {
    */
   private async busy(weight: 'heavy' | 'qa', exceptSessionId: string | null, sessions?: SessionLite[]): Promise<number> {
     return (sessions ?? await this.deps.sessions()).filter((session) => session.id !== exceptSessionId && sessionClass(session) === weight
-      && (weight === 'qa' ? LIVE(session.status) : (session.status === 'running' || firstTurnWaiting(session)) && !manualReview(session))).length;
+      && (weight === 'qa' ? holdsSandbox(session) : (session.status === 'running' || firstTurnWaiting(session)) && !manualReview(session))).length;
   }
 
   private static reviews(sessions: SessionLite[], exceptSessionId: string | null): number {
@@ -414,7 +417,7 @@ export class Conductor {
   }
 
   private liveQa(sessions: SessionLite[], exceptKey: string | null) {
-    return sessions.filter((session) => QA_TITLE.test(session.title) && LIVE(session.status) && session.ticketKey !== exceptKey);
+    return sessions.filter((session) => QA_TITLE.test(session.title) && holdsSandbox(session) && session.ticketKey !== exceptKey);
   }
 
   /** True while no QA sandbox is free for another ticket; with Duet off, any other live QA session fills the single slot. */
