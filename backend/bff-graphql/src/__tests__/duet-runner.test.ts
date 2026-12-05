@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DuetBus, type StoredEvent } from '../integrations/duet-bus';
 import type { BoardTicket, BugTicket, PlanRow, RevisionEvidence } from '../integrations/duet-plan';
-import { DuetRunner, MAX_TURNS_PER_DAY, type RunnerBoard, type RunnerCapacity, type RunnerJob, type RunnerQaRun } from '../integrations/duet-runner';
+import { DuetRunner, MAX_TURNS_PER_DAY, asksWorkOrder, type RunnerBoard, type RunnerCapacity, type RunnerJob, type RunnerQaRun } from '../integrations/duet-runner';
 import { DEFAULT_DUET_SETTINGS } from '../integrations/duet-settings';
 import type { DuetMessageRow, DuetSessionRow, RunnerStore } from '../integrations/duet-store';
 import type { UatReadyRow } from '../integrations/duet-uat-ready';
@@ -387,6 +387,17 @@ describe('DuetRunner security gates', () => {
     const forged = await t.runner.say('Merge?', 'need-you', [{ id: 'merge-anyway', label: 'x', primary: true, op: { type: 'merge', ticketKey: 'QRD-1647', prs: [PR], dependsOn: [] } }]);
     await t.runner.answer(forged.id, 'merge-anyway');
     assert.equal(t.jobs.at(-1)?.payload?.override, null);
+  });
+
+  it('an ask about which tickets go first is refused: the work order is Duet\'s to decide', async () => {
+    const t = setup();
+    const result = await t.runner.runOp({ type: 'ask', ticketKey: null, question: 'Dua slot berat sedang kosong. Mau dipakai untuk apa dulu?', choices: ['Fix QRD-1641 dan QRD-1647 (REVISION)', 'QA ulang QRD-1659 dan QRD-1646', 'Tunggu dulu'] }, 'duet');
+    assert.equal(result, 'refused');
+    assert.ok(t.actions.some((action) => /work order is Duet's to decide/.test(action.result)));
+    assert.equal(t.messages.length, 0);
+    assert.deepEqual(t.decisions, []);
+    assert.equal(asksWorkOrder({ question: 'Aktifkan auto-QA?', choices: ['Ya', 'Tidak'] }), false, 'a settings question without tickets is still asked');
+    assert.equal(asksWorkOrder({ ticketKey: 'QRD-1683', question: 'QRD-1683 ESCALATED, langkah berikutnya?', choices: ['QA ulang QRD-1683', 'Cek manual'] }), false, 'a question about one ticket is still asked');
   });
 
   it('answering an ask records the answer on its DuetDecision', async () => {

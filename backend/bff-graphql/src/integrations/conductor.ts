@@ -669,16 +669,17 @@ const GB = 1024 ** 3;
 
 /**
  * A machine reading from Workspace resources, the same numbers Home shows. `cgroup` says the cgroup cpu.stat is there:
- * then CPU is cores busy (null on the first sample) and /proc/loadavg is ignored. Free RAM is memory.max minus
- * memory.current under a limit, else MemAvailable.
+ * then CPU is cores busy (null on the first sample) and /proc/loadavg is ignored. Free RAM is memory.max minus the
+ * working set (memory.current without the inactive page cache the kernel reclaims) under a limit, else MemAvailable.
  */
 export function machineSample(
-  view: { cpu: { percent: number | null; limit: number | null; load1: number | null }; memory: { current: number; max: number | null } } | null,
+  view: { cpu: { percent: number | null; limit: number | null; load1: number | null }; memory: { current: number; max: number | null; inactiveFile?: number | null } } | null,
   extra: { cgroup: boolean; memAvailable: number | null; mongoUp: boolean | null; redisUp: boolean | null; at: number },
 ): MachineSample {
   const cpu = view?.cpu ?? null;
   const max = view?.memory.max ?? null;
-  const free = view && max !== null ? Math.max(0, max - view.memory.current) : extra.memAvailable;
+  const workingSet = view ? Math.max(0, view.memory.current - (view.memory.inactiveFile ?? 0)) : 0;
+  const free = view && max !== null ? Math.max(0, max - workingSet) : extra.memAvailable;
   return {
     load1: extra.cgroup ? null : cpu?.load1 ?? null,
     cpuBusy: extra.cgroup && cpu?.percent != null ? Math.round((cpu.percent / 100) * (cpu.limit ?? 1) * 10) / 10 : null,

@@ -117,6 +117,9 @@ const autoFix = (bug: BugTicket) => bug.signal.startsWith('uat-bug:');
 const fixPrompt = (bug: BugTicket) => `Fix ${bug.key}: ${bug.why}. Read the latest findings, fix them, and report with the usual checkpoint.`;
 const pullNumber = (url: string) => /\/pull\/(\d+)/.exec(url)?.[1] ?? url;
 const counted = (rows: Array<{ result: string }>) => rows.filter((row) => !/^dropped/.test(row.result)).length;
+/** An ask not tied to one ticket whose choices name more than one ticket: it asks which work goes first. */
+export const asksWorkOrder = (op: { ticketKey?: string | null; question: string; choices: string[] }) =>
+  !op.ticketKey && new Set(`${op.question}\n${op.choices.join('\n')}`.toUpperCase().match(/\b[A-Z][A-Z0-9]+-\d+\b/g) ?? []).size > 1;
 export const mergeLabel = (op: { ticketKey: string; prs: string[] }) => `Merge ${op.ticketKey}: ${op.prs.map((url) => `${(prSide(url) ?? 'PR').toUpperCase()} #${pullNumber(url)}`).join(', ')}`;
 
 export function readActions(raw: string | null): DuetSayAction[] {
@@ -795,6 +798,7 @@ export class DuetRunner {
         return 'reminder set';
       }
       case 'ask': {
+        if (asksWorkOrder(op)) return refuse('the work order is Duet\'s to decide: fill free slots in plan order instead of asking');
         const decision = await this.deps.store.addDecision(this.developer, op.ticketKey, op.question, op.choices);
         const asked = await this.say(op.question, 'need-you', op.choices.map((choice, index) => ({ id: `choice-${index + 1}`, label: choice.slice(0, 40), primary: index === 0, decisionId: decision.id })), op.ticketKey);
         if (op.ticketKey) this.openAsks.set(op.ticketKey, asked.id);
