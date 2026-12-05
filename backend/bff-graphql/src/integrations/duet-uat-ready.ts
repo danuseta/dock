@@ -1,4 +1,4 @@
-import { QA_PASS, parsePull, wibStamp } from './conductor-gates';
+import { parsePull, passesForUatCheck, wibStamp } from './conductor-gates';
 import type { DuetSayAction } from './duet-protocol';
 import { samePath } from './impact-check';
 import type { QaRun } from './qa-local';
@@ -68,7 +68,7 @@ export class UatReady {
     if (run.smoke) return notReady(`QA run ${when} is a smoke run`);
     if (!run.verdict) return notReady(`QA run ${when} was cut off: no status line`);
     if (run.verdict === 'REVISION') return notReady(`REVISION ${run.failed}/${total(run)} failed (QA run ${when})`);
-    if (run.verdict !== QA_PASS) return notReady(`${run.verdict}: ${reasonOf(run)} (QA run ${when})`);
+    if (!passesForUatCheck(run)) return notReady(`${run.verdict}: ${reasonOf(run)} (QA run ${when})`);
     const started = Date.parse(run.startedAt ?? '');
     if (!Number.isFinite(started)) return notReady(`QA run ${run.runId} has no start time`);
     const lastMerge = await this.deps.lastMergeAt(key);
@@ -105,7 +105,7 @@ export class UatReady {
         if (shared) return rerun(`QA run ${when} was before ${pr.repo} #${pr.number} merged ${wibStamp(Date.parse(pr.mergedAt))}, which changed ${shared}`);
       }
     }
-    return { key, kind: 'ready', runId: run.runId, why: `QA LOLOS ${run.passed}/${total(run)} ${when}, nothing merged on it after` };
+    return { key, kind: 'ready', runId: run.runId, why: `QA ${run.verdict === 'LOLOS' ? 'LOLOS' : `0 failed, ${run.blocked} blocked on test account/data`} ${run.passed}/${total(run)} ${when}, nothing merged on it after` };
   }
 }
 

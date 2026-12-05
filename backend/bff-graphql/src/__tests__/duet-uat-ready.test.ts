@@ -51,6 +51,18 @@ describe('UatReady', () => {
     assert.equal(row.why, 'QA run 02 Dec 14:18 is older than its own merge 02 Dec 15:00');
   });
 
+  it('an ESCALATED run with no failed TC, blocked only on a test account or test data, is ready; a dependency or failed TC is not', async () => {
+    const tc = (id: string, state: 'passed' | 'blocked' | 'failed', note: string | null = null) => ({ id, title: id, ac: [], state, seconds: null, video: null, note });
+    const setup = run({ verdict: 'ESCALATED', passed: 21, blocked: 1, tcs: [tc('TC001', 'passed'), tc('TC009', 'blocked', '[DATA_PRASYARAT] Anggota Sinta tidak ada di workspace lokal')] });
+    const [ready] = await world({ runs: { 'QRD-1': setup } }).ready.report();
+    assert.equal(ready.kind, 'ready');
+    assert.equal(ready.why, 'QA 0 failed, 1 blocked on test account/data 21/2 02 Dec 14:18, nothing merged on it after');
+    const dependency = run({ verdict: 'ESCALATED', passed: 21, blocked: 1, tcs: [tc('TC009', 'blocked', '[DEPENDENSI] Fitur tidak ada di develop')] });
+    assert.equal((await world({ runs: { 'QRD-1': dependency } }).ready.report())[0].kind, 'not-ready');
+    const failed = run({ verdict: 'ESCALATED', passed: 20, failed: 1, blocked: 1, tcs: [tc('TC002', 'failed', 'x'), tc('TC009', 'blocked', '[AKUN_KEDUA] x')] });
+    assert.equal((await world({ runs: { 'QRD-1': failed } }).ready.report())[0].kind, 'not-ready');
+  });
+
   it('a pull request of another ticket merged after the run on a file of this ticket: rerun, naming the PR and the file', async () => {
     const t = world({ merged: [otherFe('2026-12-02T09:00:00.000Z')], files: { [OTHER_FE]: ['src/other/Page.tsx', 'src/tool/Editor.tsx'] } });
     const [row] = await t.ready.report();
