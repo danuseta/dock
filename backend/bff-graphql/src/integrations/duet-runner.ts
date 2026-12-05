@@ -788,7 +788,7 @@ export class DuetRunner {
         if (counted(await this.recent(`Queued jira-comment ${op.ticketKey}`, wibMidnight(now))) >= MAX_COMMENTS_PER_DAY) {
           return refuse(`${MAX_COMMENTS_PER_DAY} Jira comments on ${op.ticketKey} today already`);
         }
-        return queue('jira-comment', op.ticketKey, { ticketKey: op.ticketKey, text: op.text, evidence: op.evidence }, `jira-comment:${op.ticketKey}:${sha1(op.text)}`);
+        return queue('jira-comment', op.ticketKey, { ticketKey: op.ticketKey, text: op.text, evidence: op.evidence }, /^\d{8}T\d{6}Z$/.test(op.evidence ?? '') ? `jira-comment:${op.ticketKey}:run:${op.evidence}` : `jira-comment:${op.ticketKey}:${sha1(op.text)}`);
       }
       case 'discord-post':
       case 'ping': {

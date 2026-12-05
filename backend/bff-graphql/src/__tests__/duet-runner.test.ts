@@ -275,6 +275,13 @@ describe('DuetRunner security gates', () => {
     assert.equal(t.actions.filter((action) => action.result === `${TEAMMATE} is not one of your tickets`).length, 6);
   });
 
+  it('a second jira-comment for the same QA run is dropped, whatever its text', async () => {
+    const t = setup();
+    await t.runner.runOp({ type: 'jira-comment', ticketKey: 'QRD-1647', text: 'QA-ESCALATED dibuktikan ulang di lokal: LOLOS 18/0/0', evidence: '20261205T103311Z' }, 'duet');
+    await t.runner.runOp({ type: 'jira-comment', ticketKey: 'QRD-1647', text: 'QA lokal LOLOS: 18 test lolos', evidence: '20261205T103311Z' }, 'duet');
+    assert.deepEqual(t.jobs.map((job) => job.dedupKey), ['jira-comment:QRD-1647:run:20261205T103311Z', 'jira-comment:QRD-1647:run:20261205T103311Z'], 'one key per run: the Conductor drops the second as a duplicate');
+  });
+
   it('jira-comment dedups on the text hash and stops at 5 a day per ticket', async () => {
     const t = setup();
     for (let i = 0; i < 6; i += 1) await t.runner.runOp({ type: 'jira-comment', ticketKey: 'QRD-1647', text: `note ${i}`, evidence: 'e' }, 'duet');
