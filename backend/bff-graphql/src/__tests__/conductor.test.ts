@@ -511,3 +511,16 @@ test('cancel: a queued or held job is dropped; a started one stops its session; 
   assert.strictEqual(await w.conductor.cancel(running.id), false);
   assert.strictEqual(await w.conductor.cancel('nope'), false);
 });
+
+test('two QA sessions the Conductor holds never hold each other: the first free check lets one start', async () => {
+  const heldDetail = 'Held by Conductor: 1 of 1 QA sandboxes in use';
+  const sessions = [
+    session('q1', 'QA-QRD-1670 (3)', { status: 'queued', statusDetail: heldDetail, claudeSessionId: null }),
+    session('q2', 'QA-QRD-1646 (3)', { status: 'queued', statusDetail: heldDetail, claudeSessionId: null }),
+  ];
+  const { conductor } = world({ sessions, limits: { qaSandboxes: 1 } });
+  assert.strictEqual(await conductor.startGate(sessions[0], { id: 1 }), null);
+  assert.strictEqual(await conductor.qaFull('QRD-9'), false);
+  const running = [session('r', 'QA-QRD-1659 (4)'), ...sessions];
+  assert.strictEqual(await world({ sessions: running, limits: { qaSandboxes: 1 } }).conductor.startGate(sessions[0], { id: 1 }), `Held by Conductor: ${'1 of 1 QA sandboxes in use'}`);
+});
