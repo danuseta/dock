@@ -45,6 +45,13 @@ const DOCS_SYNC_TITLE = /^docs: sync for #(\d+)/i;
 
 export const STATUS_TARGETS = ['UAT MERGED', 'UAT CHECK', 'Ready for Production'] as const;
 export const QA_PASS = 'LOLOS';
+const SETUP_BLOCK = /^(?:skipped:\s*)?\[(?:AKUN_KEDUA|DATA_PRASYARAT)\]/i;
+/** A run that may move a ticket to UAT CHECK: LOLOS, or no failed TC with every blocked TC needing a test account or test data. */
+export const passesForUatCheck = (run: { verdict: string | null; failed: number; blocked: number; tcs: Array<{ state: string; note: string | null }> }) => {
+  if (run.verdict === QA_PASS) return true;
+  const blocked = run.tcs.filter((tc) => tc.state === 'blocked');
+  return run.verdict === 'ESCALATED' && run.failed === 0 && blocked.length > 0 && blocked.length === run.blocked && blocked.every((tc) => SETUP_BLOCK.test(tc.note ?? ''));
+};
 /** The UAT QA bot's label for a ticket that waits on another one: it stays in UAT CHECK. */
 export const QA_WAIT_DEPENDENCY = 'QA-WAIT-DEPENDENCY';
 /** The QA result labels a move to UAT CHECK clears, so UAT QA tests the ticket again. */
@@ -239,7 +246,7 @@ export class ConductorGates {
     if (!run) return { ok: false, reason: 'no QA run' };
     if (run.smoke) return { ok: false, reason: 'latest QA run is a smoke run' };
     if (run.state !== 'done') return { ok: false, reason: `latest QA run is ${run.state}` };
-    if (run.verdict !== QA_PASS) return { ok: false, reason: `latest QA run is ${run.verdict ?? 'without a verdict'}` };
+    if (!(status === 'UAT CHECK' ? passesForUatCheck(run) : run.verdict === QA_PASS)) return { ok: false, reason: `latest QA run is ${run.verdict ?? 'without a verdict'}` };
     const merged = await this.lastMergeAt(key);
     if (!merged) return { ok: false, reason: 'no merged pull request' };
     const started = Date.parse(run.startedAt ?? '');
