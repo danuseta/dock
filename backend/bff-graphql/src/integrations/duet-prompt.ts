@@ -144,7 +144,9 @@ export function bootPrompt(input: { handoff: string | null; facts: PromptFacts; 
 }
 
 export function wakePrompt(input: { lines: string[]; facts: PromptFacts; conductor: string | null }): string {
+  const developerWrote = input.lines.some((line) => line.includes('Developer: '));
   const tail = [
+    developerWrote ? 'The developer wrote to you (the "Developer:" event above). Your first say item answers that message directly, in your own words: what you did or will do about it, or why not. A table of ops is not an answer.' : '',
     'Reply with the duet block only for what changed. Plan item states are your own notes: the Conductor jobs above say what really runs.',
     DUET_VOICE,
     DUET_PROTOCOL,

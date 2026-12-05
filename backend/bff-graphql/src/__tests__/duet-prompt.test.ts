@@ -24,3 +24,10 @@ test('a wake prompt carries the voice and puts the Conductor before a long plan,
   assert.ok(prompt.includes(DUET_VOICE));
   assert.ok(prompt.indexOf('## Conductor') < prompt.indexOf('Plan now'));
 });
+
+test('a developer message in the events makes Duet answer it first; a wake without one does not', () => {
+  const asked = wakePrompt({ lines: ['- [You] Developer: antre lagi QA 1670'], facts: { plan: [] }, conductor: null });
+  assert.match(asked, /Your first say item answers that message directly/);
+  const quiet = wakePrompt({ lines: ['- [Session] QA-QRD-1641 (9) started'], facts: { plan: [] }, conductor: null });
+  assert.doesNotMatch(quiet, /Your first say item answers/);
+});
