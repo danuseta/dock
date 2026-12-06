@@ -744,6 +744,12 @@ describe('DuetRunner flow (lead)', () => {
     assert.equal(plan[1].after, 'QRD-9, FE #12');
   });
 
+  it('a hands-off ticket gets no plan row, so it never comes back after Duet removes it', async () => {
+    const t = setup({ handsOff: ['QRD-2'], board: () => boardOf([ticket('QRD-1', 'To Do'), ticket('QRD-2', 'PR Review', { reviewWait: { prs: ['https://github.com/o/r/pull/1'], since: '2026-12-02T09:00:00Z' } })]) });
+    await t.runner.ensureSession();
+    assert.deepEqual(t.plans['2026-12-03'].filter((item) => !item.removed).map((item) => item.ticketKey), ['QRD-1']);
+  });
+
   it('D5: To Do tickets start in dependency order within the free slots minus pending builds; held ones never start', async () => {
     const tickets = [ticket('QRD-5', 'To Do'), ticket('QRD-3', 'To Do'), ticket('QRD-4', 'To Do', { waitsOn: ['QRD-3'], waitKeys: ['QRD-3'] }), ticket('QRD-6', 'To Do')];
     const t = setup({ board: () => boardOf(tickets), capacity: { total: 4, reviews: 1, heavyRunning: 0, free: 3, qaFree: true }, pendingBuilds: 1 });

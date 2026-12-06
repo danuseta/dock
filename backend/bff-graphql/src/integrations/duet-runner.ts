@@ -275,9 +275,10 @@ export class DuetRunner {
     };
   }
 
-  /** Every not-done sprint ticket gets a plan row; a Waiting row whose ticket waits on nothing anymore goes away. */
+  /** Every not-done sprint ticket gets a plan row, except hands-off ones; a Waiting row whose ticket waits on nothing anymore goes away. */
   private async coverPlan(tickets: BoardTicket[]): Promise<void> {
     const today = this.today();
+    const handsOff = new Set((await this.deps.settings()).handsOff ?? []);
     const items = await this.deps.store.planItems(this.developer, today);
     const ops: Array<PlanUpsertOp | { op: 'remove'; id: string }> = [];
     const byKey = new Map(tickets.map((ticket) => [ticket.key, ticket]));
@@ -286,6 +287,7 @@ export class DuetRunner {
       if (!item.removed && !item.locked && item.kind === 'Waiting' && ticket && !ticket.waitsOn.length) ops.push({ op: 'remove', id: item.id });
     }
     for (const ticket of tickets) {
+      if (handsOff.has(ticket.key.toUpperCase())) continue;
       const bucket = bucketOf(ticket);
       if (bucket === 'done' && !uatPassed(ticket) && !ticket.labels.includes(QA_ESCALATED)) continue;
       const kind = bucket === 'waiting' ? 'Waiting' : isUatBug(ticket.status) ? 'Fix UAT' : /uat ?merged/i.test(ticket.status ?? '') ? 'QA' : ticket.reviewWait?.prs.length ? 'Merge' : bucket === 'done' ? 'Follow-up' : 'Build';
