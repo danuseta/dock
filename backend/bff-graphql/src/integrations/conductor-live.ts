@@ -4,7 +4,7 @@ import { JiraAPI } from '../datasources/JiraAPI';
 import { dockMode } from '../mode';
 import { StorageService } from '../storage/service';
 import { chatService } from './chat';
-import { Conductor, type ConductorCapacity, type MachineSample, type SessionLite, type StoredJob, cpuGate, machineSample, resumePrompt, staleApproval } from './conductor';
+import { Conductor, type ConductorCapacity, type MachineSample, type SessionLite, type StoredJob, cpuGate, machineSample, resumePrompt, serviceEvent, staleApproval } from './conductor';
 import { ConductorGates, qaResultLabels } from './conductor-gates';
 import { LIMITS_KEY, readLimits, type ConductorLimits } from './conductor-limits';
 import { conductorStore, duetActive } from './conductor-store';
@@ -354,7 +354,8 @@ export function startConductor(): void {
       }
       const down = [reading.mongoUp === false ? 'Mongo' : null, reading.redisUp === false ? 'Redis' : null].filter(Boolean).join(' and ') || null;
       if (down !== servicesDown) {
-        if (down) await conductor.emitEvent({ source: 'Machine', kind: 'machine.service-down', summary: `${down} down on the workspace`, dedupKey: `service-down:${down}:${reading.at}` });
+        const event = serviceEvent(servicesDown, down, reading.at);
+        if (event) await conductor.emitEvent(event);
         servicesDown = down;
       }
       await conductor.sweep();
