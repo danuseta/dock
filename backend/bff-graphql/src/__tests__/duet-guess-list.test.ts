@@ -28,3 +28,9 @@ test('a long list is cut and says how many come later; long decision text is sho
   assert.equal(lines.at(-1), '32 more GUESS come on a later wake');
   assert.deepEqual(guessLines([]), []);
 });
+
+test('the default list fits a wake: 12 lines of at most about 180 characters', () => {
+  const lines = guessLines([{ key: 'QRD-1711', stage: 'pr', decisions: decisions(30).map((item) => ({ ...item, text: 'y'.repeat(400) })), acFile: '/ac/QRD-1711.txt' }]);
+  assert.equal(lines.length, 12);
+  assert.ok(lines.every((line) => line.length < 200));
+});

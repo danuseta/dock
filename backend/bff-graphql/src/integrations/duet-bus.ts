@@ -45,7 +45,7 @@ export function isQuiet(event: Pick<StoredEvent, 'payload'>): boolean {
 }
 
 const ALWAYS_MINE = new Set<string>(['Machine', 'Session', 'You', 'Duet']);
-const MAX_SUMMARY = 500;
+const MAX_SUMMARY = 2100;
 const MAX_PAYLOAD = 4000;
 
 export class DuetBus {

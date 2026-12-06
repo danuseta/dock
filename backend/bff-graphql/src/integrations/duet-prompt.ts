@@ -158,11 +158,11 @@ export function wakePrompt(input: { lines: string[]; facts: PromptFacts; conduct
   return withData('# Duet wake', [
     section('Events since your last turn', input.lines.length ? input.lines : ['none (woken by a reminder or the developer)']),
     input.conductor ? `## Conductor\n${input.conductor}` : '',
-    section('Plan now', input.facts.plan),
-    section('Merge order', input.facts.mergeOrder),
-    section('Tickets hit by bugs', input.facts.bugged),
-    section(UAT_READY_TITLE, input.facts.uatReady),
     section(GUESS_TITLE, input.facts.guesses),
+    section('Tickets hit by bugs', input.facts.bugged),
+    section('Merge order', input.facts.mergeOrder),
+    section('Plan now', input.facts.plan),
+    section(UAT_READY_TITLE, input.facts.uatReady),
     section('Late teammate dependencies', input.facts.late),
   ], tail);
 }
