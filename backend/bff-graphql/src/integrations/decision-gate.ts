@@ -11,7 +11,10 @@ const GUESSED = new Set(['GUESS', 'USULAN']);
 const GATE_CACHE = 'decision-gate';
 const PR_URL = /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/;
 
-type GateRun = Pick<Orchestration, 'key' | 'kind' | 'prBe' | 'prFe' | 'issues' | 'decisions'> & Partial<Pick<Orchestration, 'activity' | 'activityDetail' | 'eventIdleSeconds' | 'machine'>>;
+type GateRun = Pick<Orchestration, 'key' | 'kind' | 'prBe' | 'prFe' | 'issues' | 'decisions'> & Partial<Pick<Orchestration, 'activity' | 'activityDetail' | 'eventIdleSeconds' | 'machine' | 'stage'>>;
+
+/** A build's pull requests go up for review only from its pull request stage, so Ready and the Discord post come together. */
+export const RELEASE_STAGES = new Set(['pr', 'done']);
 
 /** A run sous is still working on: an owner's answer just reopened it, or a turn is under way. Its pull requests are not released. */
 export const stillWorking = (run: Partial<Pick<Orchestration, 'activity' | 'activityDetail' | 'eventIdleSeconds'>>) =>
@@ -101,7 +104,7 @@ export class DecisionGate {
 
   /** Marks the build's draft pull requests ready when nothing waits on the owner. Returns the pull requests it marked. */
   async settle(run: GateRun): Promise<string[]> {
-    if (run.kind !== 'build' || stillWorking(run)) return [];
+    if (run.kind !== 'build' || stillWorking(run) || (run.stage && !RELEASE_STAGES.has(run.stage))) return [];
     const record = await this.record(run.key);
     const urls = [run.prBe, run.prFe].filter((url): url is string => Boolean(url) && !record.ready.includes(url!));
     if (!urls.length) return [];

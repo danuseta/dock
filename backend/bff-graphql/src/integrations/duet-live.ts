@@ -17,7 +17,7 @@ import { cancelJob, conductor, conductorActive, conductorGates, useMergeAsk, use
 import { conductorStore } from './conductor-store';
 import type { JobInput } from './conductor';
 import { confluenceFrom } from './confluence';
-import { decisionGate, ownerPending } from './decision-gate';
+import { RELEASE_STAGES, decisionGate, ownerPending, stillWorking } from './decision-gate';
 import { DiscordDm } from './discord-dm';
 import { DiscordPoster } from './discord-post';
 import { discordReader } from './discord-reader-live';
@@ -317,6 +317,14 @@ async function nudgeGuesses(): Promise<void> {
   await duetBus.emit({ source: 'Duet', kind: 'duet.guess-open', summary: `${total} GUESS still open: answer the next ones in "GUESS to answer"`, dedupKey: `guess-open:${GUESS_BOOT}:${signature}` });
 }
 
+/** The developer's builds that opened a pull request but stopped before the pr stage: their Ready and Discord post wait on it. */
+async function unfinishedBuilds(): Promise<string[]> {
+  const allowed = await myKeys();
+  return (await orchestratorService.list())
+    .filter((run) => run.kind === 'build' && allowed.has(run.key.toUpperCase()) && (run.prBe || run.prFe) && run.stage !== 'blocked' && !RELEASE_STAGES.has(run.stage) && !stillWorking(run))
+    .map((run) => `${run.key}: ledger stage ${run.stage}${run.stage === 'evidence' ? ', no demo video yet (the Discord post waits on it)' : ''}`);
+}
+
 async function facts(items: PlanRow[]): Promise<RunnerFacts> {
   const { rows, plan, waits } = await planTickets();
   const { workable, held } = workableToday(plan, (key) => waits.get(key) ?? null);
@@ -350,6 +358,7 @@ async function facts(items: PlanRow[]): Promise<RunnerFacts> {
       guessShows.count(lines);
       return lines;
     }).catch(() => []),
+    unfinished: await unfinishedBuilds().catch(() => []),
     bugs,
   };
 }

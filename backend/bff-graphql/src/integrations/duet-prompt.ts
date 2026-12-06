@@ -104,9 +104,11 @@ export interface PromptFacts {
   progress?: string[];
   late?: string[];
   guesses?: string[];
+  unfinished?: string[];
 }
 
 const GUESS_TITLE = "GUESS to answer (your own job: one guess op per D-n with a verbatim quote, never the developer's)";
+const UNFINISHED_TITLE = 'Builds with a pull request still before the pr stage (send a task to finish them)';
 const UAT_READY_TITLE = 'UAT MERGED: ready for UAT CHECK (DOCK moves the ready ones and reruns stale QA itself, then reports)';
 const DATA_START = '<<<DATA';
 const DATA_END = 'DATA>>>';
@@ -159,6 +161,7 @@ export function wakePrompt(input: { lines: string[]; facts: PromptFacts; conduct
     section('Events since your last turn', input.lines.length ? input.lines : ['none (woken by a reminder or the developer)']),
     input.conductor ? `## Conductor\n${input.conductor}` : '',
     section(GUESS_TITLE, input.facts.guesses),
+    section(UNFINISHED_TITLE, input.facts.unfinished),
     section('Tickets hit by bugs', input.facts.bugged),
     section('Merge order', input.facts.mergeOrder),
     section('Plan now', input.facts.plan),
