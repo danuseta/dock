@@ -190,3 +190,12 @@ test('Sous flow Decisions continue: guesses do not hold the pull requests; ask f
   const asked = withHold(false);
   assert.deepStrictEqual(await asked.gate.settle(build({ issues: [issue(5, 'open')] })), [], 'an open issue still waits on the owner');
 });
+
+test('a build before its pull request stage stays draft after the last answer, so Ready and the Discord post come together', async () => {
+  const w = world();
+  await w.gate.confirm(build(), [2, 3]);
+  assert.deepStrictEqual(await w.gate.settle(build({ stage: 'evidence' })), []);
+  assert.deepStrictEqual(w.calls, []);
+  assert.deepStrictEqual(await w.gate.settle(build({ stage: 'pr' })), ['https://github.com/o/be/pull/1', 'https://github.com/o/fe/pull/2']);
+  assert.strictEqual(w.broadcasts(), 1);
+});

@@ -50,3 +50,9 @@ test('the GUESS list and a long developer message come before a long plan, so ne
   assert.ok(short.includes('QRD-1711 D-12:'));
   assert.ok(short.indexOf('GUESS to answer') < short.indexOf('Plan now'));
 });
+
+test('a build stopped before the pr stage reaches Duet as work to send', () => {
+  const prompt = wakePrompt({ lines: [], facts: { plan: [], unfinished: ['QRD-1672: ledger stage evidence, no demo video yet (the Discord post waits on it)'] }, conductor: null });
+  assert.match(prompt, /## Builds with a pull request still before the pr stage/);
+  assert.ok(prompt.includes('QRD-1672: ledger stage evidence'));
+});
