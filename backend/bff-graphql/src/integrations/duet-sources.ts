@@ -6,6 +6,9 @@ export interface SourceTicket { key: string; status: string | null; blockedBy?: 
 export interface SourcePr { url: string; status: string; number: number; repo: string }
 export interface SourceSignal { checks: string; reviewDecision: string }
 export interface SourceQaRun { runId: string; state: string; verdict: string | null; passed: number; failed: number; smoke: boolean }
+/** The developer's own message: written by them, or posted by their broadcast webhook (the review request and its follow-up). */
+export const ownMessage = (message: { mine: boolean; webhookId?: string }, ownWebhookId: string | null) => message.mine || (Boolean(ownWebhookId) && message.webhookId === ownWebhookId);
+
 export interface SourceThread { id: string; kind: string; title: string; state: string; tickets: string[]; lastMessageId: string | null; messages: Array<{ id: string; author: string; mine: boolean; text: string; mentions: Array<{ id: string; me: boolean }> }> }
 export interface SourceQaComment { id: string; created: string }
 export interface SourceLedger { key: string; prBe: string | null; prFe: string | null; decisions: Array<{ n: number; status: string; text: string }> }

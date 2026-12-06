@@ -20,6 +20,7 @@ import { confluenceFrom } from './confluence';
 import { RELEASE_STAGES, decisionGate, ownerPending, stillWorking } from './decision-gate';
 import { DiscordDm } from './discord-dm';
 import { DiscordPoster } from './discord-post';
+import { webhookIdOf } from './review-findings';
 import { discordReader } from './discord-reader-live';
 import { threadService } from './discord-threads';
 import { reporterName } from './dock-issues';
@@ -37,7 +38,7 @@ import { PLAN_KINDS } from './duet-protocol';
 import { DuetRunner, readActions, type RunnerBoard, type RunnerFacts } from './duet-runner';
 import { DuetSenders, type SenderPr } from './duet-senders';
 import { DUET_MEMORY_KEY, DUET_SETTINGS_KEY, readDuetSettings, readMemory, validateDuetSettings, type DuetSettings } from './duet-settings';
-import { DuetSources } from './duet-sources';
+import { DuetSources, ownMessage } from './duet-sources';
 import { duetStore, type DuetMessageRow } from './duet-store';
 import { UatReady, uatReadyFacts, type MergedPull, type UatReadyRow } from './duet-uat-ready';
 import { impactCheck, pullChangedFiles, recentImpactHits } from './impact-check';
@@ -580,10 +581,13 @@ export const duetSources = new DuetSources({
   },
   qaKeys: async () => (await myTickets()).filter((ticket) => !isClosed(ticket.status)).map((ticket) => ticket.key),
   latestQa: (key) => latestQaRun(key),
-  threads: async () => [...(await threadService.stored()).values()].map((row) => ({
-    id: row.id, kind: row.kind, title: row.title, state: row.state, tickets: row.tickets, lastMessageId: row.lastMessageId,
-    messages: row.messages.map((message) => ({ id: message.id, author: message.author, mine: message.mine, text: message.text, mentions: message.mentions.map((mention) => ({ id: mention.id, me: mention.me })) })),
-  })),
+  threads: async () => {
+    const own = webhookIdOf(String((await storageAPI.getSettings()).discordWebhookUrl || ''));
+    return [...(await threadService.stored()).values()].map((row) => ({
+      id: row.id, kind: row.kind, title: row.title, state: row.state, tickets: row.tickets, lastMessageId: row.lastMessageId,
+      messages: row.messages.map((message) => ({ id: message.id, author: message.author, mine: ownMessage(message, own), text: message.text, mentions: message.mentions.map((mention) => ({ id: mention.id, me: mention.me })) })),
+    }));
+  },
   postedIds: async () => new Set(await postedIds()),
   qaComments: async (key) => {
     const client = await jiraClient();
