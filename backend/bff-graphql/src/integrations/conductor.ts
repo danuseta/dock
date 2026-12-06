@@ -74,6 +74,13 @@ export interface SessionLite {
 export interface ActionInput { source: string; saw: string; did: string; result: string; ticketKey?: string | null; jobId?: string | null }
 export interface EventInput { source: 'Machine'; kind: string; summary: string; dedupKey: string; ticketKey?: string | null; payload?: unknown }
 
+/** The Machine event for a change in the services that are down: down when one went down, up when every one is back. */
+export function serviceEvent(before: string | null, now: string | null, at: number | string): EventInput | null {
+  if (now) return { source: 'Machine', kind: 'machine.service-down', summary: `${now} down on the workspace`, dedupKey: `service-down:${now}:${at}` };
+  if (before) return { source: 'Machine', kind: 'machine.service-up', summary: `${before} back up on the workspace`, dedupKey: `service-up:${before}:${at}` };
+  return null;
+}
+
 export interface ConductorDeps {
   limits(): Promise<ConductorLimits>;
   saveLimits?(limits: ConductorLimits): Promise<unknown>;

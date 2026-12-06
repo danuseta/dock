@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 import test from 'node:test';
-import { Conductor, HELD_MAX_ATTEMPTS, INTERRUPTED, SHUTDOWN_DETAIL, lastShutdown, machineHold, qaNightHold, HELD_RETRY_BASE_MS, MAX_RESUMES_PER_DAY, RESTARTED, resumePrompt, sessionClass, staleApproval, type ConductorStore, type JobQuery, type MachineSample, type SessionLite, type StoredJob } from '../integrations/conductor';
+import { Conductor, HELD_MAX_ATTEMPTS, INTERRUPTED, SHUTDOWN_DETAIL, lastShutdown, machineHold, qaNightHold, HELD_RETRY_BASE_MS, MAX_RESUMES_PER_DAY, RESTARTED, resumePrompt, serviceEvent, sessionClass, staleApproval, type ConductorStore, type JobQuery, type MachineSample, type SessionLite, type StoredJob } from '../integrations/conductor';
 import { DEFAULT_LIMITS, type ConductorLimits } from '../integrations/conductor-limits';
 
 const NOW = new Date('2026-12-03T03:00:00.000Z');
@@ -523,4 +523,11 @@ test('two QA sessions the Conductor holds never hold each other: the first free 
   assert.strictEqual(await conductor.qaFull('QRD-9'), false);
   const running = [session('r', 'QA-QRD-1659 (4)'), ...sessions];
   assert.strictEqual(await world({ sessions: running, limits: { qaSandboxes: 1 } }).conductor.startGate(sessions[0], { id: 1 }), `Held by Conductor: ${'1 of 1 QA sandboxes in use'}`);
+});
+
+test('a service event says down when a service goes down and up once every service is back, so Duet stops waiting', () => {
+  assert.equal(serviceEvent(null, 'Mongo', 1)?.kind, 'machine.service-down');
+  assert.deepEqual(serviceEvent('Mongo', null, 2), { source: 'Machine', kind: 'machine.service-up', summary: 'Mongo back up on the workspace', dedupKey: 'service-up:Mongo:2' });
+  assert.equal(serviceEvent('Mongo and Redis', 'Redis', 3)?.summary, 'Redis down on the workspace');
+  assert.equal(serviceEvent(null, null, 4), null);
 });
