@@ -95,6 +95,7 @@ export interface DuetSettings {
   discordDm: boolean;
   discordUserId: string | null;
   mergeDocsSync: boolean;
+  handsOff?: string[];
 }
 
 export interface DuetHealth {

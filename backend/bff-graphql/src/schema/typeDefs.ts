@@ -2344,6 +2344,8 @@ export const typeDefs = gql`
     mergeDocsSync: Boolean!
     "Minutes without DOCK activity after which the work session ends and Duet writes the recap."
     idleMinutes: Int!
+    "Ticket keys Duet never acts on: no op, no session, no GUESS."
+    handsOff: [String!]!
   }
 
   input DuetSettingsInput {
@@ -2354,6 +2356,7 @@ export const typeDefs = gql`
     discordUserId: String
     mergeDocsSync: Boolean
     idleMinutes: Int
+    handsOff: [String!]
   }
 
   type DuetGate {

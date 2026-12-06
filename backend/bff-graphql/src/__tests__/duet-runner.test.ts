@@ -11,7 +11,7 @@ const PR = 'https://github.com/o/ms-admin-cf-backend/pull/1568';
 const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 const block = (data: unknown) => `Done.\n\`\`\`duet\n${JSON.stringify(data)}\n\`\`\``;
 
-function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; qaAutoFix?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean; board?: () => RunnerBoard | null; capacity?: RunnerCapacity | null; pendingBuilds?: number; labels?: (key: string) => string[]; evidence?: (bug: BugTicket) => RevisionEvidence | null; latestRun?: (key: string) => RunnerQaRun | null; health?: () => string[]; cancel?: (jobId: string) => boolean; jobSession?: (jobId: string) => string | null } = {}) {
+function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; qaAutoFix?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean; handsOff?: string[]; board?: () => RunnerBoard | null; capacity?: RunnerCapacity | null; pendingBuilds?: number; labels?: (key: string) => string[]; evidence?: (bug: BugTicket) => RevisionEvidence | null; latestRun?: (key: string) => RunnerQaRun | null; health?: () => string[]; cancel?: (jobId: string) => boolean; jobSession?: (jobId: string) => string | null } = {}) {
   let clock = options.now ?? new Date('2026-12-03T02:00:00Z');
   let ids = 0;
   const sessions = new Map<string, DuetSessionRow>();
@@ -102,7 +102,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
       ...(options.jobSession ? { jobSession: async (jobId: string) => options.jobSession!(jobId) } : {}),
     },
     conductorSummary: async () => 'Taking new work',
-    settings: async () => ({ ...DEFAULT_DUET_SETTINGS, mergeDocsSync: options.mergeDocsSync === true }),
+    settings: async () => ({ ...DEFAULT_DUET_SETTINGS, mergeDocsSync: options.mergeDocsSync === true, handsOff: options.handsOff ?? [] }),
     memory: async () => [],
     facts: async (items) => ({ plan: items.map((item) => item.title), bugs: [] }),
     createSession: async (title, turn) => { created.push(`${title}:${turn.permissionMode}`); return { id: `chat-${created.length}` }; },
@@ -273,6 +273,16 @@ describe('DuetRunner security gates', () => {
     ]) assert.equal(await t.runner.runOp(op, 'duet'), 'refused');
     assert.equal(t.jobs.length, 0);
     assert.equal(t.actions.filter((action) => action.result === `${TEAMMATE} is not one of your tickets`).length, 6);
+  });
+
+  it('refuses every op on a hands-off ticket, even an own ticket', async () => {
+    const t = setup({ handsOff: ['QRD-1653'] });
+    const quote = { source: 'ac' as const, ref: 'QRD-1653', text: 'some long quote text' };
+    assert.equal(await t.runner.runOp({ type: 'task', ticketKey: 'QRD-1653', prompt: 'check CI', fix: false }, 'duet'), 'refused');
+    assert.equal(await t.runner.runOp({ type: 'guess', ticketKey: 'QRD-1653', n: 1, answer: 'keep', text: null, quote }, 'duet'), 'refused');
+    assert.equal(t.jobs.length, 0);
+    assert.equal(t.actions.filter((action) => /QRD-1653 is hands-off/.test(action.result ?? '')).length, 2);
+    assert.equal(await t.runner.runOp({ type: 'qa', ticketKey: 'QRD-1647', prs: [] }, 'duet'), 'queued');
   });
 
   it('a second jira-comment for the same QA run is dropped, whatever its text', async () => {

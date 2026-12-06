@@ -743,6 +743,7 @@ export class DuetRunner {
       this.lastJobId = result.jobId;
       return result.state;
     };
+    if (OWN_TICKET.has(op.type) && ticket && ((await this.deps.settings()).handsOff ?? []).includes(ticket.toUpperCase())) return refuse(`${ticket} is hands-off: the developer keeps it and Duet does nothing on it`);
     if (OWN_TICKET.has(op.type) && ticket && !(await this.deps.myKeys()).has(ticket.toUpperCase())) return refuse(`${ticket} is not one of your tickets`);
     switch (op.type) {
       case 'merge': {

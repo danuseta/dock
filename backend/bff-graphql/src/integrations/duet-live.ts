@@ -17,7 +17,7 @@ import { cancelJob, conductor, conductorActive, conductorGates, useMergeAsk, use
 import { conductorStore } from './conductor-store';
 import type { JobInput } from './conductor';
 import { confluenceFrom } from './confluence';
-import { decisionGate } from './decision-gate';
+import { decisionGate, ownerPending } from './decision-gate';
 import { DiscordDm } from './discord-dm';
 import { DiscordPoster } from './discord-post';
 import { discordReader } from './discord-reader-live';
@@ -25,6 +25,7 @@ import { threadService } from './discord-threads';
 import { reporterName } from './dock-issues';
 import { DuetBus } from './duet-bus';
 import { DuetGuess, stripHtml } from './duet-guess';
+import { guessLines, type PendingGuesses } from './duet-guess-list';
 import { guardDuetChat } from './duet-guard';
 import { DuetNotify } from './duet-notify';
 import {
@@ -161,7 +162,11 @@ async function jiraClient(): Promise<JiraSprintClient | null> {
   return credentials ? new JiraSprintClient(createJiraHttp(credentials)) : null;
 }
 
-const myKeys = async () => new Set((await myTickets()).map((ticket) => String(ticket.key).toUpperCase()));
+/** The developer's tickets Duet and the Conductor may act on: every own ticket except the hands-off ones. */
+const myKeys = async () => {
+  const handsOff = new Set((await readSettings()).handsOff);
+  return new Set((await myTickets()).map((ticket) => String(ticket.key).toUpperCase()).filter((key) => !handsOff.has(key)));
+};
 
 function qaRunIds(key: string): string[] {
   if (!/^[A-Z][A-Z0-9_]{0,19}-\d{1,9}$/.test(key)) return [];
@@ -249,6 +254,38 @@ async function planTickets(): Promise<{ rows: any[]; plan: PlanTicket[]; waits: 
   return { rows, plan, waits };
 }
 
+const AC_DIR = () => path.join(os.homedir(), '.local/state/dock/duet-ac');
+
+/** Writes the ticket's Jira AC text where Duet reads it, rewriting only when it changed; returns the file path. */
+async function saveAcFile(key: string, text: string): Promise<string> {
+  const dir = AC_DIR();
+  await fs.promises.mkdir(dir, { recursive: true });
+  const file = path.join(dir, `${key.replace(/[^A-Z0-9-]/gi, '')}.txt`);
+  const before = await fs.promises.readFile(file, 'utf8').catch(() => null);
+  if (before !== text) await fs.promises.writeFile(file, text, 'utf8');
+  return file;
+}
+
+/** The developer's builds with guessed decisions still open, each with its Jira AC file; hands-off tickets are left out. */
+async function pendingGuesses(rows: any[]): Promise<PendingGuesses[]> {
+  const allowed = await myKeys();
+  const acOf = new Map(rows.map((ticket) => [String(ticket.key).toUpperCase(), typeof ticket.acceptanceCriteria === 'string' ? ticket.acceptanceCriteria : '']));
+  const pending: PendingGuesses[] = [];
+  for (const run of await orchestratorService.list()) {
+    if (run.kind !== 'build' || !allowed.has(run.key.toUpperCase())) continue;
+    const open = ownerPending(run, await decisionGate.confirmed(run.key).catch(() => [])).decisions;
+    if (!open.length) continue;
+    const ac = acOf.get(run.key.toUpperCase())?.trim();
+    pending.push({
+      key: run.key,
+      stage: run.stage ?? null,
+      decisions: run.decisions.filter((decision) => open.includes(decision.n)).map((decision) => ({ n: decision.n, text: decision.text })),
+      acFile: ac ? await saveAcFile(run.key, ac).catch(() => null) : null,
+    });
+  }
+  return pending;
+}
+
 async function facts(items: PlanRow[]): Promise<RunnerFacts> {
   const { rows, plan, waits } = await planTickets();
   const { workable, held } = workableToday(plan, (key) => waits.get(key) ?? null);
@@ -277,6 +314,7 @@ async function facts(items: PlanRow[]): Promise<RunnerFacts> {
     mergeOrder: mergeOrder(merge).map((step) => `${step.ticketKey} ${step.mergeText}${step.ready ? '' : ' (not ready: CI or approval)'}`),
     bugged: bugs.map((bug) => `${bug.key}: ${bug.why}`),
     uatReady: ready ? uatReadyFacts(ready) : [],
+    guesses: guessLines(await pendingGuesses(rows).catch(() => [])),
     bugs,
   };
 }
@@ -569,17 +607,13 @@ const duetGuess = new DuetGuess({
   run: (key) => runFor(key),
   confirm: (run, ns, auto) => decisionGate.confirm(run as Parameters<typeof decisionGate.confirm>[0], ns, auto),
   answerTicket: async (key, text) => chatService.answerTicket(key, text, await orchestratorService.machines()),
-  askDeveloper: (key, n, why) => duetRunner.say(`No source for D-${n} of ${key} (${why}), please decide.`, 'need-you', [
-    { id: 'decisions', label: 'Open decisions', primary: true, href: '/decisions' },
-  ], key),
-  askChange: (job, source) => duetRunner.confirmGuess({ type: 'guess', ...job }, source),
-  saveAc: async (key, text) => {
-    const dir = path.join(os.homedir(), '.local/state/dock/duet-ac');
-    await fs.promises.mkdir(dir, { recursive: true });
-    const file = path.join(dir, `${key.replace(/[^A-Z0-9-]/gi, '')}.txt`);
-    await fs.promises.writeFile(file, text, 'utf8');
-    return file;
+  askDeveloper: async (key, n, why) => {
+    const question = `D-${n} of ${key}: Duet found no source (${why}). Keep or change it?`;
+    if ((await duetStore.openDecisions(developer())).some((item) => item.question === question)) return;
+    await duetStore.addDecision(developer(), key, question, ['Keep', 'Change']);
   },
+  askChange: (job, source) => duetRunner.confirmGuess({ type: 'guess', ...job }, source),
+  saveAc: (key, text) => saveAcFile(key, text),
 });
 
 const payloadOf = (raw: string): Record<string, any> => {
@@ -762,8 +796,11 @@ export const duetService = {
   settings: readSettings,
 
   async setSettings(input: unknown): Promise<DuetSettings> {
-    const given = input && typeof input === 'object' && (input as Record<string, unknown>).idleMinutes != null;
-    const settings = validateDuetSettings(given ? input : { ...(input as Record<string, unknown>), idleMinutes: (await readSettings()).idleMinutes });
+    const fields = input && typeof input === 'object' ? input as Record<string, unknown> : {};
+    const current = await readSettings();
+    const settings = validateDuetSettings(input && typeof input === 'object'
+      ? { ...fields, idleMinutes: fields.idleMinutes ?? current.idleMinutes, handsOff: fields.handsOff ?? current.handsOff }
+      : input);
     await storage.upsertSetting(DUET_SETTINGS_KEY, JSON.stringify(settings), 'Duet: model, effort, push and Discord DM');
     return settings;
   },

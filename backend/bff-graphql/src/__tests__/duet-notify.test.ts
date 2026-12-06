@@ -56,7 +56,7 @@ describe('Duet notifications', () => {
     assert.deepEqual(readDuetSettings(null), DEFAULT_DUET_SETTINGS);
     assert.deepEqual(readDuetSettings('{"model":"sonnet","discordUserId":"bad"}'), { ...DEFAULT_DUET_SETTINGS, model: 'sonnet' });
     assert.throws(() => validateDuetSettings({ model: 'gpt', effort: 'high', pushNotify: true, discordDm: true }), /model must be/);
-    assert.deepEqual(validateDuetSettings({ model: 'opus', effort: 'max', pushNotify: false, discordDm: true, discordUserId: ' 123456789 ' }), { model: 'opus', effort: 'max', pushNotify: false, discordDm: true, discordUserId: '123456789', mergeDocsSync: false, idleMinutes: 60 });
+    assert.deepEqual(validateDuetSettings({ model: 'opus', effort: 'max', pushNotify: false, discordDm: true, discordUserId: ' 123456789 ' }), { model: 'opus', effort: 'max', pushNotify: false, discordDm: true, discordUserId: '123456789', mergeDocsSync: false, idleMinutes: 60, handsOff: [] });
   });
 
   it('"Merge docs-sync PRs without asking" is off unless turned on', () => {
@@ -69,5 +69,13 @@ describe('Duet notifications', () => {
     assert.equal(validateDuetSettings({ ...base, idleMinutes: 90 }).idleMinutes, 90);
     assert.throws(() => validateDuetSettings({ ...base, idleMinutes: 5 }), /idleMinutes must be a whole number/);
     assert.equal(readDuetSettings('{"idleMinutes":2}').idleMinutes, 60);
+  });
+
+  it('hands-off tickets are upper-case ticket keys, without duplicates', () => {
+    assert.deepEqual(readDuetSettings('{"handsOff":["qrd-1694"," QRD-1694 ","nope",7]}').handsOff, ['QRD-1694']);
+    const base = { model: 'opus', effort: 'high', pushNotify: true, discordDm: false };
+    assert.deepEqual(validateDuetSettings({ ...base, handsOff: ['qrd-1694'] }).handsOff, ['QRD-1694']);
+    assert.deepEqual(validateDuetSettings(base).handsOff, []);
+    assert.throws(() => validateDuetSettings({ ...base, handsOff: ['1694'] }), /handsOff must be a list of ticket keys/);
   });
 });
