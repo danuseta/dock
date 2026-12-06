@@ -255,6 +255,14 @@ describe('DuetRunner', () => {
     assert.equal(t.events[0].kind, 'you.message');
     await assert.rejects(() => t.runner.send('   '), /between 1 and 4000/);
   });
+
+  it('a long developer message reaches Duet whole up to 2000 characters', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' } });
+    await t.runner.send(`${'a'.repeat(1500)} butuh 2 approval, jangan merge`);
+    assert.match(t.events[0].summary, /butuh 2 approval, jangan merge$/);
+    await t.runner.send('b'.repeat(3000));
+    assert.match(t.events[1].summary, /^Developer: b{2000}… \(cut, the full message is in the Duet chat\)$/);
+  });
 });
 
 describe('DuetRunner security gates', () => {

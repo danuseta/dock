@@ -38,3 +38,15 @@ test('the GUESS list reaches Duet as its own job on every wake', () => {
   assert.ok(prompt.includes('QRD-1698 D-1: keep the mentions loader'));
   assert.doesNotMatch(wakePrompt({ lines: [], facts: { plan: [] }, conductor: null }), /GUESS to answer/);
 });
+
+test('the GUESS list and a long developer message come before a long plan, so neither is cut', () => {
+  const plan = Array.from({ length: 80 }, (_, index) => `[id${index}] ${index}. QA QRD-${2000 + index}: a long plan line to fill the prompt with text (running)`);
+  const guesses = Array.from({ length: 12 }, (_, index) => `QRD-1711 D-${index + 1}: ${'g'.repeat(150)}`);
+  const long = wakePrompt({ lines: [`Developer: ${'m'.repeat(1990)} END`], facts: { plan, guesses }, conductor: 'Taking new work' });
+  assert.ok(long.length <= 7800);
+  assert.ok(long.includes(' END'));
+  assert.ok(long.includes('QRD-1711 D-1:'));
+  const short = wakePrompt({ lines: ['Developer: cek GUESS ya'], facts: { plan, guesses }, conductor: 'Taking new work' });
+  assert.ok(short.includes('QRD-1711 D-12:'));
+  assert.ok(short.indexOf('GUESS to answer') < short.indexOf('Plan now'));
+});

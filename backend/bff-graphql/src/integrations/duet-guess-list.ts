@@ -1,8 +1,8 @@
 /** A build of the developer with the guessed decisions that still wait on an answer. */
 export interface PendingGuesses { key: string; stage: string | null; decisions: Array<{ n: number; text: string }>; acFile: string | null }
 
-export const MAX_GUESS_LINES = 25;
-const MAX_TEXT = 220;
+export const MAX_GUESS_LINES = 12;
+const MAX_TEXT = 160;
 
 const shorten = (text: string) => {
   const flat = text.replace(/\s+/g, ' ').trim();

@@ -97,6 +97,7 @@ const LATER_MS = 2 * 3600_000;
 const REMIND_ASK_MS = 2 * 3600_000;
 const REMIND_ASK = /\b(ingat\w*|inget\w*|remind\w*|kabar(?:i|in)\w*)\b/i;
 const MAX_EVENTS = 60;
+const MAX_HEARD = 2000;
 const UAT_READY_KINDS = new Set(['qa.run-finished', 'github.merged', 'github.teammate-pr', 'jira.status-changed', 'jira.moved']);
 /** Events that may free a plan item waiting on that ticket. */
 const RELEASE_KINDS = new Set(['github.merged', 'github.teammate-pr', 'jira.status-changed', 'jira.moved']);
@@ -1151,7 +1152,7 @@ export class DuetRunner {
     if (!body || body.length > 4000) throw new OrchestratorInputError('A message needs between 1 and 4000 characters');
     const message = await this.deps.store.addMessage({ developer: this.developer, role: 'user', text: body });
     if (REMIND_ASK.test(body)) this.remindAskedAt = this.deps.now().getTime();
-    await this.deps.bus.emit({ source: 'You', kind: 'you.message', summary: `Developer: ${body.slice(0, 400)}`, dedupKey: `message:${message.id}` });
+    await this.deps.bus.emit({ source: 'You', kind: 'you.message', summary: `Developer: ${body.length > MAX_HEARD ? `${body.slice(0, MAX_HEARD)}… (cut, the full message is in the Duet chat)` : body}`, dedupKey: `message:${message.id}` });
     if (UAT_READY_ASK.test(body)) void this.proposeUatReady(true, false).catch(() => false);
     return message;
   }
