@@ -2137,7 +2137,7 @@ export const GET_DUET_AGENT = gql`
       gates { name detail }
       authority { may gate }
       instances { developer state detail }
-      settings { model effort pushNotify discordDm discordUserId mergeDocsSync }
+      settings { model effort pushNotify discordDm discordUserId mergeDocsSync handsOff }
       limits { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
       health { ok problems }
     }

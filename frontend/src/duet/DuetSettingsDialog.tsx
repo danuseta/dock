@@ -6,7 +6,7 @@ import { GET_DUET_AGENT } from '../graphql/queries';
 import { SET_CONDUCTOR_LIMITS, SET_DUET_SETTINGS } from '../graphql/mutations';
 import type { DuetAgentInfo } from './types';
 
-interface Draft { model: string; effort: string; heavy: string; qaSandboxes: string; maxLoad: string; minFreeRamGb: string; askBeforeMerge: boolean; pushNotify: boolean; discordDm: boolean; discordUserId: string; mergeDocsSync: boolean }
+interface Draft { model: string; effort: string; heavy: string; qaSandboxes: string; maxLoad: string; minFreeRamGb: string; askBeforeMerge: boolean; pushNotify: boolean; discordDm: boolean; discordUserId: string; mergeDocsSync: boolean; handsOff: string }
 
 const draftOf = (agent: DuetAgentInfo): Draft => ({
   model: agent.settings.model,
@@ -20,10 +20,12 @@ const draftOf = (agent: DuetAgentInfo): Draft => ({
   discordDm: agent.settings.discordDm,
   discordUserId: agent.settings.discordUserId ?? '',
   mergeDocsSync: agent.settings.mergeDocsSync,
+  handsOff: (agent.settings.handsOff ?? []).join(', '),
 });
 
 const options = (values: string[]) => values.map((value) => ({ value, label: value }));
 const label = 'mb-1.5 block text-sm font-medium';
+const ticketKeys = (text: string) => text.split(/[\s,]+/).map((key) => key.trim().toUpperCase()).filter(Boolean);
 
 export const DuetSettingsDialog: React.FC<{ open: boolean; agent: DuetAgentInfo | undefined; onClose: () => void; onSaved: () => void }> = ({ open, agent, onClose, onSaved }) => {
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -55,7 +57,7 @@ export const DuetSettingsDialog: React.FC<{ open: boolean; agent: DuetAgentInfo 
     setError(null);
     try {
       await saveLimits({ variables: { input: { heavy: Number(draft.heavy), qaSandboxes: Number(draft.qaSandboxes), maxLoad, minFreeRamGb, askBeforeMerge: draft.askBeforeMerge, mergeMethod: agent.limits.mergeMethod } } });
-      await saveSettings({ variables: { input: { model: draft.model, effort: draft.effort, pushNotify: draft.pushNotify, discordDm: draft.discordDm, discordUserId: draft.discordUserId.trim() || null, mergeDocsSync: draft.mergeDocsSync } }, refetchQueries: [{ query: GET_DUET_AGENT }], awaitRefetchQueries: true });
+      await saveSettings({ variables: { input: { model: draft.model, effort: draft.effort, pushNotify: draft.pushNotify, discordDm: draft.discordDm, discordUserId: draft.discordUserId.trim() || null, mergeDocsSync: draft.mergeDocsSync, handsOff: ticketKeys(draft.handsOff) } }, refetchQueries: [{ query: GET_DUET_AGENT }], awaitRefetchQueries: true });
       onSaved();
       onClose();
     } catch (failure) {
@@ -85,6 +87,7 @@ export const DuetSettingsDialog: React.FC<{ open: boolean; agent: DuetAgentInfo 
               <label className="flex items-center gap-3 text-sm"><Checkbox checked={draft.pushNotify} onChange={(event) => patch({ pushNotify: event.target.checked })} /><Bell size={14} aria-hidden="true" />DOCK push</label>
               <label className="flex items-center gap-3 text-sm"><Checkbox checked={draft.discordDm} onChange={(event) => patch({ discordDm: event.target.checked })} /><MessagesSquare size={14} aria-hidden="true" />Discord DM</label>
               {draft.discordDm && <label><span className={label}>Discord user id</span><Input value={draft.discordUserId} onChange={(event) => patch({ discordUserId: event.target.value })} placeholder="Your Discord user id" /></label>}
+              <label><span className={label}>Hands-off tickets</span><Input value={draft.handsOff} onChange={(event) => patch({ handsOff: event.target.value })} placeholder="QRD-1694, QRD-1700" /><span className="mt-1 block text-xs text-muted-foreground">Duet never acts on these: no session, no QA, no merge, no GUESS.</span></label>
               {error && <p className="text-sm text-status-conflict" role="alert">{error}</p>}
               <div className="flex justify-end gap-2 border-t border-border pt-4"><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={saving || invalid} onClick={() => void save()}>{saving ? 'Saving…' : 'Save'}</Button></div>
             </div>

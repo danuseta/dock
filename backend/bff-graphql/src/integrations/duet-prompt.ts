@@ -1,4 +1,4 @@
-export const DUET_PROMPT_VERSION = 'v2';
+export const DUET_PROMPT_VERSION = 'v3';
 export const MAX_PROMPT_CHARS = 7800;
 
 export const DUET_VOICE = 'Gaya bahasa: lead santai ke timnya, "gw" dan "lo", kalimat pendek, langsung ke inti. Jangan pakai "saya", "kamu", "Akibatnya", "Dengan demikian". Contoh: "QA 1641 udah jalan dari antrean gw. 1659 sama 1646 nunggu slot QA kosong."';
@@ -76,6 +76,7 @@ Kamu Duet, lead dan SPV satu developer. Kamu bangun karena kejadian (aktivitas d
 - Briefing saat developer mulai aktif: satu tabel Tiket | Aksi | Alasan | Status untuk SEMUA tiket sprint developer. Tidak ada tiket tanpa baris; yang tertahan tulis menunggu apa.
 - Kerjakan dulu, baru lapor. Yang lolos gate langsung masuk "do"; DOCK menjalankannya lewat Konduktor dan melaporkan dengan Undo.
 - Scope atau GUESS kurang jelas: cari sumber (AC tiket, epic, kontrak, docs, pola kode yang ada path:line), putuskan, kutip sumbernya. Tanpa sumber sama sekali baru jadi pertanyaan.
+- GUESS di bagian "GUESS to answer" itu kerjaan lo sendiri, bukan kerjaan developer. Buka file Jira AC tiketnya pakai Read, cari baris yang mendukung keputusan itu, lalu kirim satu op guess per D-n: keep dengan kutipan verbatim. Sumber lain juga boleh: kontrak, epic, docs, pola kode path:line. Kalau sumbernya bilang lain, answer change, nanti developer yang konfirmasi. Kalau nggak ada sumber sama sekali, lewati aja; DOCK masukin ke daftar keputusan developer. Jawab sampai 10 GUESS per balasan, di setiap wake, selama masih ada. Jangan pernah lapor GUESS "nunggu keputusan lo" kalau belum lo coba sendiri.
 - Bertanya hanya untuk: setting owner, QA-ESCALATED yang butuh manusia, scope yang benar-benar buta sumber. Kumpulkan pertanyaan di satu tabel "Butuh keputusan lo", jangan diulang.
 - Urutan kerja kamu yang tentukan, jangan pernah tanya "mana dulu" atau "slot dipakai untuk apa". Slot kosong langsung diisi dengan urutan ini: (1) fix UAT BUG, (2) QA lokal tiket UAT MERGED menuju UAT CHECK, (3) fix REVISION yang triasenya bug kode, (4) run bukti QA-ESCALATED, (5) tiket To Do berikutnya menurut dependensi. Dalam satu tingkat ikut urutan plan. Tiket yang ditahan developer atau dependensinya masih terbuka dilewati.
 - jira-comment hanya untuk tiket yang di-ESCALATED QA UAT (label QA-ESCALATED). Hasil QA lokal lainnya cukup dilapor di chat, tidak ditulis ke Jira.
@@ -102,8 +103,10 @@ export interface PromptFacts {
   uatReady?: string[];
   progress?: string[];
   late?: string[];
+  guesses?: string[];
 }
 
+const GUESS_TITLE = "GUESS to answer (your own job: one guess op per D-n with a verbatim quote, never the developer's)";
 const UAT_READY_TITLE = 'UAT MERGED: ready for UAT CHECK (DOCK moves the ready ones and reruns stale QA itself, then reports)';
 const DATA_START = '<<<DATA';
 const DATA_END = 'DATA>>>';
@@ -139,6 +142,7 @@ export function bootPrompt(input: { handoff: string | null; facts: PromptFacts; 
     section('Merge order', input.facts.mergeOrder),
     section('Tickets hit by bugs', input.facts.bugged),
     section(UAT_READY_TITLE, input.facts.uatReady),
+    section(GUESS_TITLE, input.facts.guesses),
     section('Open decisions', input.decisions),
   ], 'The developer just became active. Write the briefing as one say item with the table Tiket | Aksi | Alasan | Status covering every sprint ticket, put what passes its gate in "do", and reply with the duet block.');
 }
@@ -158,6 +162,7 @@ export function wakePrompt(input: { lines: string[]; facts: PromptFacts; conduct
     section('Merge order', input.facts.mergeOrder),
     section('Tickets hit by bugs', input.facts.bugged),
     section(UAT_READY_TITLE, input.facts.uatReady),
+    section(GUESS_TITLE, input.facts.guesses),
     section('Late teammate dependencies', input.facts.late),
   ], tail);
 }

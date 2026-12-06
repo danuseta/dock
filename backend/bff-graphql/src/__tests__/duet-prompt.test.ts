@@ -31,3 +31,10 @@ test('a developer message in the events makes Duet answer it first; a wake witho
   const quiet = wakePrompt({ lines: ['- [Session] QA-QRD-1641 (9) started'], facts: { plan: [] }, conductor: null });
   assert.doesNotMatch(quiet, /Your first say item answers/);
 });
+
+test('the GUESS list reaches Duet as its own job on every wake', () => {
+  const prompt = wakePrompt({ lines: [], facts: { plan: [], guesses: ['QRD-1698 D-1: keep the mentions loader in the run service'] }, conductor: null });
+  assert.match(prompt, /## GUESS to answer \(your own job/);
+  assert.ok(prompt.includes('QRD-1698 D-1: keep the mentions loader'));
+  assert.doesNotMatch(wakePrompt({ lines: [], facts: { plan: [] }, conductor: null }), /GUESS to answer/);
+});
