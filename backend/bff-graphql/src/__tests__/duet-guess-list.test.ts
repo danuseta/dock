@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { guessLines } from '../integrations/duet-guess-list';
+import { GuessShows, guessLines, withoutAsked } from '../integrations/duet-guess-list';
 
 const decisions = (count: number) => Array.from({ length: count }, (_, index) => ({ n: index + 1, text: `decision ${index + 1}` }));
 
@@ -33,4 +33,29 @@ test('the default list fits a wake: 12 lines of at most about 180 characters', (
   const lines = guessLines([{ key: 'QRD-1711', stage: 'pr', decisions: decisions(30).map((item) => ({ ...item, text: 'y'.repeat(400) })), acFile: '/ac/QRD-1711.txt' }]);
   assert.equal(lines.length, 12);
   assert.ok(lines.every((line) => line.length < 200));
+});
+
+test('a GUESS shown on two wakes without an answer is handed over and leaves the list', () => {
+  const shows = new GuessShows();
+  const pending = [{ key: 'QRD-1698', stage: 'pr', decisions: decisions(3), acFile: null }];
+  shows.count(guessLines(shows.split(pending).keep));
+  assert.deepEqual(shows.split(pending).giveUp, []);
+  shows.count(guessLines(shows.split(pending).keep));
+  const { keep, giveUp } = shows.split(pending);
+  assert.deepEqual(keep, []);
+  assert.deepEqual(giveUp.map((item) => item.n), [1, 2, 3]);
+});
+
+test('the signature changes when a GUESS is shown again, so the next wake comes', () => {
+  const shows = new GuessShows();
+  const pending = [{ key: 'QRD-1698', stage: 'pr', decisions: decisions(2), acFile: null }];
+  const first = shows.signature(pending);
+  shows.count(guessLines(pending));
+  assert.notEqual(shows.signature(pending), first);
+});
+
+test('a GUESS already in the decisions is left out', () => {
+  const pending = [{ key: 'QRD-1698', stage: 'pr', decisions: decisions(2), acFile: null }, { key: 'QRD-1672', stage: 'pr', decisions: decisions(1), acFile: null }];
+  const left = withoutAsked(pending, new Set(['QRD-1698:2', 'QRD-1672:1']));
+  assert.deepEqual(left.map((item) => [item.key, item.decisions.map((decision) => decision.n)]), [['QRD-1698', [1]]]);
 });

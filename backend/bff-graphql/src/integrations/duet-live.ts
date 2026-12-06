@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,7 +25,7 @@ import { threadService } from './discord-threads';
 import { reporterName } from './dock-issues';
 import { DuetBus } from './duet-bus';
 import { DuetGuess, stripHtml } from './duet-guess';
-import { guessLines, type PendingGuesses } from './duet-guess-list';
+import { GuessShows, guessLines, withoutAsked, type PendingGuesses } from './duet-guess-list';
 import { guardDuetChat } from './duet-guard';
 import { DuetNotify } from './duet-notify';
 import {
@@ -286,6 +286,37 @@ async function pendingGuesses(rows: any[]): Promise<PendingGuesses[]> {
   return pending;
 }
 
+const guessShows = new GuessShows();
+const GUESS_BOOT = Date.now().toString(36);
+const ASKED_GUESS = /^D-(\d+) of ([A-Z][A-Z0-9]+-\d+):/;
+
+async function askGuessDeveloper(key: string, n: number, why: string): Promise<void> {
+  const question = `D-${n} of ${key}: Duet found no source (${why}). Keep or change it?`;
+  if ((await duetStore.openDecisions(developer())).some((item) => item.question === question)) return;
+  await duetStore.addDecision(developer(), key, question, ['Keep', 'Change']);
+}
+
+/** The GUESS Duet still answers: those handed to the developer are left out, and one skipped on two wakes is handed over now. */
+async function openGuesses(rows: any[]): Promise<PendingGuesses[]> {
+  const asked = new Set((await duetStore.openDecisions(developer())).flatMap((item) => {
+    const match = ASKED_GUESS.exec(item.question);
+    return match ? [`${match[2]}:${match[1]}`] : [];
+  }));
+  const { keep, giveUp } = guessShows.split(withoutAsked(await pendingGuesses(rows), asked));
+  for (const item of giveUp) await askGuessDeveloper(item.key, item.n, 'Duet skipped it on two wakes').catch(() => undefined);
+  return keep;
+}
+
+/** Wakes Duet once per change of the open GUESS list, so the rest is answered without waiting for another event. */
+async function nudgeGuesses(): Promise<void> {
+  if (!(await conductorActive())) return;
+  const open = await openGuesses(await myTickets());
+  if (!open.length) return;
+  const total = open.reduce((sum, item) => sum + item.decisions.length, 0);
+  const signature = createHash('sha1').update(guessShows.signature(open)).digest('hex');
+  await duetBus.emit({ source: 'Duet', kind: 'duet.guess-open', summary: `${total} GUESS still open: answer the next ones in "GUESS to answer"`, dedupKey: `guess-open:${GUESS_BOOT}:${signature}` });
+}
+
 async function facts(items: PlanRow[]): Promise<RunnerFacts> {
   const { rows, plan, waits } = await planTickets();
   const { workable, held } = workableToday(plan, (key) => waits.get(key) ?? null);
@@ -314,7 +345,11 @@ async function facts(items: PlanRow[]): Promise<RunnerFacts> {
     mergeOrder: mergeOrder(merge).map((step) => `${step.ticketKey} ${step.mergeText}${step.ready ? '' : ' (not ready: CI or approval)'}`),
     bugged: bugs.map((bug) => `${bug.key}: ${bug.why}`),
     uatReady: ready ? uatReadyFacts(ready) : [],
-    guesses: guessLines(await pendingGuesses(rows).catch(() => [])),
+    guesses: await openGuesses(rows).then((open) => {
+      const lines = guessLines(open);
+      guessShows.count(lines);
+      return lines;
+    }).catch(() => []),
     bugs,
   };
 }
@@ -607,11 +642,7 @@ const duetGuess = new DuetGuess({
   run: (key) => runFor(key),
   confirm: (run, ns, auto) => decisionGate.confirm(run as Parameters<typeof decisionGate.confirm>[0], ns, auto),
   answerTicket: async (key, text) => chatService.answerTicket(key, text, await orchestratorService.machines()),
-  askDeveloper: async (key, n, why) => {
-    const question = `D-${n} of ${key}: Duet found no source (${why}). Keep or change it?`;
-    if ((await duetStore.openDecisions(developer())).some((item) => item.question === question)) return;
-    await duetStore.addDecision(developer(), key, question, ['Keep', 'Change']);
-  },
+  askDeveloper: (key, n, why) => askGuessDeveloper(key, n, why),
   askChange: (job, source) => duetRunner.confirmGuess({ type: 'guess', ...job }, source),
   saveAc: (key, text) => saveAcFile(key, text),
 });
@@ -932,6 +963,7 @@ export function startDuet(): void {
       }).catch((error) => console.warn('[Duet] docs-sync pass failed:', error instanceof Error ? error.message : 'unknown error'));
     }, 2 * 60_000),
     setInterval(() => { void duetSources.qaTick(); }, 60_000),
+    setInterval(() => { void nudgeGuesses().catch((error) => console.warn('[Duet] GUESS nudge failed:', error instanceof Error ? error.message : 'unknown error')); }, 2 * 60_000),
     setInterval(() => { void duetSources.discordTick(); }, 60_000),
   );
   for (const timer of timers) timer.unref();
