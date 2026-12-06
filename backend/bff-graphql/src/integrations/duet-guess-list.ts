@@ -30,3 +30,42 @@ export function guessLines(pending: PendingGuesses[], max = MAX_GUESS_LINES): st
   if (left > 0) lines.push(`${left} more GUESS come on a later wake`);
   return lines;
 }
+
+/** A GUESS line shown this many times without an answer goes to the developer's decisions and leaves the list. */
+export const MAX_SHOWS = 2;
+const LINE_ID = /^([A-Z][A-Z0-9]+-\d+) D-(\d+):/;
+
+/** Leaves out the GUESS already handed to the developer ("KEY:n" ids). */
+export function withoutAsked(pending: PendingGuesses[], asked: Set<string>): PendingGuesses[] {
+  return pending.map((item) => ({ ...item, decisions: item.decisions.filter((decision) => !asked.has(`${item.key}:${decision.n}`)) })).filter((item) => item.decisions.length);
+}
+
+/** Counts how often each GUESS reached Duet in a wake, so a skipped one does not hold the list forever. */
+export class GuessShows {
+  private readonly shown = new Map<string, number>();
+
+  split(pending: PendingGuesses[]): { keep: PendingGuesses[]; giveUp: Array<{ key: string; n: number }> } {
+    const giveUp: Array<{ key: string; n: number }> = [];
+    const keep = pending.map((item) => ({
+      ...item,
+      decisions: item.decisions.filter((decision) => {
+        if ((this.shown.get(`${item.key}:${decision.n}`) ?? 0) < MAX_SHOWS) return true;
+        giveUp.push({ key: item.key, n: decision.n });
+        return false;
+      }),
+    })).filter((item) => item.decisions.length);
+    return { keep, giveUp };
+  }
+
+  count(lines: string[]): void {
+    for (const line of lines) {
+      const match = LINE_ID.exec(line);
+      if (match) this.shown.set(`${match[1]}:${match[2]}`, (this.shown.get(`${match[1]}:${match[2]}`) ?? 0) + 1);
+    }
+  }
+
+  /** Changes whenever a GUESS is answered, handed over or shown again, so each change wakes Duet once. */
+  signature(pending: PendingGuesses[]): string {
+    return pending.flatMap((item) => item.decisions.map((decision) => `${item.key}:${decision.n}:${this.shown.get(`${item.key}:${decision.n}`) ?? 0}`)).sort().join(',');
+  }
+}
