@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { DuetEventInput } from '../integrations/duet-bus';
-import { DuetSources, type DuetSourcesDeps, type SourceQaComment, type SourceThread } from '../integrations/duet-sources';
+import { DuetSources, ownMessage, type DuetSourcesDeps, type SourceQaComment, type SourceThread } from '../integrations/duet-sources';
 
 function setup(over: Partial<DuetSourcesDeps> & { isActive?: boolean } = {}) {
   const emitted: DuetEventInput[] = [];
@@ -95,5 +95,14 @@ describe('DuetSources', () => {
       assert.equal(t.emitted.length, 2);
       for (const event of t.emitted) assert.equal((event.payload as { quiet?: boolean }).quiet === true, quiet, title);
     }
+  });
+});
+
+describe('ownMessage', () => {
+  it('a follow-up posted by the own broadcast webhook belongs to the developer, not news', () => {
+    assert.equal(ownMessage({ mine: false, webhookId: 'w1' }, 'w1'), true);
+    assert.equal(ownMessage({ mine: false, webhookId: 'w2' }, 'w1'), false);
+    assert.equal(ownMessage({ mine: false }, null), false);
+    assert.equal(ownMessage({ mine: true }, null), true);
   });
 });
