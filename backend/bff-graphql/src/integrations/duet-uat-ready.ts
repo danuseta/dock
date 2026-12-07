@@ -27,6 +27,8 @@ export interface UatReadyRow { key: string; kind: UatReadyKind; runId: string | 
 
 export const UAT_MERGED = 'UAT MERGED';
 const RUNNING = new Set(['running', 'preparing', 'waiting']);
+/** The FE pair statuses that let a BE ticket following it move: the FE ticket is already at or past UAT CHECK. */
+const FE_AHEAD = new Set(['UAT CHECK', 'UAT TESTED', 'READY FOR PRODUCTION', 'DONE']);
 
 const total = (run: QaRun) => run.tcs.length || run.passed + run.failed + run.blocked;
 const stamp = (run: QaRun) => {
@@ -40,7 +42,9 @@ export class UatReady {
 
   /** Every UAT MERGED ticket of the developer, sorted by key, with whether it may move to UAT CHECK now. */
   async report(): Promise<UatReadyRow[]> {
-    const keys = (await this.deps.tickets()).filter((ticket) => String(ticket.status ?? '').trim().toUpperCase() === UAT_MERGED).map((ticket) => ticket.key).sort();
+    const tickets = await this.deps.tickets();
+    const statuses = new Map(tickets.map((ticket) => [ticket.key.toUpperCase(), String(ticket.status ?? '').trim().toUpperCase()]));
+    const keys = tickets.filter((ticket) => statuses.get(ticket.key.toUpperCase()) === UAT_MERGED).map((ticket) => ticket.key).sort();
     const merged = new Map<string, Promise<MergedPull[]>>();
     const mergedPulls = (owner: string, repo: string) => {
       const id = `${owner}/${repo}`.toLowerCase();
@@ -50,7 +54,7 @@ export class UatReady {
     const rows: UatReadyRow[] = [];
     for (const key of keys) {
       try {
-        rows.push(await this.classify(key, mergedPulls));
+        rows.push(await this.classify(key, mergedPulls, statuses));
       } catch (error) {
         rows.push({ key, kind: 'not-ready', runId: null, why: `readiness check failed: ${error instanceof Error ? error.message : 'unknown error'}` });
       }
@@ -58,7 +62,7 @@ export class UatReady {
     return rows;
   }
 
-  private async classify(key: string, mergedPulls: (owner: string, repo: string) => Promise<MergedPull[]>): Promise<UatReadyRow> {
+  private async classify(key: string, mergedPulls: (owner: string, repo: string) => Promise<MergedPull[]>, statuses: Map<string, string>): Promise<UatReadyRow> {
     const run = this.deps.latestRun(key);
     if (!run) return { key, kind: 'not-ready', runId: null, why: 'no QA run' };
     const notReady = (why: string): UatReadyRow => ({ key, kind: 'not-ready', runId: run.runId, why });
@@ -69,6 +73,12 @@ export class UatReady {
     if (!run.verdict) return notReady(`QA run ${when} was cut off: no status line`);
     if (run.verdict === 'REVISION') return notReady(`REVISION ${run.failed}/${total(run)} failed (QA run ${when})`);
     if (!passesForUatCheck(run)) return notReady(`${run.verdict}: ${reasonOf(run)} (QA run ${when})`);
+    const fe = run.verdict === 'FOLLOWS_FE' ? run.followsFe?.key.toUpperCase() ?? null : null;
+    if (run.verdict === 'FOLLOWS_FE') {
+      if (!fe) return notReady(`FOLLOWS_FE without the FE ticket (QA run ${when})`);
+      const feStatus = statuses.get(fe);
+      if (!feStatus || !FE_AHEAD.has(feStatus)) return notReady(`follows ${fe}, which is ${feStatus ?? 'not one of your tickets'}`);
+    }
     const started = Date.parse(run.startedAt ?? '');
     if (!Number.isFinite(started)) return notReady(`QA run ${run.runId} has no start time`);
     const lastMerge = await this.deps.lastMergeAt(key);
@@ -105,7 +115,8 @@ export class UatReady {
         if (shared) return rerun(`QA run ${when} was before ${pr.repo} #${pr.number} merged ${wibStamp(Date.parse(pr.mergedAt))}, which changed ${shared}`);
       }
     }
-    return { key, kind: 'ready', runId: run.runId, why: `QA ${run.verdict === 'LOLOS' ? 'LOLOS' : `0 failed, ${run.blocked} blocked on test account/data`} ${run.passed}/${total(run)} ${when}, nothing merged on it after` };
+    const result = fe ? `follows ${fe} (${statuses.get(fe)})` : run.verdict === 'LOLOS' ? 'LOLOS' : `0 failed, ${run.blocked} blocked on dependency/test account/data/timeout`;
+    return { key, kind: 'ready', runId: run.runId, why: `QA ${result} ${run.passed}/${total(run)} ${when}, nothing merged on it after` };
   }
 }
 

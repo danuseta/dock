@@ -16,12 +16,12 @@ const run = (over: Partial<QaRun> = {}): QaRun => ({
   passed: 13, failed: 0, blocked: 0, error: null, startedAt: '2026-12-02T07:18:00.000Z', updatedAt: null, finishedAt: null, ...over,
 });
 
-function world(over: { runs?: Record<string, QaRun | null>; merge?: string | null; merged?: MergedPull[]; files?: Record<string, string[] | null>; status?: string; gap?: string | null } = {}) {
+function world(over: { runs?: Record<string, QaRun | null>; merge?: string | null; merged?: MergedPull[]; files?: Record<string, string[] | null>; status?: string; gap?: string | null; others?: Array<{ key: string; status: string }> } = {}) {
   const runs = over.runs ?? { 'QRD-1': run() };
   const files: Record<string, string[] | null> = { [OWN_BE]: ['src/tool/service.ts'], [OWN_FE]: ['src/tool/Editor.tsx'], [OTHER_FE]: ['src/other/Page.tsx'], ...over.files };
   const listed: string[] = [];
   const deps: UatReadyDeps = {
-    tickets: async () => [...Object.keys(runs).map((key) => ({ key, status: over.status ?? 'UAT MERGED' })), { key: 'QRD-9', status: 'In Progress' }],
+    tickets: async () => [...Object.keys(runs).map((key) => ({ key, status: over.status ?? 'UAT MERGED' })), ...(over.others ?? [{ key: 'QRD-9', status: 'In Progress' }])],
     latestRun: (key) => runs[key] ?? null,
     lastMergeAt: async () => (over.merge === null ? null : new Date(over.merge ?? '2026-12-02T03:14:00.000Z')),
     testedGap: async () => over.gap ?? null,
@@ -51,16 +51,26 @@ describe('UatReady', () => {
     assert.equal(row.why, 'QA run 02 Dec 14:18 is older than its own merge 02 Dec 15:00');
   });
 
-  it('an ESCALATED run with no failed TC, blocked only on a test account or test data, is ready; a dependency or failed TC is not', async () => {
+  it('an ESCALATED run with no failed TC, blocked only on a dependency, test account, test data or timeout, is ready; a failed TC or another cause is not', async () => {
     const tc = (id: string, state: 'passed' | 'blocked' | 'failed', note: string | null = null) => ({ id, title: id, ac: [], state, seconds: null, video: null, note });
     const setup = run({ verdict: 'ESCALATED', passed: 21, blocked: 1, tcs: [tc('TC001', 'passed'), tc('TC009', 'blocked', '[DATA_PRASYARAT] Anggota Sinta tidak ada di workspace lokal')] });
     const [ready] = await world({ runs: { 'QRD-1': setup } }).ready.report();
     assert.equal(ready.kind, 'ready');
-    assert.equal(ready.why, 'QA 0 failed, 1 blocked on test account/data 21/2 02 Dec 14:18, nothing merged on it after');
+    assert.equal(ready.why, 'QA 0 failed, 1 blocked on dependency/test account/data/timeout 21/2 02 Dec 14:18, nothing merged on it after');
     const dependency = run({ verdict: 'ESCALATED', passed: 21, blocked: 1, tcs: [tc('TC009', 'blocked', '[DEPENDENSI] Fitur tidak ada di develop')] });
-    assert.equal((await world({ runs: { 'QRD-1': dependency } }).ready.report())[0].kind, 'not-ready');
+    assert.equal((await world({ runs: { 'QRD-1': dependency } }).ready.report())[0].kind, 'ready');
+    const other = run({ verdict: 'ESCALATED', passed: 21, blocked: 1, tcs: [tc('TC009', 'blocked', '[LAINNYA] code executor menolak membuat sandbox')] });
+    assert.equal((await world({ runs: { 'QRD-1': other } }).ready.report())[0].kind, 'not-ready');
     const failed = run({ verdict: 'ESCALATED', passed: 20, failed: 1, blocked: 1, tcs: [tc('TC002', 'failed', 'x'), tc('TC009', 'blocked', '[AKUN_KEDUA] x')] });
     assert.equal((await world({ runs: { 'QRD-1': failed } }).ready.report())[0].kind, 'not-ready');
+  });
+
+  it('a BE ticket that follows its FE pair is ready once the FE ticket is at UAT CHECK or past it, and waits while it is not', async () => {
+    const follows = run({ verdict: 'FOLLOWS_FE', rule: 'J-FOLLOWS-FE', passed: 0, followsFe: { key: 'qrd-9', status: null } });
+    const waiting = await world({ runs: { 'QRD-1': follows } }).ready.report();
+    assert.deepEqual(waiting.map((row) => [row.kind, row.why]), [['not-ready', 'follows QRD-9, which is IN PROGRESS']]);
+    const [row] = await world({ runs: { 'QRD-1': follows }, others: [{ key: 'QRD-9', status: 'UAT CHECK' }] }).ready.report();
+    assert.deepEqual([row.kind, row.why], ['ready', 'QA follows QRD-9 (UAT CHECK) 0/0 02 Dec 14:18, nothing merged on it after']);
   });
 
   it('a pull request of another ticket merged after the run on a file of this ticket: rerun, naming the PR and the file', async () => {
