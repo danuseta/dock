@@ -25,6 +25,20 @@ export function artifactAllowed(ref: string): boolean {
   return ARTIFACT_FILE.test(file) && !parts.some((part) => part === '..' || PRIVATE_PART.test(part));
 }
 
+/**
+ * The home-relative paths a code ref may name, in the order to try: an absolute path inside home, `~/`, the path as
+ * given, the projects folder, then each `wt-<n>-*` worktree of the ticket. An absolute path outside home names none.
+ */
+export function codePaths(ref: string, key: string, home: string, folders: string[]): string[] {
+  const flat = ref.replace(/\\/g, '/');
+  const root = home.replace(/\\/g, '/').replace(/\/$/, '');
+  if (flat.startsWith('~/')) return [flat.slice(2)];
+  if (flat.startsWith('/')) return flat.startsWith(`${root}/`) ? [flat.slice(root.length + 1)] : [];
+  const n = /-(\d+)$/.exec(key)?.[1];
+  const worktrees = n ? folders.filter((folder) => folder.startsWith(`wt-${n}-`)).map((folder) => `projects/${folder}/${flat}`) : [];
+  return [...new Set([flat, `projects/${flat}`, ...worktrees])];
+}
+
 export interface GuessJob { ticketKey: string; n: number; answer: 'keep' | 'change'; text: string | null; quote: GuessQuote; approvedBy?: string | null }
 export interface GuessRun { key: string; decisions: Array<{ n: number; status: string; text: string }> }
 
@@ -37,8 +51,8 @@ export interface DuetGuessDeps {
   epicText?(key: string): Promise<string | null>;
   /** A docs file (.md or .html) of the developer's workspace. */
   docsText?(ref: string): Promise<string | null>;
-  /** The lines around path:line of a code file in the developer's workspace. */
-  codeText?(path: string, line: number): Promise<string | null>;
+  /** The lines around path:line of a code file in the developer's workspace or the ticket's worktrees. */
+  codeText?(key: string, path: string, line: number): Promise<string | null>;
   run(key: string): Promise<(GuessRun & Record<string, unknown>) | null>;
   confirm(run: GuessRun & Record<string, unknown>, ns: number[], auto: string): Promise<unknown>;
   answerTicket(key: string, text: string): Promise<unknown>;
@@ -71,7 +85,7 @@ export class DuetGuess {
     if (source === 'code') {
       const match = /^(.+):(\d+)(?:-\d+)?$/.exec(ref);
       if (!match || match[1].split(/[\\/]/).includes('..')) return { text: null, label: `code ${ref} (needs path:line)` };
-      return { text: this.deps.codeText ? await this.deps.codeText(match[1], Number(match[2])) : null, label: `code ${ref}` };
+      return { text: this.deps.codeText ? await this.deps.codeText(job.ticketKey, match[1], Number(match[2])) : null, label: `code ${ref}` };
     }
     if (!artifactAllowed(ref)) return { text: null, label: `artifact ${ref} (only .md and .html artifacts; ledger, decisions, prompts and status are not sources)` };
     return { text: await this.deps.artifactText(job.ticketKey, ref), label: `artifact ${ref}` };

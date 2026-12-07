@@ -25,7 +25,7 @@ import { discordReader } from './discord-reader-live';
 import { threadService } from './discord-threads';
 import { reporterName } from './dock-issues';
 import { DuetBus } from './duet-bus';
-import { DuetGuess, stripHtml } from './duet-guess';
+import { DuetGuess, codePaths, stripHtml } from './duet-guess';
 import { GuessShows, guessLines, withoutAsked, type PendingGuesses } from './duet-guess-list';
 import { guardDuetChat } from './duet-guard';
 import { DuetNotify } from './duet-notify';
@@ -648,9 +648,13 @@ const duetGuess = new DuetGuess({
     return epic ? [epic.acceptanceCriteria, epic.description].filter((part) => typeof part === 'string' && part.trim()).join('\n') || null : null;
   },
   docsText: async (ref) => (await workspaceFiles.file(ref).catch(() => null))?.text ?? null,
-  codeText: async (file, line) => {
-    const text = (await workspaceFiles.file(file).catch(() => null))?.text;
-    return text ? text.split(/\r?\n/).slice(Math.max(0, line - 6), line + 5).join('\n') : null;
+  codeText: async (key, file, line) => {
+    const folders = await fs.promises.readdir(path.join(os.homedir(), 'projects')).catch(() => [] as string[]);
+    for (const candidate of codePaths(file, key, os.homedir(), folders)) {
+      const text = (await workspaceFiles.file(candidate).catch(() => null))?.text;
+      if (text) return text.split(/\r?\n/).slice(Math.max(0, line - 6), line + 5).join('\n');
+    }
+    return null;
   },
   run: (key) => runFor(key),
   confirm: (run, ns, auto) => decisionGate.confirm(run as Parameters<typeof decisionGate.confirm>[0], ns, auto),
