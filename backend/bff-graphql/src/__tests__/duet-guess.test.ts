@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { DuetGuess, quoteFound, stripHtml, type DuetGuessDeps, type GuessJob } from '../integrations/duet-guess';
+import { DuetGuess, codePaths, quoteFound, stripHtml, type DuetGuessDeps, type GuessJob } from '../integrations/duet-guess';
 
 const AC = '- The list shows ten rows per page\n- An empty list shows   "No data yet"';
 const run = { key: 'QRD-1', decisions: [{ n: 2, status: 'GUESS', text: 'Ten rows per page' }] };
@@ -109,7 +109,7 @@ describe('Duet GUESS answers', () => {
   });
 
   it('L8: an epic, docs or code pattern quote is a source; without the reader it becomes a question', async () => {
-    const t = setup({ codeText: async (file, line) => (file === 'src/agent/hub.ts' && line === 42 ? 'const copyName = `${name} (copy)`;' : null), epicText: async () => 'Every agent keeps a unique display name' });
+    const t = setup({ codeText: async (key, file, line) => (key === 'QRD-1' && file === 'src/agent/hub.ts' && line === 42 ? 'const copyName = `${name} (copy)`;' : null), epicText: async () => 'Every agent keeps a unique display name' });
     const code = await t.guess.run(job('const copyName = `${name} (copy)`', { quote: { source: 'code', ref: 'src/agent/hub.ts:42', text: 'const copyName = `${name} (copy)`' } }));
     assert.equal(code.ok, true);
     assert.match(code.result, /code src\/agent\/hub\.ts:42/);
@@ -119,5 +119,25 @@ describe('Duet GUESS answers', () => {
     const docs = await blind.guess.run(job('x', { quote: { source: 'docs', ref: 'docs/agents.md', text: 'Agents are listed by name' } }));
     assert.equal(docs.ok, false);
     assert.deepEqual(blind.calls, ['ask:QRD-1:2:docs docs/agents.md could not be read']);
+  });
+});
+
+describe('codePaths', () => {
+  const home = '/home/coder';
+  const folders = ['wt-1698-be', 'wt-1698-fe', 'wt-16980-be', 'wt-1672-fe', 'ms-admin-worker-backend'];
+
+  it('tries the path as given, the projects folder, then only the worktrees of the ticket', () => {
+    assert.deepEqual(codePaths('src/services/agent-resolver.service.ts', 'QRD-1698', home, folders), [
+      'src/services/agent-resolver.service.ts',
+      'projects/src/services/agent-resolver.service.ts',
+      'projects/wt-1698-be/src/services/agent-resolver.service.ts',
+      'projects/wt-1698-fe/src/services/agent-resolver.service.ts',
+    ]);
+  });
+
+  it('reads an absolute path inside home relative to home, and none outside it', () => {
+    assert.deepEqual(codePaths('/home/coder/projects/wt-1698-be/src/a.ts', 'QRD-1698', home, folders), ['projects/wt-1698-be/src/a.ts']);
+    assert.deepEqual(codePaths('~/projects/wt-1698-be/src/a.ts', 'QRD-1698', home, folders), ['projects/wt-1698-be/src/a.ts']);
+    assert.deepEqual(codePaths('/etc/passwd', 'QRD-1698', home, folders), []);
   });
 });
