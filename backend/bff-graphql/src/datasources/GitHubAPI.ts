@@ -154,11 +154,11 @@ export class GitHubAPI {
   }
 
   /** Whether a pull request is still open, and its head commit; throws when there is no token or GitHub refuses. */
-  async pullState(owner: string, repo: string, pullNumber: number): Promise<{ open: boolean; headSha: string }> {
+  async pullState(owner: string, repo: string, pullNumber: number): Promise<{ open: boolean; headSha: string; base: string }> {
     const auth = await this.getAuth();
     if (!auth.hasToken) throw new Error('GitHub token is not configured in Settings');
     const pull = await new GitHubClient(auth.headers.Authorization.replace('Bearer ', ''), { priority: true }).getPRStatus(owner, repo, pullNumber);
-    return { open: pull?.state === 'open' && !pull?.merged_at, headSha: String(pull?.head?.sha ?? '') };
+    return { open: pull?.state === 'open' && !pull?.merged_at, headSha: String(pull?.head?.sha ?? ''), base: String(pull?.base?.ref ?? '') };
   }
 
   /** When a commit was made; null when GitHub does not say. Throws when there is no token. */

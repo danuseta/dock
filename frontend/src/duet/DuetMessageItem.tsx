@@ -2,10 +2,21 @@ import React from 'react';
 import { AlertTriangle, Check } from 'lucide-react';
 import { Button } from '../components/ui';
 import { MessageShell, MessageTime } from '../chat/activity/TranscriptParts';
+import { Markdown } from '../chat/Markdown';
 import { cn } from '../lib/cn';
 import { PILL_CLASS, isStatusColumn, statusPill, type DuetMessage, type DuetTable, type MessageAction } from './types';
 
 const cellClass = 'border-b border-border px-2.5 py-1.5 text-left align-top';
+
+const LIST_LINE = /^\s*(?:[-*]|\d+\.)\s/;
+
+const keepLineBreaks = (text: string) => text.split('\n').reduce((out, line, index, lines) => {
+  if (index === 0) return line;
+  const previous = lines[index - 1];
+  if (!line.trim() || !previous.trim() || LIST_LINE.test(line)) return `${out}\n${line}`;
+  if (LIST_LINE.test(previous)) return `${out}\n\n${line}`;
+  return `${out}  \n${line}`;
+}, '');
 
 export const DuetTableView: React.FC<{ table: DuetTable }> = ({ table }) => (
   <div className="mt-3 max-w-full overflow-x-auto rounded-sm border border-border">
@@ -37,7 +48,7 @@ export const DuetMessageItem: React.FC<{ message: DuetMessage; onAct: (message: 
   }
   return (
     <MessageShell name="duet" title="Duet" at={message.at} className="max-w-full">
-      <p className="min-w-0 whitespace-pre-wrap break-words text-[0.95rem] leading-relaxed text-foreground [overflow-wrap:anywhere]">{message.text}</p>
+      <div className="min-w-0 break-words text-[0.95rem] leading-relaxed text-foreground [overflow-wrap:anywhere]"><Markdown text={keepLineBreaks(message.text)} /></div>
       {message.table && message.table.columns.length > 0 && <DuetTableView table={message.table} />}
       {message.actions.length > 0 && !message.resolved && (
         <div className="mt-3 flex flex-wrap gap-2">

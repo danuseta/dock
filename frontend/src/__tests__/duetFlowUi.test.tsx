@@ -59,3 +59,17 @@ test('Done for today stops the heartbeat for the rest of the WIB day only', () =
   assert.equal(doneToday(storage, Date.parse('2026-12-05T16:30:00Z')), true, '23:30 WIB the same day');
   assert.equal(doneToday(storage, Date.parse('2026-12-05T17:00:00Z')), false, 'the next WIB day beats again');
 });
+
+test('a Duet message renders its markdown: bold first line, bullets and a link, with single line breaks kept', () => {
+  const html = renderToStaticMarkup(<DuetMessageItem message={message({ text: '**1641 belum bisa ke RFP**\n- Jira UAT TESTED\n**Perlu lo:** pindahin manual?\nPR: [FE](https://github.com/o/r/pull/1)' })} onAct={() => undefined} />);
+  assert.match(html, /<strong>1641 belum bisa ke RFP<\/strong>/);
+  assert.match(html, /<li[^>]*>Jira UAT TESTED/);
+  assert.match(html, /<a href="https:\/\/github.com\/o\/r\/pull\/1"[^>]*>FE<\/a>/);
+  assert.match(html, /<strong>Perlu lo:<\/strong> pindahin manual\?<br\/>/);
+  assert.match(html, /<\/ul>\s*<p[^>]*><strong>Perlu lo:/);
+});
+
+test('raw HTML in a Duet message is shown as text, never rendered', () => {
+  const html = renderToStaticMarkup(<DuetMessageItem message={message({ text: '<img src=x onerror=alert(1)>' })} onAct={() => undefined} />);
+  assert.doesNotMatch(html, /<img/);
+});

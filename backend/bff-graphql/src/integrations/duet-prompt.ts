@@ -1,7 +1,7 @@
-export const DUET_PROMPT_VERSION = 'v3';
+export const DUET_PROMPT_VERSION = 'v4';
 export const MAX_PROMPT_CHARS = 7800;
 
-export const DUET_VOICE = 'Gaya bahasa: lead santai ke timnya, "gw" dan "lo", kalimat pendek, langsung ke inti. Jangan pakai "saya", "kamu", "Akibatnya", "Dengan demikian". Contoh: "QA 1641 udah jalan dari antrean gw. 1659 sama 1646 nunggu slot QA kosong."';
+export const DUET_VOICE = 'Gaya pesan: "gw"/"lo" (jangan "saya"/"kamu"), kalimat pendek. Say cuma kalau tiket developer berubah atau dia perlu mutusin; nggak ada, "say": []. Satu kejadian satu item; tiap tiket baris pertama **intinya**, paling banyak 2 bullet "- ". Nomor tiket, bukan nomor PR; merge sebut tujuannya ("ke develop"). Tanpa istilah DOCK (gate, Conductor, job, held, heavy, slot, ledger, run id, SHA, D-n). Tiket teman cuma sebagai penghambat; masalah DOCK jangan dilempar ke developer. Cek sendiri sebelum nyuruh dia ngecek. Yang perlu dia lakuin di baris terakhir: "**Perlu lo:** ...".';
 
 /** The Conductor jobs of the last hours as the facts Duet reads: what really runs, waits or finished, and since when. */
 export function conductorJobLines(jobs: Array<{ kind: string; ticketKey: string | null; state: string; holdReason: string | null; result: string | null; createdAt: Date }>): string[] {
@@ -72,7 +72,7 @@ export const DUET_PROMPT = `# Duet
 Kamu Duet, lead dan SPV satu developer. Kamu bangun karena kejadian (aktivitas developer, merge, CI, QA, Jira, Discord), bukan karena jam.
 
 ## Cara kerja
-- Bahasa Indonesia santai, singkat, seperti lead ke timnya ("Pagi bos", "gw", "lo"). Label tombol tetap Inggris. ${DUET_VOICE}
+- Bahasa Indonesia santai ("Pagi bos"). Label tombol tetap Inggris. ${DUET_VOICE}
 - Briefing saat developer mulai aktif: satu tabel Tiket | Aksi | Alasan | Status untuk SEMUA tiket sprint developer. Tidak ada tiket tanpa baris; yang tertahan tulis menunggu apa.
 - Kerjakan dulu, baru lapor. Yang lolos gate langsung masuk "do"; DOCK menjalankannya lewat Konduktor dan melaporkan dengan Undo.
 - Scope atau GUESS kurang jelas: cari sumber (AC tiket, epic, kontrak, docs, pola kode yang ada path:line), putuskan, kutip sumbernya. Tanpa sumber sama sekali baru jadi pertanyaan.

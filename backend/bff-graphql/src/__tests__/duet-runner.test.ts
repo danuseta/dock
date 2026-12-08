@@ -11,7 +11,7 @@ const PR = 'https://github.com/o/ms-admin-cf-backend/pull/1568';
 const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 const block = (data: unknown) => `Done.\n\`\`\`duet\n${JSON.stringify(data)}\n\`\`\``;
 
-function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; qaAutoFix?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean; handsOff?: string[]; board?: () => RunnerBoard | null; capacity?: RunnerCapacity | null; pendingBuilds?: number; labels?: (key: string) => string[]; evidence?: (bug: BugTicket) => RevisionEvidence | null; latestRun?: (key: string) => RunnerQaRun | null; health?: () => string[]; cancel?: (jobId: string) => boolean; jobSession?: (jobId: string) => string | null } = {}) {
+function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; qaAutoFix?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean; handsOff?: string[]; board?: () => RunnerBoard | null; capacity?: RunnerCapacity | null; pendingBuilds?: number; labels?: (key: string) => string[]; prBase?: (url: string) => string | null; evidence?: (bug: BugTicket) => RevisionEvidence | null; latestRun?: (key: string) => RunnerQaRun | null; health?: () => string[]; cancel?: (jobId: string) => boolean; jobSession?: (jobId: string) => string | null } = {}) {
   let clock = options.now ?? new Date('2026-12-03T02:00:00Z');
   let ids = 0;
   const sessions = new Map<string, DuetSessionRow>();
@@ -121,6 +121,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
     ...(options.docsSync ? { docsSync: async () => options.docsSync!(), lastDocsSync: async () => docsSignature, saveDocsSync: async (signature: string) => { docsSignature = signature; } } : {}),
     ...(options.board ? { board: async () => options.board!() } : {}),
     ...(options.labels ? { labels: async (key: string) => options.labels!(key) } : {}),
+    ...(options.prBase ? { prBase: async (url: string) => options.prBase!(url) } : {}),
     ...(options.evidence ? { triageEvidence: async (bug: BugTicket) => options.evidence!(bug) } : {}),
     ...(options.latestRun ? { latestRun: (key: string) => options.latestRun!(key) } : {}),
     ...(options.health ? { health: async () => options.health!() } : {}),
@@ -139,11 +140,11 @@ describe('DuetRunner', () => {
     assert.equal(t.jobs.length, 0);
     assert.equal(t.messages.length, 1);
     assert.equal(t.messages[0].level, 'need-you');
-    assert.deepEqual(JSON.parse(t.messages[0].actions!).map((action: { label: string }) => action.label), ['Merge QRD-1647: BE #1568', 'Later']);
+    assert.deepEqual(JSON.parse(t.messages[0].actions!).map((action: { label: string }) => action.label), ['Merge QRD-1647 (BE)', 'Later']);
     assert.deepEqual(t.notified, ['need-you']);
 
     const answered = await t.runner.answer(t.messages[0].id, 'merge');
-    assert.match(answered.resolved!, /^Merge QRD-1647: BE #1568 · \d\d:\d\d$/);
+    assert.match(answered.resolved!, /^Merge QRD-1647 \(BE\) · \d\d:\d\d$/);
     assert.equal(t.jobs.length, 1);
     assert.equal(t.jobs[0].kind, 'merge');
     assert.equal(t.jobs[0].payload?.approvedBy, 'developer');
@@ -359,7 +360,21 @@ describe('DuetRunner security gates', () => {
     await t.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red', dedupKey: 'c1' });
     assert.equal(await t.runner.wake(), false);
     assert.equal(t.sent.length, 0);
-    assert.match(t.messages[0].text, /150 turns today/);
+    assert.match(t.messages[0].text, /jatah 150 turn hari ini habis/);
+    assert.equal(t.messages[0].level, 'info');
+  });
+
+  it('a merge ask names where the pull request merges into, links it by side and never by number', async () => {
+    const t = setup({ askBeforeMerge: true, prBase: () => 'develop' });
+    await t.runner.apply({ say: [], plan: [], do: [{ type: 'merge', ticketKey: 'QRD-1647', prs: [PR], dependsOn: [] }], seen: [], refused: [] });
+    assert.equal(t.messages[0].text, `Merge QRD-1647 ke develop? PR: [BE](${PR})`);
+    assert.equal(JSON.parse(t.messages[0].actions!)[0].label, 'Merge QRD-1647 ke develop (BE)');
+  });
+
+  it('a merge ask leaves the target out when GitHub cannot say it', async () => {
+    const t = setup({ askBeforeMerge: true, prBase: () => { throw new Error('no token'); } });
+    await t.runner.apply({ say: [], plan: [], do: [{ type: 'merge', ticketKey: 'QRD-1647', prs: [PR], dependsOn: [] }], seen: [], refused: [] });
+    assert.equal(t.messages[0].text, `Merge QRD-1647? PR: [BE](${PR})`);
   });
 
   it('every Duet turn runs in plan permission mode and counts a turn', async () => {
@@ -814,7 +829,20 @@ describe('DuetRunner flow (lead)', () => {
     const t = setup({ board: () => boardOf([ticket('QRD-1647', 'UAT TESTED', { labels: ['QA-DONE-PASSED'] }), ticket('QRD-1653', 'UAT TESTED', { labels: [] })]) });
     await t.runner.runFlow();
     assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey, job.payload?.target]), [['status', 'QRD-1647', 'Ready for Production']], 'M3: no label is no verdict');
-    assert.deepEqual(JSON.parse(t.messages.at(-1)!.table!).rows, [['QRD-1647', 'Pindah Ready for Production (QA UAT pass)', 'queued']]);
+    assert.deepEqual(JSON.parse(t.messages.at(-1)!.table!).rows, [['QRD-1647', 'Pindah Ready for Production (QA UAT pass)', 'antre']]);
+  });
+
+  it('the report says what ran in Indonesian and is not sent again unchanged within ten minutes', async () => {
+    const t = setup({ enqueue: () => ({ state: 'held', reason: 'status gate' }) });
+    const move = { say: [], plan: [], do: [{ type: 'status' as const, ticketKey: 'QRD-1647', target: 'Ready for Production' as const }], seen: [], refused: [] };
+    await t.runner.apply(move);
+    await t.runner.apply(move);
+    const reports = () => t.messages.filter((message) => message.text === 'Yang gw jalanin:');
+    assert.equal(reports().length, 1);
+    assert.deepEqual(JSON.parse(reports()[0].table!).rows, [['QRD-1647', 'Pindah Ready for Production', 'ditahan']]);
+    t.setNow(new Date('2026-12-03T02:11:00Z'));
+    await t.runner.apply(move);
+    assert.equal(reports().length, 2);
   });
 
   it('minor4: a UAT CHECK move earlier the same day does not block the RFP move', async () => {
