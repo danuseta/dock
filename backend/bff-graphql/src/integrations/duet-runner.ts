@@ -68,6 +68,8 @@ export interface DuetRunnerDeps {
   board?(): Promise<RunnerBoard | null>;
   /** The labels Jira holds now for the ticket; throws when they cannot be read. */
   labels?(key: string): Promise<string[]>;
+  /** The base branch of a pull request; null when GitHub cannot say. */
+  prBase?(url: string): Promise<string | null>;
   /** What the triage of a REVISION reads: the latest local run with its TCs, the AC count, the UAT QA comment. */
   triageEvidence?(bug: BugTicket): Promise<RevisionEvidence | null>;
   /** The newest local QA run of the ticket by run name. */
@@ -103,6 +105,10 @@ const UAT_READY_KINDS = new Set(['qa.run-finished', 'github.merged', 'github.tea
 const RELEASE_KINDS = new Set(['github.merged', 'github.teammate-pr', 'jira.status-changed', 'jira.moved']);
 const REPORTED_OPS = new Set<DuetOp['type']>(['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping']);
 const REPORT_COLUMNS = ['Tiket', 'Aksi', 'Hasil'];
+const REPORT_TITLE = 'Yang gw jalanin:';
+const REPORT_REPEAT_MS = 10 * 60_000;
+const RESULT_WORD: Record<string, string> = { queued: 'antre', held: 'ditahan', running: 'jalan', done: 'beres', failed: 'gagal', asked: 'ditanya ke lo', refused: 'ditolak', dropped: 'dibatalin' };
+const resultWord = (state: string) => RESULT_WORD[state] ?? state;
 const PROOF_TTL_MS = 3 * 24 * 3600_000;
 const short = (key: string | null) => key ?? '-';
 const statusDid = (key: string, target: string) => `Queued status ${key} to ${target}`;
@@ -131,7 +137,8 @@ export function nonCodeBlocks(run: RunnerQaRun): string[] | null {
 /** An ask not tied to one ticket whose choices name more than one ticket: it asks which work goes first. */
 export const asksWorkOrder = (op: { ticketKey?: string | null; question: string; choices: string[] }) =>
   !op.ticketKey && new Set(`${op.question}\n${op.choices.join('\n')}`.toUpperCase().match(/\b[A-Z][A-Z0-9]+-\d+\b/g) ?? []).size > 1;
-export const mergeLabel = (op: { ticketKey: string; prs: string[] }) => `Merge ${op.ticketKey}: ${op.prs.map((url) => `${(prSide(url) ?? 'PR').toUpperCase()} #${pullNumber(url)}`).join(', ')}`;
+const prSides = (prs: string[]) => prs.map((url) => (prSide(url) ?? 'PR').toUpperCase()).join(' + ');
+export const mergeLabel = (op: { ticketKey: string; prs: string[] }, base: string | null = null) => `Merge ${op.ticketKey}${base ? ` ke ${base}` : ''} (${prSides(op.prs)})`;
 
 export function readActions(raw: string | null): DuetSayAction[] {
   if (!raw) return [];
@@ -158,6 +165,7 @@ export class DuetRunner {
   private proposing = false;
   private docsProposing = false;
   private flowing = false;
+  private lastReport: { signature: string; at: number } | null = null;
   private idleTimer: unknown = null;
   private remindAskedAt: number | null = null;
   private healthSaid: string | null = null;
@@ -192,7 +200,7 @@ export class DuetRunner {
     if (used >= MAX_TURNS_PER_DAY) {
       if (this.capSaid !== day) {
         this.capSaid = day;
-        await this.say(`Duet reached ${MAX_TURNS_PER_DAY} turns today and waits until tomorrow.`, 'need-you');
+        await this.say(`Duet berhenti sampai besok: jatah ${MAX_TURNS_PER_DAY} turn hari ini habis.`, 'info');
       }
       return false;
     }
@@ -578,7 +586,17 @@ export class DuetRunner {
     };
     const rows = done.slice(0, 20).map((item) => [short('ticketKey' in item.op ? item.op.ticketKey : null), label(item.op), item.op.type === 'qa' && item.state === 'done' ? 'masuk antrean QA' : item.state]);
     const undo = done.map((item, index) => this.undoFor(item.op, item.state, item.jobId, index)).filter((item): item is DuetSayAction => !!item).slice(0, 4);
-    await this.say('Udah gw kerjain:', 'info', undo, null, null, { columns: REPORT_COLUMNS, rows });
+    await this.sayReport(rows, undo);
+  }
+
+  /** The table of what ran, in words the developer reads; the same table again within ten minutes and without Undo is not sent. */
+  private async sayReport(rows: string[][], undo: DuetSayAction[]): Promise<void> {
+    const shown = rows.map(([key, action, state]) => [key, action, resultWord(state)]);
+    const signature = shown.map(([key, action, state]) => `${key}|${action.replace(/\s*\(.*\)$/, '')}|${state}`).join('\n');
+    const now = this.deps.now().getTime();
+    if (!undo.length && this.lastReport?.signature === signature && now - this.lastReport.at < REPORT_REPEAT_MS) return;
+    this.lastReport = { signature, at: now };
+    await this.say(REPORT_TITLE, 'info', undo, null, null, { columns: REPORT_COLUMNS, rows: shown });
   }
 
   /** A merge or status event of a ticket some plan item waits on: re-reads the board, frees what is safe and says so (E8). */
@@ -630,7 +648,7 @@ export class DuetRunner {
       await this.moveRfp(read.tickets, rows);
       await this.proveEscalated(read.tickets, rows);
       await this.followUpReviews(read.tickets, rows);
-      if (rows.length) await this.say('Udah gw kerjain:', 'info', [], null, null, { columns: REPORT_COLUMNS, rows: rows.slice(0, 20) });
+      if (rows.length) await this.sayReport(rows.slice(0, 20), []);
     } finally {
       this.flowing = false;
     }
@@ -838,10 +856,21 @@ export class DuetRunner {
   }
 
   async askMerge(op: Extract<DuetOp, { type: 'merge' }>, why = '', override: string | null = null): Promise<void> {
-    await this.say(`${why}Merge ${op.ticketKey}? ${op.prs.join(' ')}`, 'need-you', [
-      { id: 'merge', label: mergeLabel(op), primary: true, op },
+    const base = await this.mergeBase(op.prs);
+    const links = op.prs.map((url) => `[${(prSide(url) ?? 'PR').toUpperCase()}](${url})`).join(' · ');
+    await this.say(`${why}Merge ${op.ticketKey}${base ? ` ke ${base}` : ''}? PR: ${links}`, 'need-you', [
+      { id: 'merge', label: mergeLabel(op, base), primary: true, op },
       { id: 'later', label: 'Later', primary: false },
     ], op.ticketKey, override);
+  }
+
+  /** Where the pull requests merge into, as one name when they agree; null when GitHub cannot say. */
+  private async mergeBase(prs: string[]): Promise<string | null> {
+    const read = this.deps.prBase;
+    if (!read || !prs.length) return null;
+    const bases = await Promise.all(prs.map((url) => read(url).catch(() => null)));
+    const known = [...new Set(bases.filter((base): base is string => !!base))];
+    return known.length ? known.join(' / ') : null;
   }
 
   /** A GUESS change Duet found a source for: the developer confirms it before it reaches the ticket. */
@@ -1019,7 +1048,7 @@ export class DuetRunner {
         if (action && undo.length < 4) undo.push(action);
       }
       const acted = rows.filter((row) => row.kind !== 'not-ready').length;
-      await this.say(acted ? 'Udah gw kerjain (UAT MERGED):' : 'Tiket UAT MERGED, belum ada yang siap:', 'info', undo, null, null, { columns: ['Tiket', 'Aksi', 'Alasan', 'Status'], rows: table.slice(0, 20) });
+      await this.say(acted ? 'Yang gw jalanin (UAT MERGED):' : 'Tiket UAT MERGED, belum ada yang siap:', 'info', undo, null, null, { columns: ['Tiket', 'Aksi', 'Alasan', 'Status'], rows: table.slice(0, 20) });
       const count = (kind: UatReadyRow['kind']) => rows.filter((row) => row.kind === kind).length;
       await this.record('UAT MERGED tickets', 'Moved ready tickets and reran stale QA', `${count('ready')} ready, ${count('rerun')} rerun QA, ${count('not-ready')} not ready`);
       return true;

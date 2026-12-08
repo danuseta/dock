@@ -549,6 +549,10 @@ export const duetRunner = new DuetRunner({
   saveDocsSync: (signature) => storage.upsertCache(SOURCES_CACHE, DOCS_SYNC_KEY, signature, 0),
   board,
   labels: (key) => jiraAPI.labelsNow(key),
+  prBase: async (url) => {
+    const pull = parsePull(url);
+    return pull ? (await github.pullState(pull.owner, pull.repo, pull.number)).base || null : null;
+  },
   triageEvidence,
   latestRun: (key) => latestQaRun(key),
   health,
