@@ -173,6 +173,7 @@ export const conductorGates = new ConductorGates({
   isDocsPath: (file) => isDocsPath(file),
   me: () => github.viewerLogin(),
   labels: (key) => jira.labelsNow(key),
+  statusNow: (key) => jira.statusNow(key),
 });
 
 export const conductor = new Conductor({
