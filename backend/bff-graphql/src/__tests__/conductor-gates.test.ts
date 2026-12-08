@@ -20,7 +20,7 @@ const run = (over: Partial<QaRun> = {}): QaRun => ({
   passed: 5, failed: 0, blocked: 0, error: null, startedAt: '2026-12-02T04:00:00.000Z', updatedAt: null, finishedAt: null, ...over,
 });
 
-function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; live?: Record<string, Partial<PullLive>>; signal?: Record<string, PullRequestSignal>; conflict?: string[]; blockers?: string[]; impact?: ImpactResult; latest?: QaRun | null; deployed?: boolean; complete?: boolean; tested?: { be: string | null; fe: string | null }; lacks?: string[]; compares?: string[]; docs?: Record<string, Partial<DocsPull>>; files?: Record<string, string[] | null>; me?: string; labels?: string[] | null } = {}) {
+function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; live?: Record<string, Partial<PullLive>>; signal?: Record<string, PullRequestSignal>; conflict?: string[]; blockers?: string[]; impact?: ImpactResult; latest?: QaRun | null; deployed?: boolean; complete?: boolean; tested?: { be: string | null; fe: string | null }; lacks?: string[]; compares?: string[]; docs?: Record<string, Partial<DocsPull>>; files?: Record<string, string[] | null>; me?: string; labels?: string[] | null; status?: string | null } = {}) {
   const pulls = over.pulls ?? { 'QRD-1': [ticketPull(BE, 'open'), ticketPull(FE, 'open')] };
   const deps: ConductorGatesDeps = {
     ticketPulls: async (key) => ({ prs: pulls[key] ?? [], complete: over.complete ?? true }),
@@ -54,6 +54,7 @@ function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; 
     isDocsPath: (file) => isDocsPath(file),
     me: async () => over.me ?? 'DanuSeta',
     ...(over.labels !== undefined ? { labels: async () => { if (!over.labels) throw new Error('Jira down'); return over.labels; } } : {}),
+    ...(over.status !== undefined ? { statusNow: async () => { if (!over.status) throw new Error('Jira down'); return over.status; } } : {}),
   };
   return new ConductorGates(deps);
 }
@@ -138,6 +139,17 @@ test('status gate: UAT CHECK needs a finished LOLOS run that started after the l
   assert.strictEqual((await world({ pulls: merged, latest: null }).statusGate('QRD-1', 'UAT CHECK')).reason, 'no QA run');
   assert.match((await world({ pulls: merged, deployed: false }).statusGate('QRD-1', 'UAT CHECK')).reason!, /^not deployed to UAT/);
   assert.deepStrictEqual(await world({ pulls: merged, deployed: false }).statusGate('QRD-1', 'Ready for Production'), { ok: true, reason: null }, 'RFP does not wait on the UAT deploy');
+});
+
+test('status gate: UAT CHECK only from UAT MERGED or UAT BUG; a ticket past UAT CHECK is never pulled back', async () => {
+  const merged = { 'QRD-1': [ticketPull(BE, 'merged'), ticketPull(FE, 'merged')] };
+  assert.deepStrictEqual(await world({ pulls: merged, status: 'UAT MERGED' }).statusGate('QRD-1', 'UAT CHECK'), { ok: true, reason: null });
+  assert.deepStrictEqual(await world({ pulls: merged, status: 'UAT BUG / Improvement' }).statusGate('QRD-1', 'UAT CHECK'), { ok: true, reason: null });
+  assert.strictEqual((await world({ pulls: merged, status: 'UAT TESTED' }).statusGate('QRD-1', 'UAT CHECK')).reason, 'QRD-1 is in UAT TESTED: Duet moves to UAT CHECK only from UAT MERGED or UAT BUG / Improvement');
+  assert.strictEqual((await world({ pulls: merged, status: 'ReadyForProduction' }).statusGate('QRD-1', 'UAT CHECK')).ok, false);
+  assert.strictEqual((await world({ pulls: merged, status: 'UAT CHECK' }).statusGate('QRD-1', 'UAT CHECK')).ok, false, 'already in UAT CHECK: no move, no label clean-up');
+  assert.strictEqual((await world({ pulls: merged, status: null }).statusGate('QRD-1', 'UAT CHECK')).reason, 'the status of QRD-1 could not be read: a move to UAT CHECK needs it');
+  assert.deepStrictEqual(await world({ pulls: merged, status: 'UAT TESTED' }).statusGate('QRD-1', 'Ready for Production'), { ok: true, reason: null }, 'RFP is not limited by this rule');
 });
 
 test('status gate: the commits the QA run tested must contain every merged pull request of the ticket', async () => {

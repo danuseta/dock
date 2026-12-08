@@ -36,6 +36,8 @@ export interface ConductorGatesDeps {
   me(): Promise<string>;
   /** The ticket's Jira labels now; a move back to UAT MERGED needs them. */
   labels?(key: string): Promise<string[]>;
+  /** The ticket's Jira status now; a move to UAT CHECK needs it, so a ticket past UAT CHECK is never pulled back. */
+  statusNow?(key: string): Promise<string | null>;
 }
 
 export interface DocsPull extends PullLive { author: string; title: string; reviewers: string[]; mergeable: boolean | null }
@@ -54,6 +56,8 @@ export const passesForUatCheck = (run: { verdict: string | null; failed: number;
 };
 /** The UAT QA bot's label for a ticket that waits on another one: it stays in UAT CHECK. */
 export const QA_WAIT_DEPENDENCY = 'QA-WAIT-DEPENDENCY';
+/** The Jira statuses Duet may move a ticket to UAT CHECK from; UAT TESTED and later are never moved back. */
+const UAT_CHECK_FROM = ['UAT MERGED', 'UAT BUG / Improvement'];
 /** The QA result labels a move to UAT CHECK clears, so UAT QA tests the ticket again. */
 export const qaResultLabels = (labels: string[]) => labels.filter((label) => label.startsWith('QA-'));
 const PULL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#]|$)/;
@@ -241,6 +245,11 @@ export class ConductorGates {
       if (open) return { ok: false, reason: `${label(open, prSide(open.url))} is not merged` };
       if (!counted.some((pr) => pr.status === 'merged')) return { ok: false, reason: 'no merged pull request' };
       return { ok: true, reason: null };
+    }
+    if (status === 'UAT CHECK' && this.deps.statusNow) {
+      const now = await this.deps.statusNow(key).catch(() => null);
+      if (!now) return { ok: false, reason: `the status of ${key} could not be read: a move to UAT CHECK needs it` };
+      if (!UAT_CHECK_FROM.some((from) => from.toLowerCase() === now.trim().toLowerCase())) return { ok: false, reason: `${key} is in ${now}: Duet moves to UAT CHECK only from ${UAT_CHECK_FROM.join(' or ')}` };
     }
     const run = this.deps.latestRun(key);
     if (!run) return { ok: false, reason: 'no QA run' };
