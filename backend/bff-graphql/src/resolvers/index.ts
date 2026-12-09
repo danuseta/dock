@@ -49,6 +49,7 @@ import { importLessons } from '../integrations/lessons-import';
 import { blackboard } from '../integrations/blackboard';
 import { autoReview, listedAutoReviews } from '../integrations/auto-review-live';
 import { PERSONALITIES_KEY, readPersonalities } from '../integrations/auto-review';
+import { logStage, ticketLogEntries } from '../integrations/ticket-log';
 import { installedSkills } from '../integrations/installed-skills';
 import { reviewFindings } from '../integrations/review-findings-live';
 import { labelOrder, orderOf, orderSourceOf } from '../integrations/orchestrator-cron';
@@ -718,6 +719,17 @@ export const resolvers = {
     orchestration: async (_: unknown, { key }: { key: string }) => {
       const [run] = ownRuns([await orchestratorService.get(key)].filter(isPresent));
       return run ?? null;
+    },
+    ticketLog: async (_: unknown, { key }: { key: string }) => {
+      const [run] = ownRuns([await orchestratorService.get(key)].filter(isPresent));
+      if (!run) return null;
+      const [events, tools, reviews, rounds] = await Promise.all([
+        storageService.getOrchestratorEvents(run.key),
+        storageService.getOrchestratorToolEvents(run.key, 0),
+        storageService.getTicketAutoReviews(run.key),
+        storageService.roundsForTicket(run.key),
+      ]);
+      return { key: run.key, stage: logStage(run.stage), entries: ticketLogEntries({ events, tools, run, reviews, rounds, qa: latestQaRun(run.key) }) };
     },
     ingestTokens: async () => orchestratorService.tokens(),
     doctorReports: async () => doctorReports.list(),
@@ -1503,7 +1515,7 @@ export const resolvers = {
 export const protectedQueries = [
   'kamus',
   'dashboard', 'ticketPullRequests', 'ticketDetail', 'ticketRelationGroup', 'needsAttention', 'githubQuota', 'discordThreads', 'ticketChanges', 'pullFilePatch', 'pullFileLines', 'autoReviews', 'installedSkills', 'reviewRoundsForTicket', 'claudeAccounts', 'qaLocal', 'qaLocalRuns', 'deployGate', 'jiraProjects', 'githubRepos', 'quickLinks', 'calendarEvents', 'monitors',
-  'dockerRuntime', 'dockerContainerLogs', 'orchestrations', 'orchestration', 'ingestTokens', 'elevenLabsKeys', 'elevenLabsQuota', 'devServers', 'devServerLog', 'demoVideos', 'demoStorage',
+  'dockerRuntime', 'dockerContainerLogs', 'orchestrations', 'orchestration', 'ticketLog', 'ingestTokens', 'elevenLabsKeys', 'elevenLabsQuota', 'devServers', 'devServerLog', 'demoVideos', 'demoStorage',
   'chatSessions', 'chatSession', 'chatSessionStates', 'chatMessages', 'chatActivity', 'chatSessionWorkers', 'chatActivityDetail', 'chatSearch', 'chatBridge', 'chatMachines', 'chatStatus', 'chatBalloons',
   'chatCommands', 'chatMachineOptions', 'doctorReports', 'claudeUsage', 'claudeSessionUsage', 'claudeTicketUsage', 'agentLooks', 'libraryAgents', 'libraryAgent', 'librarySkillFiles', 'librarySkillFile', 'kitMergeReports', 'kitConflictFile', 'guildMasterLog', 'guildMasterParty',
   'sprintList', 'sprintDashboard', 'sprintTrend', 'sprintDashboardSettings', 'sprintIssueEvents', 'orchestratorCronSettings', 'orchestratorCronStatus', 'pushPublicKey', 'ownerName',

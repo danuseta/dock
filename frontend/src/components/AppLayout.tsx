@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, BookOpen, Bot, Box, Bug, CalendarDays, CalendarRange, ClipboardList, ChevronLeft, ChevronRight, FlaskConical, History, Home as HomeIcon, LayoutDashboard, ListChecks, MessagesSquare, MoreHorizontal, Settings as SettingsIcon, Sparkles, Clapperboard, FolderTree } from 'lucide-react';
+import { Activity, BookOpen, Bot, Box, Bug, CalendarDays, CalendarRange, ClipboardList, ChevronLeft, ChevronRight, FlaskConical, History, Home as HomeIcon, LayoutDashboard, ListChecks, MessagesSquare, MoreHorizontal, Settings as SettingsIcon, Sparkles, Clapperboard, FolderTree, ScrollText } from 'lucide-react';
 import { useQuery } from '@apollo/client';
 import { GET_DISCORD_THREADS, GET_DUET_STATUS, GET_NEEDS_ATTENTION, GET_OWNER_QUESTIONS } from '../graphql/queries';
 import { ticketAttention, ticketQuestions } from '../lib/attention';
@@ -94,6 +94,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ currentPath, onNavigate, u
     { path: '/monitoring', label: 'Monitoring', icon: Activity, badge: 0, group: 'System' },
     { path: '/docker', label: 'Docker Services', icon: Box, badge: 0, group: 'System' },
     { path: '/workspace', label: 'Workspace', icon: FolderTree, badge: 0, group: 'System' },
+    { path: '/logs', label: 'Logs', icon: ScrollText, badge: 0, group: 'System' },
     { path: '/settings', label: 'System Settings', icon: SettingsIcon, badge: 0, group: 'System' },
   ].filter((item) => hasPage(mode, item.path));
 

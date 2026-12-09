@@ -1762,6 +1762,20 @@ export const typeDefs = gql`
     kind: String
   }
 
+  "One line of the Logs page, from what DOCK already records: the ledger and the session stream."
+  type TicketLogEntry {
+    at: String!
+    stage: String!
+    text: String!
+    source: String!
+  }
+
+  type TicketLog {
+    key: String!
+    stage: String!
+    entries: [TicketLogEntry!]!
+  }
+
   type GuildMasterProposal {
     summary: String!
     diff: String!
@@ -3253,6 +3267,7 @@ export const typeDefs = gql`
     dockerContainerLogs(id: ID!, tail: Int = 100): String!
     orchestrations: [Orchestration!]!
     orchestration(key: String!): Orchestration
+    ticketLog(key: String!): TicketLog
     ingestTokens: [IngestToken!]!
     doctorReports: [DoctorReport!]!
     claudeUsage(from: String!, to: String!): ClaudeUsage!

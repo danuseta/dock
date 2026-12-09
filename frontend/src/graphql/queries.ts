@@ -2167,3 +2167,15 @@ export const GET_CONDUCTOR_STATUS = gql`
     }
   }
 `;
+
+export const GET_LOG_TICKETS = gql`
+  query GetLogTickets {
+    orchestrations { key title stage updatedAt }
+  }
+`;
+
+export const GET_TICKET_LOG = gql`
+  query GetTicketLog($key: String!) {
+    ticketLog(key: $key) { key stage entries { at stage text source } }
+  }
+`;
