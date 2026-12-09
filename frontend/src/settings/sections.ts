@@ -40,6 +40,8 @@ export interface SavedSettings {
   prTagEnabled?: boolean | null;
   prTagTemplate?: string | null;
   prTagRole?: string | null;
+  forumTagsEnabled?: boolean | null;
+  forumDoneTagEnabled?: boolean | null;
   hasDiscordBotToken?: boolean | null;
   discordManagedToken?: boolean | null;
   discordManagedGuild?: string | null;
@@ -126,7 +128,7 @@ const SECTION_FIELDS: Record<SectionId, string[]> = {
   claude: ['Accounts', 'Switch account', 'Refresh usage'],
   jira: ['Domain URL', 'User email', 'API token', 'Projects on the board', 'Parent page id', 'Planner', 'Sprint contract'],
   github: ['Personal access token', 'Monitored repositories'],
-  discord: ['Webhook URL', 'Bot token', 'Server id', 'Your Discord user id'],
+  discord: ['Webhook URL', 'Bot token', 'Server id', 'Your Discord user id', 'Forum tags', 'Tag the forum post', 'Your name tag', 'Add done after the merge'],
   calendar: ['Client ID', 'Client secret', 'Calendar ID'],
   machines: ['Ingest tokens', 'Create token', 'Kit setup'],
   review: ['Review when I say on it', 'LGTM when the review is clean', 'Send review findings to the Task session', 'Post the review to the thread', 'Reply after a fix', 'Remind reviewers', 'Re-review new commits without DOCK-FIX', 'Post delay', 'Re-review wait', 'Max rounds', 'Stop word'],
@@ -183,6 +185,8 @@ export function savedValues(settings: SavedSettings): Record<DraftSectionId, Sec
       discordBotToken: '',
       discordGuildId: settings.discordGuildId || '',
       discordUserId: settings.discordUserId || '',
+      forumTagsEnabled: String(settings.forumTagsEnabled !== false),
+      forumDoneTagEnabled: String(settings.forumDoneTagEnabled !== false),
     },
     review: {
       autoReviewOnIt: String(Boolean(settings.autoReviewOnIt)),

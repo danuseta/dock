@@ -270,6 +270,12 @@ export const GET_OWNER_NAME = gql`
   }
 `;
 
+export const GET_FORUM_TAG_STATUS = gql`
+  query GetForumTagStatus {
+    forumTagStatus { name nameTag read doneRefusedAt }
+  }
+`;
+
 export const GET_GITHUB_QUOTA = gql`
   query GetGithubQuota {
     githubQuota { limited remaining resetAt }
@@ -328,6 +334,8 @@ export const GET_SETTINGS = gql`
       prTagEnabled
       prTagTemplate
       prTagRole
+      forumTagsEnabled
+      forumDoneTagEnabled
       hasGoogleClientSecret
       googleCalendarConnected
       googleCalendarError

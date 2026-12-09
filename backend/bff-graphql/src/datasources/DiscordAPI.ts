@@ -14,7 +14,7 @@ export class DiscordAPI {
       const threadId = await this.discordService.sendSummary(
         { ticket: payload.ticket, relatedTickets: payload.relatedTickets, prs: payload.prs, demoUrl: payload.demoUrl },
         payload.webhookUrl,
-        { customMessage: payload.customMessage, messageTemplate: payload.messageTemplate, threadId: payload.threadId, threadName: payload.threadName },
+        { customMessage: payload.customMessage, messageTemplate: payload.messageTemplate, threadId: payload.threadId, threadName: payload.threadName, appliedTags: payload.appliedTags },
       );
       return { threadId: threadId || undefined };
     } catch (error) {

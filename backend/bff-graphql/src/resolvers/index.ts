@@ -79,6 +79,7 @@ import { conductor } from '../integrations/conductor-live';
 import { duetService } from '../integrations/duet-live';
 import { createDuetResolvers, withDuetEntry } from './duet';
 import { buildIssueBody, currentBuild, dockIssueError, draftUrl, issueEnvironment, issueTitle, issuesRepo, reporterName, type IssueDraft } from '../integrations/dock-issues';
+import { forumTags } from '../integrations/forum-tags-live';
 import { ChangesInputError } from '../integrations/pull-changes';
 import { pullChangesService } from '../integrations/pull-changes-live';
 import { judgeQueue } from '../integrations/judge-live';
@@ -548,6 +549,7 @@ export const resolvers = {
       return workspaceFiles.file(path).catch(workspaceFilesError);
     },
     ownerName: () => reporterName(),
+    forumTagStatus: () => forumTags.status(),
     ticketPullRequests: async (_: any, { keys }: { keys: string[] }) => {
       const wanted = [...new Set(keys)].slice(0, 10);
       const tickets = await jiraAPI.getTickets();
@@ -1498,7 +1500,7 @@ export const protectedQueries = [
   'dockerRuntime', 'dockerContainerLogs', 'orchestrations', 'orchestration', 'ingestTokens', 'elevenLabsKeys', 'elevenLabsQuota', 'devServers', 'devServerLog', 'demoVideos', 'demoStorage',
   'chatSessions', 'chatSession', 'chatSessionStates', 'chatMessages', 'chatActivity', 'chatSessionWorkers', 'chatActivityDetail', 'chatSearch', 'chatBridge', 'chatMachines', 'chatStatus', 'chatBalloons',
   'chatCommands', 'chatMachineOptions', 'doctorReports', 'claudeUsage', 'claudeSessionUsage', 'claudeTicketUsage', 'agentLooks', 'libraryAgents', 'libraryAgent', 'librarySkillFiles', 'librarySkillFile', 'kitMergeReports', 'kitConflictFile', 'guildMasterLog', 'guildMasterParty',
-  'sprintList', 'sprintDashboard', 'sprintTrend', 'sprintDashboardSettings', 'sprintIssueEvents', 'orchestratorCronSettings', 'orchestratorCronStatus', 'pushPublicKey', 'ownerName',
+  'sprintList', 'sprintDashboard', 'sprintTrend', 'sprintDashboardSettings', 'sprintIssueEvents', 'orchestratorCronSettings', 'orchestratorCronStatus', 'pushPublicKey', 'ownerName', 'forumTagStatus',
   'dockBuild', 'dockIssues', 'dockIssue', 'dockIssueDraftUrl', 'workspaceDir', 'workspaceFile', 'runThinking', 'runThinkingRaw', 'retro', 'sprintPlan',
   'planningSprints', 'sprintDraft', 'sprintDraftVisuals', 'planningChatPrompt', 'sprintPlanSignal', 'planningFlow', 'planningSplitPage', 'previewSprintDraftPublish', 'sprintDrift', 'acIncoming', 'ticketSummary', 'ticketReadiness',
   'checkpoints', 'sousFlow', 'ticketSousFlow', 'sousFlowPrompt', 'opsRules', 'sprintStart', 'workspaceResources', 'qaQueue', 'qaQueuePosition', 'worktrees',

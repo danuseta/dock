@@ -236,6 +236,10 @@ export const typeDefs = gql`
     prTagTemplate: String!
     "The Discord role the reviewer tag pings."
     prTagRole: String!
+    "Whether DOCK puts the reviewer count, priority and name tags on the forum post it opens."
+    forumTagsEnabled: Boolean!
+    "Whether DOCK adds the done tag to the forum post after it merges the pull request."
+    forumDoneTagEnabled: Boolean!
     hasDiscordBotToken: Boolean!
     "True when the bot token comes from the workspace template, not from these settings."
     discordManagedToken: Boolean!
@@ -2829,6 +2833,8 @@ export const typeDefs = gql`
     prTagEnabled: String
     prTagTemplate: String
     prTagRole: String
+    forumTagsEnabled: String
+    forumDoneTagEnabled: String
     discordBotToken: String
     discordGuildId: String
     discordUserId: String
@@ -3202,11 +3208,24 @@ export const typeDefs = gql`
     text: String
   }
 
+  type ForumTagStatus {
+    "The owner name DOCK looks for among the forum tags."
+    name: String!
+    "The forum tag that matches the owner's name; null when the forum has none."
+    nameTag: String
+    "False when the bot could not read the forum's tags."
+    read: Boolean!
+    "When Discord last refused the done tag; null when it was not refused."
+    doneRefusedAt: String
+  }
+
   type Query {
     kamus: Kamus!
     authStatus: AuthStatus!
     dockMode: String!
     ownerName: String!
+    "The forum tags of the pull request forum DOCK posts to, read with the bot."
+    forumTagStatus: ForumTagStatus!
     dashboard: [TicketGroup!]!
     ticketDetail(key: String!): Ticket
     """The planning agent's summary of the ticket; null when none was written."""

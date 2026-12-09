@@ -329,6 +329,7 @@ export class JiraService {
       storyPoints: typeof storyPointValue === 'number' && !Number.isNaN(storyPointValue) ? storyPointValue : null,
       parentKey: typeof fields.parent?.key === 'string' ? fields.parent.key : null,
       issueType: typeof fields.issuetype?.name === 'string' ? fields.issuetype.name : null,
+      priority: typeof fields.priority?.name === 'string' ? fields.priority.name : null,
       links: blockLinks(fields.issuelinks),
       pairLinks: testLinks(fields.issuelinks),
       labels: Array.isArray(fields.labels)

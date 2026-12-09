@@ -164,6 +164,12 @@ const DiscordPage: React.FC<DiscordPageProps> = ({ onTicketClick, onNavigate }) 
   );
 };
 
+const ForumTagList: React.FC<{ tags: string[] }> = ({ tags }) => (
+  <span className="flex flex-none items-center gap-1" aria-label="Forum tags">
+    {tags.map((tag) => <span key={tag} className="rounded-[2px] border border-border bg-surface-1 px-1 font-mono text-[0.6rem] leading-4 whitespace-nowrap text-secondary-foreground">{tag}</span>)}
+  </span>
+);
+
 /** One thread in the list: who opened it, the title, one chip with why, and when. */
 const ThreadRow: React.FC<{ row: DiscordThread; now: Date; selected: boolean; onOpen: () => void }> = ({ row, now, selected, onOpen }) => {
   const fresh = needsYou(row) && !row.older;
@@ -176,7 +182,7 @@ const ThreadRow: React.FC<{ row: DiscordThread; now: Date; selected: boolean; on
       </span>
       <span className="min-w-0">
         <strong className={cn('block truncate text-[0.8rem] max-[760px]:line-clamp-2 max-[760px]:whitespace-normal', fresh ? 'font-semibold' : 'font-medium')}><Title text={row.title} /></strong>
-        <small className="mt-1 flex min-w-0 items-center gap-1.5 text-[0.68rem] text-muted-foreground max-[760px]:text-xs"><ProgressChip progress={progressOf(row)} />{row.kind === 'pr' && <Slots thread={row} />}{row.reviewing && <ReviewingChip />}<span className="truncate">{row.why}</span></small>
+        <small className="mt-1 flex min-w-0 items-center gap-1.5 text-[0.68rem] text-muted-foreground max-[760px]:text-xs"><ProgressChip progress={progressOf(row)} />{row.kind === 'pr' && <Slots thread={row} />}{row.tags.length > 0 && <ForumTagList tags={row.tags} />}{row.reviewing && <ReviewingChip />}<span className="truncate">{row.why}</span></small>
       </span>
       <span className="text-right">
         <time className="block font-mono text-[0.62rem] text-secondary-foreground max-[760px]:text-xs">{ago(row.lastActivity, now)}</time>
@@ -362,7 +368,7 @@ const ThreadPane: React.FC<{ thread: DiscordThread; picked: boolean; focusMessag
     ['Opened', wib(thread.createdAt)],
     ['Opened by', thread.createdBy ?? 'Unknown'],
     ['Kind', kindLabel(thread.kind)],
-    ['Tags', thread.tags.length ? thread.tags.join(', ') : 'None'],
+    ['Tags', thread.tags.length ? <ForumTagList tags={thread.tags} /> : 'None'],
     ['Ticket', thread.tickets.length ? thread.tickets.map((item) => <span key={item.key} className="mr-2"><span className="font-mono text-accent">{item.key}</span>{item.status ? ` · ${item.status}` : ''}{item.assignee ? ` · ${item.assignee}` : ''}</span>) : 'None in the title or tags'],
     ['Sprint', thread.tickets.find((item) => item.sprint)?.sprint ?? 'None'],
     ['Pull request', pr ? <span className="flex items-center gap-2"><a href={pr} target="_blank" rel="noreferrer" className="truncate text-foreground hover:underline">{pr.replace('https://github.com/', '')}</a>{ticket && <button type="button" onClick={() => onNavigate(changesHref(ticket.key, pr, 'discord'))} className="flex-none border-0 bg-transparent p-0 font-semibold text-accent hover:underline">Changes</button>}</span> : '—'],
