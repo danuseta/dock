@@ -207,6 +207,8 @@ export class StorageAPI {
       prTagEnabled: settings.prTagEnabled !== 'false',
       prTagTemplate: settings.prTagTemplate || DEFAULT_PR_TAG_TEMPLATE,
       prTagRole: normalizePrTagRole(settings.prTagRole),
+      forumTagsEnabled: settings.forumTagsEnabled !== 'false',
+      forumDoneTagEnabled: settings.forumDoneTagEnabled !== 'false',
       hasDiscordBotToken: Boolean(settings.discordBotToken),
       discordManagedToken: !settings.discordBotToken && Boolean(workspaceDiscordSetting('discordBotToken')),
       discordManagedGuild: settings.discordGuildId ? null : workspaceDiscordSetting('discordGuildId'),
@@ -274,6 +276,9 @@ export class StorageAPI {
       if (input.prTagEnabled != null && input.prTagEnabled !== 'true' && input.prTagEnabled !== 'false') throw new Error('Invalid reviewer tag setting');
       if (input.prTagTemplate != null) normalizePrTagTemplate(String(input.prTagTemplate));
       if (input.prTagRole != null && (String(input.prTagRole).length > MAX_PR_TAG_ROLE_LENGTH || /[\r\n]/.test(String(input.prTagRole)))) throw new Error('Invalid reviewer role');
+      for (const key of ['forumTagsEnabled', 'forumDoneTagEnabled'] as const) {
+        if (input[key] != null && input[key] !== 'true' && input[key] !== 'false') throw new Error(`Invalid forum tag setting: ${key}`);
+      }
       for (const key of ['autoReviewOnIt', 'autoLgtm', 'reviewFindingsToTask', 'autoReviewPostDiscord', 'reviewFindingsAutoReply', 'reviewReReviewOnCommit', 'reviewOnItRetrigger', 'reviewReminder'] as const) {
         if (input[key] != null && input[key] !== 'true' && input[key] !== 'false') throw new Error(`Invalid auto review setting: ${key}`);
       }

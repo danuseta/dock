@@ -123,18 +123,19 @@ export class DiscordService {
   async sendSummary(
     payload: DiscordSummary,
     webhookUrl: string,
-    options: { customMessage?: string; messageTemplate?: string; threadId?: string; threadName?: string } = {},
+    options: { customMessage?: string; messageTemplate?: string; threadId?: string; threadName?: string; appliedTags?: string[] } = {},
     retryCount = 0,
     forumFallbackAttempted = false,
   ): Promise<string | undefined> {
     const message = options.customMessage?.trim() || formatDiscordMessage(payload, options.messageTemplate);
     if (message.length > MAX_DISCORD_MESSAGE_LENGTH) throw new Error('Discord message must not exceed 2000 characters');
     const targetUrl = webhookTarget(webhookUrl, options.threadId);
-    const body: { content: string; thread_name?: string; allowed_mentions: { parse: string[] } } = {
+    const body: { content: string; thread_name?: string; applied_tags?: string[]; allowed_mentions: { parse: string[] } } = {
       content: message,
       allowed_mentions: { parse: [] },
     };
     if (options.threadName?.trim() && !options.threadId?.trim()) body.thread_name = options.threadName.trim();
+    if (body.thread_name && options.appliedTags?.length) body.applied_tags = options.appliedTags;
 
     try {
       const response = await axios.post(targetUrl, body, { timeout: 10000 });
@@ -147,6 +148,9 @@ export class DiscordService {
         const retryAfter = Number.isFinite(header) ? header * 1000 : (2 ** retryCount) * 1000;
         await this.delay(retryAfter);
         return this.sendSummary(payload, webhookUrl, options, retryCount + 1, forumFallbackAttempted);
+      }
+      if (body.applied_tags && axios.isAxiosError(error) && error.response?.status === 400) {
+        return this.sendSummary(payload, webhookUrl, { ...options, appliedTags: undefined }, retryCount, forumFallbackAttempted);
       }
       if (axios.isAxiosError(error)
         && error.response?.status === 400

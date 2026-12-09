@@ -10,6 +10,7 @@ import { LIMITS_KEY, readLimits, type ConductorLimits } from './conductor-limits
 import { conductorStore, duetActive } from './conductor-store';
 import { deployGateFor } from './deploy-gate-live';
 import { isClosed } from './duet-plan';
+import { forumTags } from './forum-tags-live';
 import { impactCheck, pullChangedFiles } from './impact-check';
 import { isDocsPath, isDocsSyncPull } from './merge-state';
 import { STATUS_AFTER_MERGE_KEY, readStatusAfterMerge } from './ops-rules';
@@ -267,6 +268,7 @@ conductor.register('merge', async (job) => {
     await conductor.emitEvent({ source: 'Machine', kind: 'github.merged', ticketKey: key, summary: `Merged ${pull.repo} #${pull.number}`, dedupKey: `merged:${pull.url}` });
   }
   await conductor.enqueue({ kind: 'status', ticketKey: key, payload: { target: 'UAT MERGED' }, reason: `${key} merged` });
+  void forumTags.markDone(key);
   return { ok: true, result: merged.length ? `merged ${merged.join(', ')}` : 'every pull request was already merged' };
 });
 

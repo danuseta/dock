@@ -1,9 +1,11 @@
 import { GitHubAPI } from '../datasources/GitHubAPI';
+import { JiraAPI } from '../datasources/JiraAPI';
 import { StorageAPI } from '../datasources/StorageAPI';
 import { dockMode } from '../mode';
 import { StorageService } from '../storage/service';
 import { chatService } from './chat';
 import { DiscordService } from './discord';
+import { forumTags } from './forum-tags-live';
 import { JiraSprintClient, createJiraHttp } from './jira-sprint';
 import { lessonsFileFor } from './lessons-hook';
 import { UAT_BUG_FIX_KEY, readUatBugFix } from './ops-rules';
@@ -16,6 +18,7 @@ const storage = new StorageService();
 const storageAPI = new StorageAPI();
 const github = new GitHubAPI();
 const discord = new DiscordService();
+const jira = new JiraAPI();
 
 async function jiraClient(): Promise<JiraSprintClient> {
   const settings = await storage.getSettings();
@@ -31,9 +34,14 @@ export const uatBugFix = new UatBugFix({
   pullRequests: async (key) => (await github.getPullRequestsForTicket(key, { fresh: true }))
     .map((pr) => ({ url: pr.url, status: pr.status, repo: pr.repo, number: pr.number, headBranch: pr.headBranch })),
   post: async (threadName, content) => {
-    const webhookUrl = String((await storageAPI.getSettings()).discordWebhookUrl || '');
+    const settings = await storageAPI.getSettings();
+    const webhookUrl = String(settings.discordWebhookUrl || '');
     if (!webhookUrl) return false;
-    await discord.sendSummary({ ticket: { key: '', title: '', url: '' }, prs: [] }, webhookUrl, { customMessage: content, threadName });
+    const key = /\[([A-Z][A-Z0-9_]{1,31}-\d+)\]/.exec(threadName)?.[1];
+    const ticket = key ? await jira.getTicket(key).catch(() => null) : null;
+    const appliedTags = key ? await forumTags.postTags({ settings, tickets: [{ key, issueType: ticket?.issueType, priority: ticket?.priority }], uatFix: true }) : [];
+    const threadId = await discord.sendSummary({ ticket: { key: '', title: '', url: '' }, prs: [] }, webhookUrl, { customMessage: content, threadName, appliedTags });
+    if (key && threadId) await forumTags.posted([key], threadId);
     return true;
   },
   marker: async (key) => readUatBugMarker(await storage.getCache(CACHE, key).catch(() => null)),

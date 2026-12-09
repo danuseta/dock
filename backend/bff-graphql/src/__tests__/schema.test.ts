@@ -130,6 +130,7 @@ test('🛡️ [BFF GraphQL] Schema & Resolver Integrity Verification', async (t)
       'duetStatus',
       'elevenLabsKeys',
       'elevenLabsQuota',
+      'forumTagStatus',
       'githubQuota',
       'githubRepos',
       'guildMasterLog',
