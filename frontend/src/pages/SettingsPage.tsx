@@ -29,6 +29,7 @@ import { PlanningFlowSection } from '../settings/sections/PlanningFlowSection';
 import { JudgeSection } from '../settings/sections/JudgeSection';
 import { QaSection } from '../settings/sections/QaSection';
 import { SousFlowSection } from '../settings/sections/SousFlowSection';
+import { DuetSection } from '../settings/sections/DuetSection';
 import { ElevenLabsKeysSection } from '../components/ElevenLabsKeysSection';
 import { DemoStorageSection } from '../components/DemoStorageSection';
 import { PluginsSection } from '../settings/sections/PluginsSection';
@@ -220,6 +221,7 @@ const SettingsPage: React.FC = () => {
           {active === 'claude' && <ClaudeAccountSection />}
           {active === 'planflow' && <PlanningFlowSection />}
           {active === 'sousflow' && <SousFlowSection />}
+          {active === 'duet' && <DuetSection />}
           {active === 'judge' && <JudgeSection />}
           {active === 'qa' && <QaSection />}
         </main>

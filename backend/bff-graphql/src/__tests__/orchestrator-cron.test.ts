@@ -5,6 +5,7 @@ import {
   CronInputError, DEFAULT_CRON_SETTINGS, DUET_QUEUE_TEXT, FLOW_RULES_LEFT_OUT_LINE, MAX_RESUMES, START_PROMPT_MAX, fitStartPrompt, OrchestratorCron, PARKED_TEXT, RESUME_GAVE_UP_TEXT, START_FAILED_TEXT, candidates, hasAcceptanceCriteria, labelOrder, ticketHasAcceptanceCriteria, outsideWindow, parseCronSettings,
   OWNER_BUSY_TEXT, allMergedToDevelop, confirmedPrompt, dependencyState, isStackable, manualRefusal, stackLine, ownerReplyPrompt, resumePrompt, sousConfirmedPrompt, sousStartPrompt, startPrompt, wib, type CronDeps, type CronRun, type CronSettings, type CronTicket,
 } from '../integrations/orchestrator-cron';
+import { decideStart, holdDecision, type StartDecision } from '../integrations/duet-start';
 
 const AC = 'Context.\n\nAcceptance criteria\n\nReloading the page still shows Disconnected.\n\nA manually disabled channel keeps its status.';
 const ticket = (key: string, overrides: Partial<CronTicket> = {}): CronTicket => ({ key, title: `Title ${key}`, description: AC, status: 'To Do', sprintState: 'ACTIVE', labels: [], ...overrides });
@@ -106,6 +107,7 @@ interface Start {
   now?: Date;
   sousFlowLines?: (key: string) => Promise<string[]>;
   readinessLine?: (key: string) => Promise<string | null>;
+  startDecisions?: Map<string, StartDecision>;
 }
 
 type SessionState = 'queued' | 'running' | 'idle' | 'error';
@@ -194,6 +196,7 @@ function world(start: Start = {}) {
     push: async (message) => { state.pushes.push(message); },
     ...(start.sousFlowLines ? { sousFlowLines: start.sousFlowLines } : {}),
     ...(start.readinessLine ? { readinessLine: start.readinessLine } : {}),
+    ...(start.startDecisions ? { startDecisions: async () => start.startDecisions! } : {}),
   };
   const cron = new OrchestratorCron(deps);
   const byKey = (key: string) => state.sessions.filter((session) => session.ticketKey === key).at(-1)!;
@@ -1042,4 +1045,29 @@ test('D5: a build job from Duet starts the ticket Task session and moves it to I
   assert.match((await late.cron.startFromQueue('QRD-1')).reason, /outside work hours/);
   const disabled = world({ tickets: [ticket('QRD-1')], config: { enabled: false } });
   assert.deepStrictEqual(await disabled.cron.startFromQueue('QRD-1'), { state: 'held', reason: 'the cron is off in Settings', sessionId: null });
+});
+
+test('Can it start?: cron and a manual start read Duet\'s decision, and fall back to their own rule without one', async () => {
+  const at = '2026-10-14T01:00:00.000Z';
+  const tickets = [ticket('QRD-1'), ticket('QRD-2'), ticket('QRD-3'), ticket('QRD-9', { status: 'In Progress' }), ticket('QRD-8', { status: 'PR Review' })];
+  const dependencies = [{ ticketKey: 'QRD-2', dependsOnKey: 'QRD-9' }, { ticketKey: 'QRD-3', dependsOnKey: 'QRD-8' }];
+  const decisions = new Map<string, StartDecision>([
+    ['QRD-1', holdDecision('QRD-1', null, at)],
+    ['QRD-3', decideStart('QRD-3', { waitsOn: null, stackedOn: 'QRD-8', how: null }, at)],
+  ]);
+  const w = world({ tickets, dependencies, config: { engine: 'sous', blockedManual: 'tell' }, startDecisions: decisions });
+  assert.deepStrictEqual(await w.cron.startFromQueue('QRD-1'), { state: 'held', reason: 'QRD-1 waits on Duet', sessionId: null }, 'a hold stops a ticket the cron would start');
+  assert.deepStrictEqual(await w.cron.manualCheck('QRD-1'), { mode: 'tell', waitsOn: 'Duet', stackedOn: null });
+  assert.deepStrictEqual(await w.cron.startFromQueue('QRD-2'), { state: 'held', reason: 'QRD-2 waits on QRD-9', sessionId: null }, 'no decision: the cron rule as before');
+  assert.deepStrictEqual(await w.cron.manualCheck('QRD-2'), { mode: 'tell', waitsOn: 'QRD-9', stackedOn: null });
+  const stacked = await w.cron.startFromQueue('QRD-3');
+  assert.strictEqual(stacked.state, 'started');
+  assert.match(w.state.sent.at(-1)!.text, /Stack on QRD-8/);
+  assert.deepStrictEqual(await w.cron.manualCheck('QRD-3'), { mode: 'tell', waitsOn: null, stackedOn: 'QRD-8' });
+  const plain = world({ tickets, dependencies, config: { engine: 'sous' } });
+  assert.deepStrictEqual(await plain.cron.startChecks(['QRD-1', 'QRD-2', 'QRD-3']), new Map([
+    ['QRD-1', { waitsOn: null, stackedOn: null, how: null }],
+    ['QRD-2', { waitsOn: 'QRD-9', stackedOn: null, how: null }],
+    ['QRD-3', { waitsOn: null, stackedOn: 'QRD-8', how: null }],
+  ]), 'Duet decides from the rule the cron uses without decisions');
 });

@@ -24,6 +24,7 @@ import { webhookIdOf } from './review-findings';
 import { discordReader } from './discord-reader-live';
 import { threadService } from './discord-threads';
 import { reporterName } from './dock-issues';
+import { DUET_DAILY_KEY, agendaFrom, buildAgenda, readDuetDaily, validateDuetDaily, type Agenda, type DuetDaily } from './duet-agenda';
 import { DuetBus } from './duet-bus';
 import { DuetGuess, codePaths, stripHtml } from './duet-guess';
 import { GuessShows, guessLines, withoutAsked, type PendingGuesses } from './duet-guess-list';
@@ -39,12 +40,14 @@ import { DuetRunner, readActions, type RunnerBoard, type RunnerFacts } from './d
 import { DuetSenders, type SenderPr } from './duet-senders';
 import { DUET_MEMORY_KEY, DUET_SETTINGS_KEY, readDuetSettings, readMemory, validateDuetSettings, type DuetSettings } from './duet-settings';
 import { DuetSources, ownMessage } from './duet-sources';
+import { START_DECISIONS_KEY, decideStart, holdDecision, readStartDecisions, sameDecision, storedDecisions, type StartDecision } from './duet-start';
 import { duetStore, type DuetMessageRow } from './duet-store';
 import { UatReady, uatReadyFacts, type MergedPull, type UatReadyRow } from './duet-uat-ready';
 import { impactCheck, pullChangedFiles, recentImpactHits } from './impact-check';
 import { discordApiBase } from './mock-base';
 import { UAT_BUG_FIX_KEY, readUatBugFix } from './ops-rules';
 import { OrchestratorInputError, orchestratorService } from './orchestrator';
+import { orchestratorCron } from './orchestrator-cron-live';
 import { pushService } from './push';
 import { createJiraHttp, JiraSprintClient } from './jira-sprint';
 import { latestQaRun, qaDir, qaEnabled, qaTickets } from './qa-local-live';
@@ -421,6 +424,52 @@ async function board(): Promise<RunnerBoard | null> {
   return { tickets, sprint, deadline: await sprintDeadline(sprint) };
 }
 
+const AGENDA_KEY = 'agenda';
+const readDaily = async (): Promise<DuetDaily> => readDuetDaily(await setting(DUET_DAILY_KEY));
+const isAgenda = (value: unknown): value is Agenda => !!value && typeof value === 'object' && typeof (value as Agenda).date === 'string' && typeof (value as Agenda).text === 'string' && Array.isArray((value as Agenda).lines);
+
+async function lastAgenda(): Promise<Agenda | null> {
+  const value = await storage.getCache(SOURCES_CACHE, AGENDA_KEY).catch(() => null);
+  return isAgenda(value) ? value : null;
+}
+
+async function agendaToday(template: string): Promise<Agenda> {
+  const date = wibDay(new Date());
+  const [boardNow, threads, qaJobs, guesses] = await Promise.all([
+    board().catch(() => null),
+    threadService.stored().then((rows) => [...rows.values()].map((row) => ({ kind: row.kind, state: row.state, title: row.title, url: row.url, tickets: row.tickets }))).catch(() => []),
+    conductorStore.listJobs({ kind: 'qa', states: ['queued', 'held', 'running'], limit: 20 }).then((jobs) => jobs.map((job) => ({ ticketKey: job.ticketKey, state: job.state }))).catch(() => []),
+    myTickets().then(pendingGuesses).then((list) => list.map((item) => ({ key: item.key, count: item.decisions.length }))).catch(() => []),
+  ]);
+  return buildAgenda(template, agendaFrom({ date, board: boardNow, threads, qaJobs, guesses }), date);
+}
+
+async function startDecisions(): Promise<Map<string, StartDecision>> {
+  return readStartDecisions(await storage.getCache(SOURCES_CACHE, START_DECISIONS_KEY).catch(() => null));
+}
+
+const saveStartDecisions = (decisions: Map<string, StartDecision>) => storage.upsertCache(SOURCES_CACHE, START_DECISIONS_KEY, storedDecisions(decisions), 0);
+
+/** Duet's "Can it start?" for each To Do ticket it has not decided, or whose answer changed; a developer's hold stays. */
+async function decideStarts(rows: Array<{ key: string; waitKeys: string[] }>): Promise<StartDecision[]> {
+  const decisions = await startDecisions();
+  const open = rows.filter((row) => decisions.get(row.key)?.by !== 'developer');
+  if (!open.length) return [];
+  const checks = await orchestratorCron.startChecks(open.map((row) => row.key));
+  const at = new Date().toISOString();
+  const changed: StartDecision[] = [];
+  for (const row of open) {
+    const check = checks.get(row.key);
+    if (!check) continue;
+    const next = decideStart(row.key, check, at, row.waitKeys);
+    if (sameDecision(decisions.get(row.key), next)) continue;
+    decisions.set(row.key, next);
+    changed.push(next);
+  }
+  if (changed.length) await saveStartDecisions(decisions);
+  return changed;
+}
+
 const acCount = (text: string | null | undefined) => {
   const numbers = [...String(text ?? '').matchAll(/\bAC[- ]?(\d{1,3})\b/gi)].map((match) => Number(match[1]));
   return numbers.length ? Math.max(...numbers) : null;
@@ -556,6 +605,12 @@ export const duetRunner = new DuetRunner({
   triageEvidence,
   latestRun: (key) => latestQaRun(key),
   health,
+  daily: readDaily,
+  agenda: (template) => agendaToday(template),
+  lastAgenda,
+  saveAgenda: (agenda) => storage.upsertCache(SOURCES_CACHE, AGENDA_KEY, agenda, 0),
+  startDecisions,
+  decideStarts,
   newId: () => randomUUID(),
   setTimer: (fn, ms) => setTimeout(fn, ms).unref(),
   clearTimer: (handle) => clearTimeout(handle as NodeJS.Timeout),
@@ -702,11 +757,18 @@ export interface DuetMessageView { id: string; role: string; level: string; text
 export interface DuetProgressView { date: string; sprint: string | null; deadline: string | null; total: number; done: number; running: number; todo: number; waiting: number; percent: number; tickets: Array<{ key: string; title: string; status: string | null; bucket: string; next: string; waitsOn: string[] }> }
 export interface DuetHealthView { ok: boolean; problems: string[] }
 export interface DuetActionView { id: string; at: string; source: string; saw: string; did: string; result: string; ticketKey: string | null }
+export interface DuetAgendaView extends Agenda { showOnHome: boolean }
+export interface DuetStartView { ticketKey: string; answer: string | null; reason: string | null; dependsOn: string | null; dependsOnStatus: string | null; by: string | null; at: string | null }
 export interface DuetEventView { id: string; at: string; source: string; kind: string; ticketKey: string | null; summary: string; readAt: string | null }
 
 const wibMidnight = (now: Date) => new Date(`${wibDay(now)}T00:00:00+07:00`);
 const requireWorkspace = () => {
   if (dockMode() !== 'workspace') throw new OrchestratorInputError(UNAVAILABLE);
+};
+const ticketKeyOf = (value: string) => {
+  const key = String(value ?? '').trim().toUpperCase();
+  if (!/^[A-Z][A-Z0-9_]{0,19}-\d{1,9}$/.test(key)) throw new OrchestratorInputError('ticketKey must be a Jira key');
+  return key;
 };
 
 function readTable(raw: string | null | undefined): DuetMessageView['table'] {
@@ -857,6 +919,57 @@ export const duetService = {
     return settings;
   },
 
+  daily: readDaily,
+
+  async setDaily(input: unknown): Promise<DuetDaily> {
+    const daily = validateDuetDaily(input);
+    await storage.upsertSetting(DUET_DAILY_KEY, JSON.stringify(daily), 'Duet: daily session, start hour, work days and agenda template');
+    return daily;
+  },
+
+  async agenda(): Promise<DuetAgendaView | null> {
+    if (dockMode() !== 'workspace') return null;
+    const [stored, daily] = await Promise.all([lastAgenda(), readDaily()]);
+    return stored && stored.date === wibDay(new Date()) ? { ...stored, showOnHome: daily.showOnHome } : null;
+  },
+
+  async previewAgenda(template: string): Promise<DuetAgendaView> {
+    requireWorkspace();
+    const text = String(template ?? '').trim();
+    if (!text) throw new OrchestratorInputError('template is required');
+    return { ...(await agendaToday(text.slice(0, 2000))), showOnHome: (await readDaily()).showOnHome };
+  },
+
+  async startDecision(ticketKey: string): Promise<DuetStartView | null> {
+    if (dockMode() !== 'workspace') return null;
+    const key = ticketKeyOf(ticketKey);
+    const decision = (await startDecisions()).get(key) ?? null;
+    const dependsOnStatus = decision?.dependsOn ? (await blockerStatus([decision.dependsOn]).catch(() => new Map<string, string | null>())).get(decision.dependsOn) ?? null : null;
+    return { ticketKey: key, answer: decision?.answer ?? null, reason: decision?.reason ?? null, dependsOn: decision?.dependsOn ?? null, dependsOnStatus, by: decision?.by ?? null, at: decision?.at ?? null };
+  },
+
+  async holdStart(ticketKey: string): Promise<DuetStartView | null> {
+    requireWorkspace();
+    const key = ticketKeyOf(ticketKey);
+    const decisions = await startDecisions();
+    decisions.set(key, holdDecision(key, decisions.get(key)?.dependsOn ?? null, new Date().toISOString()));
+    await saveStartDecisions(decisions);
+    await recordAction({ source: 'You', saw: 'Can it start?', did: `Held ${key}`, result: 'cron and a manual start wait', ticketKey: key });
+    return duetService.startDecision(key);
+  },
+
+  async askStartAgain(ticketKey: string): Promise<DuetStartView | null> {
+    requireWorkspace();
+    const key = ticketKeyOf(ticketKey);
+    const [checks, boardNow, decisions] = await Promise.all([orchestratorCron.startChecks([key]), board().catch(() => null), startDecisions()]);
+    const check = checks.get(key) ?? { waitsOn: null, stackedOn: null, how: null };
+    const decision = decideStart(key, check, new Date().toISOString(), boardNow?.tickets.find((ticket) => ticket.key === key)?.waitKeys ?? []);
+    decisions.set(key, decision);
+    await saveStartDecisions(decisions);
+    await recordAction({ source: 'Duet', saw: 'Can it start? asked again', did: `Decided ${decision.answer}${decision.dependsOn ? ` on ${decision.dependsOn}` : ''}`, result: decision.reason, ticketKey: key });
+    return duetService.startDecision(key);
+  },
+
   async send(text: string): Promise<DuetMessageView> {
     requireWorkspace();
     return messageView(await duetRunner.send(String(text ?? '')), null);
@@ -986,10 +1099,14 @@ export function startDuet(): void {
     setInterval(() => { void duetSources.qaTick(); }, 60_000),
     setInterval(() => { void nudgeGuesses().catch((error) => console.warn('[Duet] GUESS nudge failed:', error instanceof Error ? error.message : 'unknown error')); }, 2 * 60_000),
     setInterval(() => { void duetSources.discordTick(); }, 60_000),
+    setInterval(() => { void duetRunner.dailyTick().catch((error) => console.warn('[Duet] daily session failed:', error instanceof Error ? error.message : 'unknown error')); }, 60_000),
   );
   for (const timer of timers) timer.unref();
   void duetRunner.armReminder();
-  void duetRunner.ensureSession().catch((error) => console.warn('[Duet] start failed:', error instanceof Error ? error.message : 'unknown error'));
+  void duetRunner.dailyTick()
+    .catch((error) => console.warn('[Duet] daily session failed:', error instanceof Error ? error.message : 'unknown error'))
+    .then(() => duetRunner.ensureSession())
+    .catch((error) => console.warn('[Duet] start failed:', error instanceof Error ? error.message : 'unknown error'));
 }
 
 export { impactCheck };

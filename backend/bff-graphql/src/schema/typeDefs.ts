@@ -2348,6 +2348,54 @@ export const typeDefs = gql`
     handsOff: [String!]!
   }
 
+  "Every work day at the start hour Duet closes the previous session and opens a new one with the agenda."
+  type DuetDaily {
+    enabled: Boolean!
+    "Workspace hour (WIB) the new session opens."
+    startHour: Int!
+    "ISO weekdays, 1 = Monday."
+    workDays: [Int!]!
+    showOnHome: Boolean!
+    template: String!
+  }
+
+  input DuetDailyInput {
+    enabled: Boolean!
+    startHour: Int!
+    workDays: [Int!]!
+    showOnHome: Boolean!
+    template: String!
+  }
+
+  type DuetAgendaItem {
+    label: String!
+    href: String
+  }
+
+  type DuetAgendaLine {
+    text: String!
+    items: [DuetAgendaItem!]!
+  }
+
+  type DuetAgenda {
+    date: String!
+    text: String!
+    lines: [DuetAgendaLine!]!
+    empty: Boolean!
+    showOnHome: Boolean!
+  }
+
+  "Duet's answer to whether a To Do ticket can start: yes, stacked or hold. Cron and a manual start read it; null answer means Duet has not decided."
+  type DuetStartDecision {
+    ticketKey: String!
+    answer: String
+    reason: String
+    dependsOn: String
+    dependsOnStatus: String
+    by: String
+    at: String
+  }
+
   input DuetSettingsInput {
     model: String!
     effort: String!
@@ -3363,6 +3411,10 @@ export const typeDefs = gql`
     duetProgress: DuetProgress!
     duetHealth: DuetHealth!
     conductorStatus: ConductorStatus!
+    duetDaily: DuetDaily!
+    duetAgenda: DuetAgenda
+    previewDuetAgenda(template: String!): DuetAgenda!
+    duetStartDecision(ticketKey: String!): DuetStartDecision
   }
 
   type Mutation {
@@ -3594,5 +3646,8 @@ export const typeDefs = gql`
     removePlanItem(id: ID!): DuetPlan!
     setPlanItemState(id: ID!, state: String!): DuetPlanItem!
     setConductorLimits(input: ConductorLimitsInput!): ConductorLimits!
+    setDuetDaily(input: DuetDailyInput!): DuetDaily!
+    holdDuetStart(ticketKey: String!): DuetStartDecision
+    askDuetStartAgain(ticketKey: String!): DuetStartDecision
   }
 `;

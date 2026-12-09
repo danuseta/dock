@@ -34,6 +34,7 @@ import { useOpenForTicket } from '../chat/useOpenForTicket';
 import { DependencyDialog } from '../components/ticket/DependencyDialog';
 import { NeedsYouCard } from '../components/ticket/NeedsYouCard';
 import { StackedOnBadge } from '../components/ticket/StackedOnBadge';
+import { StartDecisionCard } from '../components/ticket/StartDecisionCard';
 import { TestedThroughChip } from '../components/ticket/TestedThrough';
 import { TicketSousFlow } from '../components/ticket/TicketSousFlow';
 import { MENU_WIDTH, TicketMenu, type TicketMenuTarget } from '../components/ticket/TicketMenu';
@@ -47,7 +48,7 @@ import { Toast } from '../components/Toast';
 import { Button, Card, ConfirmDialog, Input, Page } from '../components/ui';
 import { changesHref } from '../changes/href';
 import { cn } from '../lib/cn';
-import { monitorsOnly, useDockMode } from '../lib/dockMode';
+import { hasPage, monitorsOnly, useDockMode } from '../lib/dockMode';
 import { CACHED_QUERY_OPTIONS, DETAIL_QUERY_OPTIONS, displayAssignee } from '../lib/queryPolicy';
 import { NO_DESCRIPTION, RUN_STATE_LABEL, dependencyChoices, isLongDescription, jiraAcLines, needsYou, runState, slimDetail, ticketLinks, type NeedItem } from '../lib/ticketDetail';
 import { getPassLabels } from '../lib/ticketApprovals';
@@ -433,6 +434,8 @@ const TicketDetailPage: React.FC<TicketDetailPageProps> = ({ ticketKey, onBack, 
               }
             }}
           />
+
+          {hasPage(dockMode, '/duet') && <StartDecisionCard ticketKey={ticket.key} todo={/^to ?do$/i.test(ticket.status ?? '')} />}
 
           {summary && <SummaryBlock summary={summary} jiraUrl={ticket.url} />}
           {jiraTicket && <LinksMap ticketKey={ticket.key} links={links} onNavigate={onNavigate} />}

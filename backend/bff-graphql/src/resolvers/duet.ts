@@ -23,6 +23,13 @@ export interface DuetFacade {
   addPlanItem(input: unknown): Promise<unknown>;
   removePlanItem(id: string): Promise<unknown>;
   setPlanItemState(id: string, state: string): Promise<unknown>;
+  daily(): Promise<unknown>;
+  setDaily(input: unknown): Promise<unknown>;
+  agenda(): Promise<unknown>;
+  previewAgenda(template: string): Promise<unknown>;
+  startDecision(ticketKey: string): Promise<unknown>;
+  holdStart(ticketKey: string): Promise<unknown>;
+  askStartAgain(ticketKey: string): Promise<unknown>;
   libraryEntry(): object;
 }
 
@@ -80,6 +87,10 @@ export function createDuetResolvers(deps: DuetResolverDeps) {
         : { date: today(), sprint: null, deadline: null, total: 0, done: 0, running: 0, todo: 0, waiting: 0, percent: 0, tickets: [] }),
       duetHealth: async () => (workspace() ? deps.duet().health().catch(inputError) : { ok: false, problems: [DUET_WORKSPACE_ONLY] }),
       conductorStatus: async () => run(() => deps.conductor().status()),
+      duetDaily: async () => run(() => deps.duet().daily()),
+      duetAgenda: async () => (workspace() ? deps.duet().agenda().catch(inputError) : null),
+      previewDuetAgenda: async (_: unknown, { template }: { template: string }) => run(() => deps.duet().previewAgenda(template)),
+      duetStartDecision: async (_: unknown, { ticketKey }: { ticketKey: string }) => (workspace() ? deps.duet().startDecision(ticketKey).catch(inputError) : null),
     },
     Mutation: {
       startDuet: async () => run(() => deps.duet().start()),
@@ -95,6 +106,9 @@ export function createDuetResolvers(deps: DuetResolverDeps) {
       removePlanItem: async (_: unknown, { id }: { id: string }) => run(() => deps.duet().removePlanItem(id)),
       setPlanItemState: async (_: unknown, { id, state }: { id: string; state: string }) => run(() => deps.duet().setPlanItemState(id, state)),
       setConductorLimits: async (_: unknown, { input }: { input: unknown }) => run(() => deps.conductor().setLimits(input)),
+      setDuetDaily: async (_: unknown, { input }: { input: unknown }) => run(() => deps.duet().setDaily(input)),
+      holdDuetStart: async (_: unknown, { ticketKey }: { ticketKey: string }) => run(() => deps.duet().holdStart(ticketKey)),
+      askDuetStartAgain: async (_: unknown, { ticketKey }: { ticketKey: string }) => run(() => deps.duet().askStartAgain(ticketKey)),
     },
     WorkspaceResources: {
       conductor: async () => (workspace() ? deps.conductor().view().catch(() => null) : null),
