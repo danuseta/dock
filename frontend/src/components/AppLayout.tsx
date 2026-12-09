@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, BookOpen, Bot, Box, Bug, CalendarDays, CalendarRange, ClipboardList, ChevronLeft, ChevronRight, FlaskConical, History, Home as HomeIcon, LayoutDashboard, ListChecks, MessagesSquare, MoreHorizontal, Settings as SettingsIcon, Sparkles, Clapperboard, FolderTree } from 'lucide-react';
+import { Activity, BookOpen, Bot, Box, Bug, CalendarDays, CalendarRange, ClipboardList, ChevronLeft, ChevronRight, FlaskConical, GitPullRequest, History, Home as HomeIcon, LayoutDashboard, ListChecks, MessagesSquare, MoreHorizontal, Settings as SettingsIcon, Sparkles, Clapperboard, FolderTree } from 'lucide-react';
 import { useQuery } from '@apollo/client';
-import { GET_DISCORD_THREADS, GET_DUET_STATUS, GET_NEEDS_ATTENTION, GET_OWNER_QUESTIONS } from '../graphql/queries';
+import { GET_DISCORD_THREADS, GET_DUET_STATUS, GET_NEEDS_ATTENTION, GET_OWNER_QUESTIONS, GET_PR_REVIEW } from '../graphql/queries';
 import { ticketAttention, ticketQuestions } from '../lib/attention';
 import { questionCount } from '../decisions/questions';
 import { discordAttention, needsYou, type DiscordThread } from '../lib/discordThreads';
+import { PR_REVIEW_REFRESH_MS, waitingOnYouCount, type PrReview } from '../lib/prReview';
 import { NAVIGATION_PREFERENCES_EVENT, NavigationPreferences, readNavigationPreferences, saveNavigationPreferences } from '../lib/navigationPreferences';
 import { UPDATE_CHECK_MS, applyUpdate, checkForUpdate } from '../lib/appUpdate';
 import { cn } from '../lib/cn';
@@ -38,6 +39,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ currentPath, onNavigate, u
   const { data: duetData } = useQuery<{ duetStatus: { needsYou: number } }>(GET_DUET_STATUS, { ...CACHED_QUERY_OPTIONS, pollInterval: 30000, skip: locked || !hasPage(mode, '/duet') });
   const decisionCount = questionCount(questionsData?.orchestrations ?? []);
   const { data: discordData, loading: discordLoading } = useQuery(GET_DISCORD_THREADS, { ...CACHED_QUERY_OPTIONS, pollInterval: 60000, skip: !hasPage(mode, '/discord') });
+  const { data: prReviewData } = useQuery<{ prReview: PrReview }>(GET_PR_REVIEW, { ...CACHED_QUERY_OPTIONS, pollInterval: PR_REVIEW_REFRESH_MS, skip: locked || !hasPage(mode, '/discord') });
   const discordCount = (discordData?.discordThreads?.rows ?? []).filter((row: DiscordThread) => needsYou(row) && !row.older).length;
   useNotificationEvents(attentionLoading ? undefined : data?.needsAttention, discordLoading ? undefined : discordData?.discordThreads?.rows);
   const attentionCount = ticketAttention([...(data?.needsAttention ?? []), ...discordAttention(discordData?.discordThreads?.rows ?? [])], ticketQuestions(questionsData?.orchestrations ?? [])).length;
@@ -89,6 +91,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ currentPath, onNavigate, u
     { path: '/demo-videos', label: 'Demo Videos', icon: Clapperboard, badge: 0, group: 'Work' },
     { path: '/calendar', label: 'Calendar', icon: CalendarDays, badge: 0, group: 'Work' },
     { path: '/planning', label: 'Planning', icon: CalendarRange, badge: 0, group: 'Team' },
+    { path: '/pr-review', label: 'PR Review', icon: GitPullRequest, badge: waitingOnYouCount(prReviewData?.prReview), group: 'Team' },
     { path: '/qa-queue', label: 'QA queue', icon: FlaskConical, badge: 0, group: 'Team' },
     { path: '/discord', label: 'Discord', icon: MessagesSquare, badge: discordCount, group: 'Team' },
     { path: '/monitoring', label: 'Monitoring', icon: Activity, badge: 0, group: 'System' },

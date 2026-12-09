@@ -120,6 +120,17 @@ export class GitHubAPI {
     }
   }
 
+  /** Cache read only for the PR Review page; a stale entry is refreshed in the background. */
+  async pullReviews(pullRequests: Array<{ url: string; owner: string; repo: string; number: number }>) {
+    try {
+      const auth = await this.getAuth();
+      if (!auth.hasToken) return { at: null, pulls: {} };
+      return await this.githubService.getPullReviews(auth.headers.Authorization.replace('Bearer ', ''), pullRequests);
+    } catch {
+      return { at: null, pulls: {} };
+    }
+  }
+
   async checkConflicts(owner: string, repo: string, pullNumber: number) {
     try {
       const auth = await this.getAuth();

@@ -500,6 +500,39 @@ export const typeDefs = gql`
     rows: [DiscordThread!]!
   }
 
+  """One pull request thread on the PR Review page, in one plain sentence."""
+  type PrReviewRow {
+    id: ID!
+    ticket: String
+    title: String!
+    author: String
+    initials: String!
+    sentence: String!
+    waitingSince: String!
+    """Waiting more than a day."""
+    overdue: Boolean!
+    """Distinct GitHub reviewers who approved every open pull request of the thread."""
+    approvals: Int!
+    """The -1 or -2 the thread asked; one for a [UAT Fix], [HOTFIX] or Bug, else two."""
+    required: Int!
+    link: String!
+    """Open PR or Thread."""
+    linkLabel: String!
+  }
+
+  """The #pull-request threads with the GitHub reviews DOCK keeps, each section longest wait first."""
+  type PrReview {
+    configured: Boolean!
+    syncedAt: String
+    """When the GitHub reviews were read; null before the first read."""
+    githubAt: String
+    githubLogin: String
+    error: String
+    waitingOnYou: [PrReviewRow!]!
+    yoursWaiting: [PrReviewRow!]!
+    yoursComments: [PrReviewRow!]!
+  }
+
   type ValidationResult {
     success: Boolean!
     message: String!
@@ -3236,6 +3269,7 @@ export const typeDefs = gql`
     needsAttention: [NeedsAttentionItem!]!
     githubQuota: GitHubQuota!
     discordThreads: DiscordThreads!
+    prReview: PrReview!
     """The ticket's pull requests with the files of the one in tab (the first when not given) and its review findings."""
     ticketChanges(ticketKey: String!, tab: String): TicketChanges!
     """One file with its patch, for a file the size guard sent without one."""

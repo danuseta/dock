@@ -162,6 +162,7 @@ test('🛡️ [BFF GraphQL] Schema & Resolver Integrity Verification', async (t)
       'planningFlow',
       'planningSplitPage',
       'planningSprints',
+      'prReview',
       'previewSprintDraftPublish',
       'pullFileLines',
       'pullFilePatch',

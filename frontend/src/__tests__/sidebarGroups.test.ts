@@ -12,7 +12,7 @@ const labelsOf = (group: string) => [...layout.matchAll(new RegExp(`label: '([^'
 test('the sidebar titles three groups with the pages the owner assigned', () => {
   assert.match(layout, /\['Work', 'Team', 'System'\]\.map\(\(title\)/);
   assert.deepEqual(labelsOf('Work'), ['Home', 'Duet', 'Board', 'Agents', 'Blackboard', 'Sessions', 'Decisions', 'Demo Videos', 'Calendar']);
-  assert.deepEqual(labelsOf('Team'), ['Planning', 'QA queue', 'Discord']);
+  assert.deepEqual(labelsOf('Team'), ['Planning', 'PR Review', 'QA queue', 'Discord']);
   assert.deepEqual(labelsOf('System'), ['Monitoring', 'Docker Services', 'Workspace', 'System Settings']);
 });
 
