@@ -16,14 +16,16 @@ import {
   Link2,
   MessagesSquare,
   MoreVertical,
+  Play,
   RefreshCw,
   Route,
   ScrollText,
   Send,
   X,
 } from 'lucide-react';
-import { GET_DASHBOARD, GET_ORCHESTRATION, GET_QA_QUEUE_POSITION, GET_TICKET_DETAIL_CORE, GET_TICKET_DETAIL_ENRICHMENT, GET_TICKET_SUMMARY } from '../graphql/queries';
+import { GET_DASHBOARD, GET_ORCHESTRATION, GET_QA_QUEUE_POSITION, GET_TICKET_DETAIL_CORE, GET_TICKET_DETAIL_ENRICHMENT, GET_TICKET_GRADE, GET_TICKET_SUMMARY } from '../graphql/queries';
 import { LinksMap, ReadinessCard, SummaryBlock } from '../components/ticket/TicketReady';
+import { TicketGradeCard } from '../components/ticket/TicketGrade';
 import { useReadiness, type SummaryFacts } from '../components/ticket/useReadiness';
 import { usePlanningSession } from '../agents/usePlanningChat';
 import { humanizePrompt, lintMark } from '../lib/writing';
@@ -38,7 +40,7 @@ import { TestedThroughChip } from '../components/ticket/TestedThrough';
 import { TicketSousFlow } from '../components/ticket/TicketSousFlow';
 import { MENU_WIDTH, TicketMenu, type TicketMenuTarget } from '../components/ticket/TicketMenu';
 import { useTicketWork } from '../components/ticket/useTicketWork';
-import { APPROVE_REVIEW, SAVE_DEMO_LINK, SEND_TO_DISCORD, CHECK_CONFLICTS } from '../graphql/mutations';
+import { APPROVE_REVIEW, SAVE_DEMO_LINK, SEND_TO_DISCORD, CHECK_CONFLICTS, GRADE_TICKET_AGAIN, START_TICKET_ANYWAY } from '../graphql/mutations';
 import { PRBadge } from '../components/PRBadge';
 import { ConflictModal } from '../components/ConflictModal';
 import { DiscordPreviewModal } from '../components/DiscordPreviewModal';
@@ -54,6 +56,7 @@ import { getPassLabels } from '../lib/ticketApprovals';
 import { CONTRACT_ENTRY, LOG_ENTRY, TRACE_ENTRY, blackboardFileHref, blackboardHref, useBlackboardFiles } from '../lib/blackboard';
 import { coverageText, useAcTrace } from '../lib/acTrace';
 import { nextWorkOrder } from '../lib/workOrder';
+import { gradeCronLine, gradeLabel, type TicketGradeView } from '../lib/ticketGrade';
 
 interface TicketDetailPageProps {
   ticketKey: string;
@@ -162,6 +165,10 @@ const TicketDetailPage: React.FC<TicketDetailPageProps> = ({ ticketKey, onBack, 
   const { data: summaryData } = useQuery<{ ticketSummary: SummaryFacts | null }>(GET_TICKET_SUMMARY, { ...CACHED_QUERY_OPTIONS, variables: { key: ticketKey }, skip: /^card-/i.test(ticketKey) });
   const jiraTicket = coreTicketFromResponse ?? null;
   const { readiness, facts: readinessFacts } = useReadiness(jiraTicket ? [jiraTicket] : [], !!jiraTicket);
+  const { data: gradeData, loading: gradeLoading, error: gradeError } = useQuery<{ ticketGrade: TicketGradeView | null }>(GET_TICKET_GRADE, { ...CACHED_QUERY_OPTIONS, variables: { key: ticketKey }, skip: !jiraTicket });
+  const grade = gradeData?.ticketGrade?.key === ticketKey.toUpperCase() ? gradeData.ticketGrade : null;
+  const [gradeAgain, { loading: grading }] = useMutation(GRADE_TICKET_AGAIN, { refetchQueries: ['GetTicketGrade'] });
+  const [startAnyway, { loading: startingAnyway }] = useMutation(START_TICKET_ANYWAY, { refetchQueries: ['GetTicketGrade'] });
   // Humanize asks the Planning chat of the ticket's sprint; the chat list is only read for a ticket with a finding.
   const flagged = !!lintMark(jiraTicket?.lint);
   const humanizeSprint = flagged ? readinessFacts?.tickets.find((item) => item.key === ticketKey)?.sprint ?? (jiraTicket?.sprintName && jiraTicket.sprintName !== 'No Sprint' ? jiraTicket.sprintName : '') : '';
@@ -316,6 +323,23 @@ const TicketDetailPage: React.FC<TicketDetailPageProps> = ({ ticketKey, onBack, 
   const summary = summaryData?.ticketSummary?.key === ticket.key ? summaryData?.ticketSummary ?? null : null;
   const links = ticketLinks({ key: ticket.key, acceptanceCriteria: ticket.acceptanceCriteria, blockedBy: ticket.blockedBy, reference: ticket.reference, decisions: readinessFacts?.tickets.find((item) => item.key === ticket.key)?.decisions ?? [] });
 
+  const handleGradeAgain = async () => {
+    try {
+      await gradeAgain({ variables: { key: ticket.key } });
+    } catch (gradeFailure) {
+      report(gradeFailure instanceof Error ? gradeFailure.message : 'The ticket could not be graded', 'error');
+    }
+  };
+
+  const handleStartAnyway = async () => {
+    try {
+      await startAnyway({ variables: { key: ticket.key } });
+      report('Cron hold lifted for this ticket.', 'success');
+    } catch (startFailure) {
+      report(startFailure instanceof Error ? startFailure.message : 'The hold could not be lifted', 'error');
+    }
+  };
+
   const handleApprove = async () => {
     try {
       const res = await approveReview({ variables: { ticketKey: ticket.key } });
@@ -416,7 +440,9 @@ const TicketDetailPage: React.FC<TicketDetailPageProps> = ({ ticketKey, onBack, 
             <h1 className="mt-2 text-balance font-display text-[1.6rem] leading-snug font-bold">{ticket.title}</h1>
           </div>
 
-          {ready && <ReadinessCard ready={ready} startOpen={/^to ?do$/i.test(ticket.status ?? '')} onNavigate={onNavigate} onHumanize={humanize} />}
+          {jiraTicket && (gradeError && ready
+            ? <ReadinessCard ready={ready} startOpen={/^to ?do$/i.test(ticket.status ?? '')} onNavigate={onNavigate} onHumanize={humanize} />
+            : <TicketGradeCard grade={grade} loading={gradeLoading} ready={ready} startOpen={/^to ?do$/i.test(ticket.status ?? '')} grading={grading} onGradeAgain={monitoring ? undefined : () => void handleGradeAgain()} onNavigate={onNavigate} onHumanize={humanize} />)}
 
           <NeedsYouCard
             items={needs}
@@ -545,7 +571,9 @@ const TicketDetailPage: React.FC<TicketDetailPageProps> = ({ ticketKey, onBack, 
                 ))}
               </span>
             </Property>
+            {grade && <Property label="Cron"><span className={cn('font-semibold', grade.held ? 'text-status-warn' : 'text-muted-foreground')}>{gradeCronLine(grade)}</span></Property>}
             </>}
+            {grade && <Property label="Grade"><span className={cn('font-semibold', grade.ready ? 'text-status-merged' : 'text-status-warn')}>{gradeLabel(grade)}</span></Property>}
             <Property label="Depends on">
               <button type="button" className={cn(propertyButton, 'flex items-center gap-1.5', !relation?.dependsOnKey && 'font-normal text-muted-foreground')} onClick={() => setShowDependency(true)}>
                 <Link2 size={13} aria-hidden="true" />{relation?.dependsOnKey || 'None'}
@@ -560,6 +588,14 @@ const TicketDetailPage: React.FC<TicketDetailPageProps> = ({ ticketKey, onBack, 
                 : <span className="text-muted-foreground">—</span>}
             </Property>
           </dl>
+
+          {grade?.held && !monitoring && (
+            <>
+              <h2 className={sectionTitle}>Start</h2>
+              <Button size="sm" onClick={() => void handleStartAnyway()} disabled={startingAnyway}><Play size={13} aria-hidden="true" />{startingAnyway ? 'Lifting...' : 'Start anyway'}</Button>
+              <p className="mt-1 text-pretty text-xs text-muted-foreground">Lifts the cron hold for this ticket only.</p>
+            </>
+          )}
 
           <h2 className={cn(sectionTitle, 'flex items-center justify-between')}>
             Pull requests

@@ -1,5 +1,5 @@
 import { gql } from '@apollo/client';
-import { DUET_PLAN_ITEM_FIELDS, CHAT_INTERACTION_FIELDS, CHAT_MESSAGE_FIELDS, CHAT_SESSION_FIELDS, CLAUDE_ACCOUNTS_FIELDS, DISCORD_THREAD_FIELDS, QA_LOCAL_FIELDS } from './queries';
+import { DUET_PLAN_ITEM_FIELDS, CHAT_INTERACTION_FIELDS, CHAT_MESSAGE_FIELDS, CHAT_SESSION_FIELDS, CLAUDE_ACCOUNTS_FIELDS, DISCORD_THREAD_FIELDS, QA_LOCAL_FIELDS, TICKET_GRADE_FIELDS } from './queries';
 
 export const SAVE_DEMO_LINK = gql`
   mutation SaveDemoLink($ticketKey: String!, $url: String!) {
@@ -330,6 +330,18 @@ export const CLEAR_TICKET_WORK_ORDER = gql`
 export const SET_TICKET_MANUAL = gql`
   mutation SetTicketManual($ticketKey: String!, $manual: Boolean!) {
     setTicketManual(ticketKey: $ticketKey, manual: $manual)
+  }
+`;
+
+export const GRADE_TICKET_AGAIN = gql`
+  mutation GradeTicketAgain($key: String!) {
+    gradeTicketAgain(key: $key) { ${TICKET_GRADE_FIELDS} }
+  }
+`;
+
+export const START_TICKET_ANYWAY = gql`
+  mutation StartTicketAnyway($key: String!) {
+    startTicketAnyway(key: $key) { ${TICKET_GRADE_FIELDS} }
   }
 `;
 

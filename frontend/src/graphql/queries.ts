@@ -958,6 +958,14 @@ export const GET_TICKET_SUMMARY = gql`
   }
 `;
 
+export const TICKET_GRADE_FIELDS = `key ready gradedAt startAnyway held items { id ok text } relevance { checked lines { n text fits reason } }`;
+
+export const GET_TICKET_GRADE = gql`
+  query GetTicketGrade($key: String!) {
+    ticketGrade(key: $key) { ${TICKET_GRADE_FIELDS} }
+  }
+`;
+
 export const GET_TICKET_READINESS = gql`
   query GetTicketReadiness($keys: [String!]!, $refs: [String!]) {
     ticketReadiness(keys: $keys, refs: $refs) {

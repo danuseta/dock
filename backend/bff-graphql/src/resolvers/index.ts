@@ -41,6 +41,7 @@ import { qaQueueService } from '../integrations/qa-queue-live';
 import { worktrees } from '../integrations/worktrees-live';
 import { CronInputError, manualRefusal, type OwnerAnswer, type OwnerChange } from '../integrations/orchestrator-cron';
 import { orchestratorCron } from '../integrations/orchestrator-cron-live';
+import { ticketGrader } from '../integrations/ticket-grade-live';
 import { ScoutRunner, readScout } from '../integrations/scout';
 import { lessonsFileFor } from '../integrations/lessons-hook';
 import { lessonService, evidenceRoot } from '../integrations/lessons-live';
@@ -390,6 +391,12 @@ function requireAgentControls(): void {
   }
 }
 
+const gradeKey = (key: string): string => {
+  const trimmed = typeof key === 'string' ? key.trim().toUpperCase() : '';
+  if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(trimmed)) throw new GraphQLError('A ticket key is required', { extensions: { code: 'BAD_USER_INPUT' } });
+  return trimmed;
+};
+
 function requireKamus(): void {
   if (dockMode() !== 'workspace') {
     throw new GraphQLError('The pronunciation list is kept on the workspace DOCK.', { extensions: { code: 'BAD_USER_INPUT' } });
@@ -619,6 +626,7 @@ export const resolvers = {
     },
     ticketSummary: (_: unknown, { key }: { key: string }) => ticketSummaryService.summary(key).catch(planningError),
     ticketReadiness: (_: unknown, { keys, refs }: { keys: string[]; refs?: string[] | null }) => ticketSummaryService.readiness(keys, refs ?? []).catch(planningError),
+    ticketGrade: (_: unknown, { key }: { key: string }) => ticketGrader.grade(gradeKey(key)),
     ticketRelationGroup: async (_: any, { ticketKey }: { ticketKey: string }) => {
       return storageAPI.getTicketRelationGroup(ticketKey);
     },
@@ -1084,6 +1092,14 @@ export const resolvers = {
       });
       return true;
     },
+    gradeTicketAgain: (_: unknown, { key }: { key: string }) => {
+      requireAgentControls();
+      return ticketGrader.grade(gradeKey(key), true);
+    },
+    startTicketAnyway: (_: unknown, { key }: { key: string }) => {
+      requireAgentControls();
+      return ticketGrader.startAnyway(gradeKey(key));
+    },
     clearTicketDependency: async (_: unknown, { ticketKey }: { ticketKey: string }) => {
       try {
         return await storageAPI.clearTicketDependency(ticketKey);
@@ -1500,7 +1516,7 @@ export const protectedQueries = [
   'chatCommands', 'chatMachineOptions', 'doctorReports', 'claudeUsage', 'claudeSessionUsage', 'claudeTicketUsage', 'agentLooks', 'libraryAgents', 'libraryAgent', 'librarySkillFiles', 'librarySkillFile', 'kitMergeReports', 'kitConflictFile', 'guildMasterLog', 'guildMasterParty',
   'sprintList', 'sprintDashboard', 'sprintTrend', 'sprintDashboardSettings', 'sprintIssueEvents', 'orchestratorCronSettings', 'orchestratorCronStatus', 'pushPublicKey', 'ownerName',
   'dockBuild', 'dockIssues', 'dockIssue', 'dockIssueDraftUrl', 'workspaceDir', 'workspaceFile', 'runThinking', 'runThinkingRaw', 'retro', 'sprintPlan',
-  'planningSprints', 'sprintDraft', 'sprintDraftVisuals', 'planningChatPrompt', 'sprintPlanSignal', 'planningFlow', 'planningSplitPage', 'previewSprintDraftPublish', 'sprintDrift', 'acIncoming', 'ticketSummary', 'ticketReadiness',
+  'planningSprints', 'sprintDraft', 'sprintDraftVisuals', 'planningChatPrompt', 'sprintPlanSignal', 'planningFlow', 'planningSplitPage', 'previewSprintDraftPublish', 'sprintDrift', 'acIncoming', 'ticketSummary', 'ticketReadiness', 'ticketGrade',
   'checkpoints', 'sousFlow', 'ticketSousFlow', 'sousFlowPrompt', 'opsRules', 'sprintStart', 'workspaceResources', 'qaQueue', 'qaQueuePosition', 'worktrees',
   'judgeDays', 'judgeDay', 'judgeWaiting', 'judgeSettings', 'lessons',
   'duetStatus', 'duetPlan', 'duetMessages', 'duetActions', 'duetEvents', 'duetAgent', 'duetProgress', 'duetHealth', 'conductorStatus',
@@ -1573,6 +1589,8 @@ export const protectedMutations = [
   'setTicketWorkOrder',
   'clearTicketWorkOrder',
   'setTicketManual',
+  'gradeTicketAgain',
+  'startTicketAnyway',
   'updateSettings',
   'validateJira',
   'validateGitHub',
