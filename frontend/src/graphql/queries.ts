@@ -313,6 +313,9 @@ export const GET_SETTINGS = gql`
       reviewReplyFormat
       reviewReplySkill
       reviewReplyTemplate
+      reviewPostPersonality
+      reviewReplyPersonality
+      reviewPersonalities
       lightRunnerOn
       lightForFindings
       lightForParty

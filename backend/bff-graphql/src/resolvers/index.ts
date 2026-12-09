@@ -48,6 +48,7 @@ import { LessonInputError } from '../integrations/lessons';
 import { importLessons } from '../integrations/lessons-import';
 import { blackboard } from '../integrations/blackboard';
 import { autoReview, listedAutoReviews } from '../integrations/auto-review-live';
+import { PERSONALITIES_KEY, readPersonalities } from '../integrations/auto-review';
 import { installedSkills } from '../integrations/installed-skills';
 import { reviewFindings } from '../integrations/review-findings-live';
 import { labelOrder, orderOf, orderSourceOf } from '../integrations/orchestrator-cron';
@@ -375,6 +376,18 @@ function requireCron(): void {
 /** The owner's click is the confirmation: DOCK mints the one-use nonce the kit's write consumes, bound to exactly that write. */
 async function ownerGrant(sha256: string) {
   return { nonce: chatService.gmNonces.mint({ sessionId: null, sha256, values: null, rollback: false }).nonce, key: await chatService.gmKey() };
+}
+
+async function requireGuildMaster(pin: string | null | undefined, context: AuthContext, action: string): Promise<void> {
+  requireAgents();
+  if (!(await hasMasterPin())) throw new GraphQLError(`Set a master PIN in Settings before ${action}`, { extensions: { code: 'BAD_USER_INPUT' } });
+  const retryAfter = context.pinRateLimiter.retryAfterSeconds(context.clientKey);
+  if (retryAfter > 0) throw new GraphQLError('Too many PIN attempts. Try again later.', { extensions: { code: 'RATE_LIMITED', retryAfter } });
+  if (!(await storageAPI.verifyMasterPin(pin ?? ''))) {
+    context.pinRateLimiter.recordFailure(context.clientKey);
+    throw new GraphQLError('Wrong PIN', { extensions: { code: 'BAD_USER_INPUT' } });
+  }
+  context.pinRateLimiter.reset(context.clientKey);
 }
 
 function requireAgents(): void {
@@ -1100,6 +1113,11 @@ export const resolvers = {
       resetOwnerPassLabel();
       return saved;
     },
+    updateReviewPersonalities: async (_: unknown, { personalities, pin }: { personalities: string; pin: string }, context: AuthContext) => {
+      await requireGuildMaster(pin, context, 'editing the guild personalities');
+      if (!readPersonalities(personalities)) throw new GraphQLError('Each personality needs a unique name of up to 40 characters and a description of up to 200', { extensions: { code: 'BAD_USER_INPUT' } });
+      return storageAPI.updateSettings({ [PERSONALITIES_KEY]: personalities });
+    },
     validateJira: async (_: any, { url, email, token }: { url?: string, email?: string, token?: string }) => {
       return await jiraAPI.validateJira(url, email, token);
     },
@@ -1218,17 +1236,7 @@ export const resolvers = {
       return orchestratorService.dismiss(key, dockMode()).catch(orchestratorInputError);
     },
     createChatSession: async (_: unknown, { pin, ...args }: { title?: string; ticketKey?: string; forkFrom?: string; machine?: string | null; mode?: string | null; pin?: string | null }, context: AuthContext) => {
-      if (args.mode === 'gm') {
-        requireAgents();
-        if (!(await hasMasterPin())) throw new GraphQLError('Set a master PIN in Settings before opening Guild Master', { extensions: { code: 'BAD_USER_INPUT' } });
-        const retryAfter = context.pinRateLimiter.retryAfterSeconds(context.clientKey);
-        if (retryAfter > 0) throw new GraphQLError('Too many PIN attempts. Try again later.', { extensions: { code: 'RATE_LIMITED', retryAfter } });
-        if (!(await storageAPI.verifyMasterPin(pin ?? ''))) {
-          context.pinRateLimiter.recordFailure(context.clientKey);
-          throw new GraphQLError('Wrong PIN', { extensions: { code: 'BAD_USER_INPUT' } });
-        }
-        context.pinRateLimiter.reset(context.clientKey);
-      }
+      if (args.mode === 'gm') await requireGuildMaster(pin, context, 'opening Guild Master');
       if (args.machine && args.machine !== CHAT_MACHINE) {
         throw new GraphQLError(`Chat sessions run on ${CHAT_MACHINE} only`, { extensions: { code: 'BAD_USER_INPUT' } });
       }
@@ -1574,6 +1582,7 @@ export const protectedMutations = [
   'clearTicketWorkOrder',
   'setTicketManual',
   'updateSettings',
+  'updateReviewPersonalities',
   'validateJira',
   'validateGitHub',
   'validateDiscord',

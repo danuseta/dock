@@ -268,14 +268,18 @@ export const typeDefs = gql`
     reviewFindingsToTask: Boolean!
     "Post the DOCK-FIX reply to the thread after a round is fixed or every finding was not valid."
     reviewFindingsAutoReply: Boolean!
-    "skill or template: how the review post is written."
+    "skill, template or personality: how the review post is written."
     reviewPostFormat: String!
     reviewPostSkill: String!
     reviewPostTemplate: String!
-    "builtin, skill or template: how the reply after a fix is written."
+    "builtin, skill, template or personality: how the reply after a fix is written."
     reviewReplyFormat: String!
     reviewReplySkill: String!
     reviewReplyTemplate: String!
+    reviewPostPersonality: String!
+    reviewReplyPersonality: String!
+    "JSON list of the guild personalities, name and description; only the Guild Master changes it."
+    reviewPersonalities: String!
     "Small fixes go through sous-light-runner instead of the full pipeline."
     lightRunnerOn: Boolean!
     lightForFindings: Boolean!
@@ -2851,6 +2855,8 @@ export const typeDefs = gql`
     reviewReplyFormat: String
     reviewReplySkill: String
     reviewReplyTemplate: String
+    reviewPostPersonality: String
+    reviewReplyPersonality: String
     lightRunnerOn: String
     lightForFindings: String
     lightForParty: String
@@ -3432,6 +3438,7 @@ export const typeDefs = gql`
     clearTicketWorkOrder(ticketKey: String!): Boolean!
     setTicketManual(ticketKey: String!, manual: Boolean!): Boolean!
     updateSettings(input: SettingsInput!): Boolean
+    updateReviewPersonalities(personalities: String!, pin: String!): Boolean!
     validateJira(url: String, email: String, token: String): ValidationResult
     validateGitHub(token: String): ValidationResult
     validateDiscord(webhookUrl: String): ValidationResult

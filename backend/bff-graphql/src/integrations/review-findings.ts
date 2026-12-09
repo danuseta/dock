@@ -1,5 +1,5 @@
 import type { ReviewRound } from '@prisma/client';
-import { callName, discordBlockLines, fillTemplate, plainText, saysStop, threadImageLines, withMarker, type AutoReviewOwner, type MessageFormat, type PullState } from './auto-review';
+import { callName, discordBlockLines, fillTemplate, messageSkill, plainText, saysStop, styleLines, threadImageLines, withMarker, type AutoReviewOwner, type MessageFormat, type PullState } from './auto-review';
 import { parseDiscordBlock, readImageList, threadIdOf, type DiscordPostFiles, type DiscordPostResult } from './discord-post';
 import { knownName, learnPeople, type DiscordPerson } from './discord-people';
 import { ON_IT } from './discord-reader';
@@ -341,7 +341,7 @@ export function greetLines(reviewers: string[]): string[] {
   return [`Reviewer temuan ini ${names.join(' sama ')}: sapa ${greet} di balasan itu. Jangan pakai nama author PR atau pemilik DOCK ini (DOCK ini milik author PR), dan bukan nama bot atau webhook.`];
 }
 
-export function findingsPrompt(input: { key: string; threadUrl: string; threadId: string; roundId: string; prUrls: string[]; since: string; blocks: string[]; light?: LightSettings | null; autoReply?: boolean; skill?: string | null; lessons?: string | null; reviewers?: string[] }): string {
+export function findingsPrompt(input: { key: string; threadUrl: string; threadId: string; roundId: string; prUrls: string[]; since: string; blocks: string[]; light?: LightSettings | null; autoReply?: boolean; skill?: string | null; style?: string | null; lessons?: string | null; reviewers?: string[] }): string {
   const { key, roundId } = input;
   const start = input.light
     ? [
@@ -377,6 +377,7 @@ export function findingsPrompt(input: { key: string; threadUrl: string; threadId
         input.skill
           ? `Di akhir, tulis balasan Discord untuk reviewer pakai skill ${input.skill}, satu poin per temuan: "fixed di <sha pendek>" atau "tidak diubah karena ...".`
           : 'Di akhir, tulis balasan Discord untuk reviewer (bahasa santai tim, satu baris per temuan: "fixed di <sha pendek>" atau "tidak diubah karena ...").',
+        ...(input.skill ? styleLines(input.style) : []),
         ...greetLines(input.reviewers ?? []),
         ...discordBlockLines(key),
         'Setelah blok itu, baris terakhir persis:',
@@ -423,7 +424,7 @@ export const isHeldRound = (round: Pick<ReviewRound, 'status' | 'replyStatus' | 
  * The lines an owner answer on the ticket carries for a held round: after the work, the Discord block for the reviewers and
  * the round's marker, so DOCK posts the reply instead of the session drafting one for the owner.
  */
-export function heldRoundLines(input: { key: string; roundId: string; threadUrl: string; valid: number; pushed: boolean; reviewers: string[]; skill?: string | null }): string[] {
+export function heldRoundLines(input: { key: string; roundId: string; threadUrl: string; valid: number; pushed: boolean; reviewers: string[]; skill?: string | null; style?: string | null }): string[] {
   const { roundId } = input;
   const reviewers = input.reviewers.length ? input.reviewers.join(' sama ') : 'reviewer';
   return [
@@ -432,6 +433,7 @@ export function heldRoundLines(input: { key: string; roundId: string; threadUrl:
       ? `Setelah kerjaan ini selesai, tulis balasan Discord untuk ${reviewers} pakai skill ${input.skill}, satu poin per temuan: "fixed di <sha pendek>" atau "tidak diubah karena ...".`
       : `Setelah kerjaan ini selesai, tulis balasan Discord untuk ${reviewers} (bahasa santai tim, satu baris per temuan: "fixed di <sha pendek>" atau "tidak diubah karena ...").`,
     'Jangan tulis draft untuk owner salin; DOCK yang mem-post balasan itu.',
+    ...(input.skill ? styleLines(input.style) : []),
     ...greetLines(input.reviewers),
     ...discordBlockLines(input.key),
     'Setelah blok itu, baris terakhir persis:',
@@ -633,7 +635,7 @@ export class ReviewFindings {
     const settings = await this.deps.settings();
     const prompt = findingsPrompt({
       key: round.ticketKey, threadUrl: round.threadUrl, threadId: round.threadId, roundId: round.id, prUrls: JSON.parse(round.prUrls) as string[],
-      since: stored.since, blocks: stored.blocks, light: settings.light, autoReply: settings.autoReply, skill: await this.replySkill(settings),
+      since: stored.since, blocks: stored.blocks, light: settings.light, autoReply: settings.autoReply, skill: await this.replySkill(settings), style: settings.reply.style ?? null,
       lessons: this.deps.lessonsFile ? await this.deps.lessonsFile(round.ticketKey).catch(() => null) : null,
       reviewers: (stored.authors ?? []).map((author) => author.name),
     });
@@ -759,14 +761,15 @@ export class ReviewFindings {
     if (!round || !isHeldRound(round)) return [];
     this.reopened.set(key, round.id);
     const reviewers = ((round.findings ? JSON.parse(round.findings) as StoredFindings : null)?.authors ?? []).map((author) => author.name);
-    return heldRoundLines({ key, roundId: round.id, threadUrl: round.threadUrl, valid: round.valid ?? 0, pushed: round.pushed === true, reviewers, skill: await this.replySkill(settings) });
+    return heldRoundLines({ key, roundId: round.id, threadUrl: round.threadUrl, valid: round.valid ?? 0, pushed: round.pushed === true, reviewers, skill: await this.replySkill(settings), style: settings.reply.style ?? null });
   }
 
   /** The skill the round session writes the reply with; null for the built-in and template replies, or when the skill is not installed. */
   private async replySkill(settings: FindingsSettings): Promise<string | null> {
-    if (!settings.autoReply || settings.reply.format !== 'skill') return null;
+    if (!settings.autoReply || (settings.reply.format !== 'skill' && settings.reply.format !== 'personality')) return null;
     const installed = await this.deps.skills().catch(() => [] as string[]);
-    return installed.includes(settings.reply.skill) ? settings.reply.skill : null;
+    const skill = messageSkill(settings.reply);
+    return installed.includes(skill) ? skill : null;
   }
 
   /**
@@ -783,8 +786,9 @@ export class ReviewFindings {
     // A valid finding left for the owner: the session's reply says it is being confirmed, so the reviewer is not left waiting.
     const escalated = result.valid > 0 && !result.pushed && !settled && Boolean(block);
     if (!settings.autoReply || !(result.pushed || settled || escalated || (result.valid === 0 && result.invalid > 0))) return null;
-    const { format, skill, template } = settings.reply;
-    const fallback = format === 'skill' && (!block || !(await this.replySkill(settings)));
+    const { format, template } = settings.reply;
+    const skill = messageSkill(settings.reply);
+    const fallback = (format === 'skill' || format === 'personality') && (!block || !(await this.replySkill(settings)));
     if (!block && format === 'builtin') return null;
     const prUrls = JSON.parse(round.prUrls) as string[];
     const states = await Promise.all(prUrls.map((url) => this.deps.pull(url)));

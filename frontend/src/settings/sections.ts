@@ -3,7 +3,7 @@ import { normalizeCaveman, normalizeRtk } from '../chat/chatDefaults';
 import { hasPage, type DockMode } from '../lib/dockMode';
 import { DEFAULT_DISCORD_MESSAGE_TEMPLATE, DEFAULT_PR_TAG_ROLE, DEFAULT_PR_TAG_TEMPLATE, getDiscordTemplateError, getPrTagError } from '../lib/discordTemplate';
 import { parseNotificationPrefs, prefsToValues, valuesToPrefs } from '../lib/notificationPrefs';
-import { DEFAULT_REVIEW_POST_TEMPLATE, DEFAULT_REVIEW_REPLY_TEMPLATE, DEFAULT_REVIEW_SKILL, REVIEW_NUMBERS, reviewMessageErrors, reviewNumberErrors } from '../lib/reviewMessages';
+import { DEFAULT_PERSONALITIES, DEFAULT_REVIEW_POST_TEMPLATE, DEFAULT_REVIEW_REPLY_TEMPLATE, DEFAULT_REVIEW_SKILL, REVIEW_NUMBERS, reviewMessageErrors, reviewNumberErrors } from '../lib/reviewMessages';
 import { isValidServiceHealthRefreshSeconds, normalizeServiceHealthRefreshSeconds } from '../lib/serviceHealthRefresh';
 
 export type SectionId = 'general' | 'chat' | 'notifications' | 'security' | 'jira' | 'github' | 'discord' | 'calendar' | 'machines' | 'claude' | 'review' | 'planflow' | 'sousflow' | 'judge' | 'qa' | 'messages' | 'plugins';
@@ -65,6 +65,9 @@ export interface SavedSettings {
   reviewReplyFormat?: string | null;
   reviewReplySkill?: string | null;
   reviewReplyTemplate?: string | null;
+  reviewPostPersonality?: string | null;
+  reviewReplyPersonality?: string | null;
+  reviewPersonalities?: string | null;
   lightRunnerOn?: boolean | null;
   lightForFindings?: boolean | null;
   lightForParty?: boolean | null;
@@ -134,7 +137,7 @@ const SECTION_FIELDS: Record<SectionId, string[]> = {
   sousflow: ['Stages', 'Skip stage', 'After each stage', 'Light runner', 'Max production lines', 'Max production files', 'Worker model', 'Browser check', 'Blast check', 'Publish'],
   judge: ['Judge on or off', 'Judge account', 'Idle minutes', 'Answer cutoff'],
   qa: ['Run after PR', 'QA local'],
-  messages: ['Message template', 'Preview', 'Reviewer tag', 'Review post', 'Review reply', 'Skill', 'Template'],
+  messages: ['Message template', 'Preview', 'Reviewer tag', 'Review post', 'Review reply', 'Skill', 'Template', 'Personality', 'Guild personalities'],
   plugins: ['Storage', 'Voice', 'Harness', 'ElevenLabs keys', 'Demo storage', 'Bucket', 'Local folder'],
 };
 
@@ -210,6 +213,8 @@ export function savedValues(settings: SavedSettings): Record<DraftSectionId, Sec
       reviewReplyFormat: settings.reviewReplyFormat || 'builtin',
       reviewReplySkill: settings.reviewReplySkill || DEFAULT_REVIEW_SKILL,
       reviewReplyTemplate: settings.reviewReplyTemplate || DEFAULT_REVIEW_REPLY_TEMPLATE,
+      reviewPostPersonality: settings.reviewPostPersonality || DEFAULT_PERSONALITIES[0].name,
+      reviewReplyPersonality: settings.reviewReplyPersonality || DEFAULT_PERSONALITIES[0].name,
     },
     plugins: { storagePlugin: settings.storagePlugin || 'none', voicePlugin: settings.voicePlugin || 'none', storageLocalDir: settings.storageLocalDir || '' },
     calendar: { googleClientId: settings.googleClientId || '', googleClientSecret: '', googleCalendarId: settings.googleCalendarId || 'primary' },

@@ -39,6 +39,12 @@ export const UPDATE_SETTINGS = gql`
   }
 `;
 
+export const UPDATE_REVIEW_PERSONALITIES = gql`
+  mutation UpdateReviewPersonalities($personalities: String!, $pin: String!) {
+    updateReviewPersonalities(personalities: $personalities, pin: $pin)
+  }
+`;
+
 export const CANCEL_AUTO_REVIEW_POST = gql`
   mutation CancelAutoReviewPost($id: ID!) {
     cancelAutoReviewPost(id: $id)

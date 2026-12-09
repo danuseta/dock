@@ -2,7 +2,7 @@ import { isAbsolute } from 'node:path';
 import { StorageService } from '../storage/service';
 import { discordTeam, workspaceDiscordSetting } from '../integrations/discord-team';
 import { readImageList } from '../integrations/discord-post';
-import { ARENA_SETTINGS, MESSAGE_KEYS, arenaSetting, isArenaSetting, isMessageSetting, messageFormat } from '../integrations/auto-review';
+import { ARENA_SETTINGS, MESSAGE_KEYS, PERSONALITIES_KEY, arenaSetting, chosenPersonality, isArenaSetting, isMessageSetting, messageFormat, personalities, readPersonalities } from '../integrations/auto-review';
 import { LIGHT_KEYS, isLightSetting, lightSettings } from '../integrations/light-runner';
 import { DEFAULT_DISCORD_MESSAGE_TEMPLATE, normalizeDiscordMessageTemplate } from '../integrations/discord';
 import { DEFAULT_PR_TAG_TEMPLATE, MAX_PR_TAG_ROLE_LENGTH, normalizePrTagRole, normalizePrTagTemplate } from '../integrations/pr-followup';
@@ -232,6 +232,9 @@ export class StorageAPI {
       reviewReplyFormat: reply.format,
       reviewReplySkill: reply.skill,
       reviewReplyTemplate: reply.template,
+      reviewPostPersonality: chosenPersonality('post', saved).name,
+      reviewReplyPersonality: chosenPersonality('reply', saved).name,
+      reviewPersonalities: JSON.stringify(personalities(settings[PERSONALITIES_KEY])),
       ...lightSettings(saved),
       hasGoogleClientSecret: Boolean(settings.googleClientSecret),
       googleCalendarConnected: Boolean(settings.googleRefreshToken),
@@ -280,6 +283,7 @@ export class StorageAPI {
       for (const key of [...Object.values(MESSAGE_KEYS.post), ...Object.values(MESSAGE_KEYS.reply)]) {
         if (input[key] != null && input[key] !== '' && !isMessageSetting(key, input[key])) throw new Error(`Invalid Discord message setting: ${key}`);
       }
+      if (input[PERSONALITIES_KEY] != null && !readPersonalities(input[PERSONALITIES_KEY])) throw new Error('Invalid guild personalities');
       for (const key of LIGHT_KEYS) {
         if (input[key] != null && !isLightSetting(key, input[key])) throw new Error(`Invalid light runner setting: ${key}`);
       }

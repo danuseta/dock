@@ -344,6 +344,7 @@ test('🛡️ [BFF GraphQL] Schema & Resolver Integrity Verification', async (t)
       'updateDiscordChannel',
       'updateMonitor',
       'updateOrchestratorCronSettings',
+      'updateReviewPersonalities',
       'updateSettings',
       'updateSprintDashboardSettings',
       'updateSprintDraftTicket',
