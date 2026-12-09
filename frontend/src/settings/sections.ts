@@ -76,6 +76,7 @@ export interface SavedSettings {
   lightBlastCheck?: boolean | null;
   lightBlastLoops?: number | null;
   lightPublish?: string | null;
+  lightForConflicts?: boolean | null;
   hasGoogleClientSecret?: boolean | null;
   googleCalendarConnected?: boolean | null;
   googleCalendarError?: string | null;
