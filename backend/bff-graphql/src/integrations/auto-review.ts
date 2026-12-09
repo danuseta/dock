@@ -475,7 +475,8 @@ export class AutoReview {
         continue;
       }
       if (arena && (arena.status === 'running' || arena.status === 'deciding')) continue;
-      const closed = arena ? this.closed(row, arena, saidAt, settings, retrigger) : null;
+      const answered = Boolean(arena && arena.round >= settings.maxRounds && await this.answeredSince(row, arena, learned));
+      const closed = arena ? this.closed(row, arena, saidAt, settings, retrigger, answered) : null;
       if (closed) {
         reasons.push(closed);
         continue;
@@ -625,10 +626,13 @@ export class AutoReview {
     return isUsageLimit(await this.deps.sessionError(record.sessionId).catch(() => null));
   }
 
-  /** Why an arena no longer reviews: approved, out of rounds, or a person wrote stop dock in the thread since the on it. */
-  private closed(row: ThreadRow, arena: AutoReviewRecord, saidAt: number, settings: AutoReviewSettings, retrigger = false): string | null {
+  /**
+   * Why an arena no longer reviews: approved, out of rounds, or a person wrote stop dock in the thread since the on it. Out of
+   * rounds does not close it while the author answered the last round, so a reply is never left for a reminder to chase.
+   */
+  private closed(row: ThreadRow, arena: AutoReviewRecord, saidAt: number, settings: AutoReviewSettings, retrigger = false, answered = false): string | null {
     if (ARENA_DONE.includes(arena.status)) return 'arena closed: approved';
-    if (arena.round >= settings.maxRounds && arena.status !== 'failed') return `arena closed: ${settings.maxRounds} rounds`;
+    if (arena.round >= settings.maxRounds && arena.status !== 'failed' && !answered) return `arena closed: ${settings.maxRounds} rounds`;
     if (row.messages.some((message) => Date.parse(message.at) > saidAt && saysStop(message))) return 'arena closed: stop dock';
     if (!retrigger && this.deps.now().getTime() - lastActivity(arena) > ON_IT_WINDOW_MS) return 'arena closed: 72 h without a new commit';
     return null;
@@ -644,6 +648,15 @@ export class AutoReview {
     const settled = (arena.finishedAt ?? arena.startedAt).getTime();
     const short = headSha.slice(0, 7);
     if (row.messages.some((message) => isFixReply(message, settled) && message.text.includes(short))) return true;
+    const roster = this.deps.people ? await this.deps.people().catch(() => [] as string[]) : [];
+    return authorReplied(row, settled, learned, roster, true);
+  }
+
+  /** The author answered the last round's blockers since it settled: a DOCK-FIX for any head, or the author's own written answer. */
+  private async answeredSince(row: ThreadRow, arena: AutoReviewRecord, learned: DiscordPerson[]): Promise<boolean> {
+    if (arena.status !== 'blockers') return false;
+    const settled = (arena.finishedAt ?? arena.startedAt).getTime();
+    if (row.messages.some((message) => isFixReply(message, settled))) return true;
     const roster = this.deps.people ? await this.deps.people().catch(() => [] as string[]) : [];
     return authorReplied(row, settled, learned, roster, true);
   }
@@ -842,7 +855,7 @@ export class AutoReview {
     const detail = blockers > 0 ? `${blockers} blocker${blockers === 1 ? '' : 's'}` : 'Request change';
     await finish('blockers', detail);
     if (first.round >= settings.maxRounds) {
-      await this.deps.push({ title: `${run.key}: ${first.round} rounds, still ${detail}`, body: 'The arena is closed. Talk to the author, or say on it again for a new arena.', url, tag: `auto-review-${first.id}` });
+      await this.deps.push({ title: `${run.key}: ${first.round} rounds, still ${detail}`, body: 'Out of rounds: DOCK reviews again only after the author answers. Talk to the author, or say on it again for a new arena.', url, tag: `auto-review-${first.id}` });
       return;
     }
     await this.deps.push({ title: `${run.key}: ${detail}`, body: 'The auto review needs you. Open Agents.', url, tag: `auto-review-${first.id}` });
@@ -851,7 +864,7 @@ export class AutoReview {
   /** Keeps the verdict post of a round for later, so the owner can cancel or edit it before it goes out. */
   private async schedule(run: Orchestration, group: AutoReviewRecord[], settings: AutoReviewSettings): Promise<void> {
     const first = group[0];
-    if (!settings.post || first.round > settings.maxRounds) return;
+    if (!settings.post) return;
     const owner = await this.deps.owner();
     if (!owner.discordUserId) {
       await this.deps.update(first.id, { postStatus: 'skipped', postDetail: 'No Discord user id in Settings' });

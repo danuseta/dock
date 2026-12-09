@@ -623,6 +623,26 @@ test('the arena closes on approve, on a closed pull request, after the last roun
   assert.match(last.records[0].postText ?? '', /round 3 · @ abc1234 · Request change · 1 blocker$/, 'the last round is still posted');
 });
 
+test('an arena out of rounds reviews again once the author answers the last round, on the same head or a new one', async () => {
+  const afterLast = new Date(NOW.getTime() - 5 * 60_000);
+  const sameHead = arena({ round: 3, messages: [message('m7', afterLast, 'mas danu, blocker 1 valid tapi bukan di kode, keputusannya ada di body PR.\nDOCK-FIX round 3 · head abc1234', { webhookId: '7' })] });
+  sameHead.deps.pull = async () => ({ open: true, headSha: 'abc1234' });
+  assert.strictEqual(await sameHead.review.tick(), 1, 'a DOCK-FIX answer on the same head opens round 4');
+  assert.deepStrictEqual(sameHead.records.map((record) => record.round), [4]);
+
+  const newHead = arena({ round: 3, messages: [message('m7', afterLast, 'fixed di def5678.\nDOCK-FIX round 3 · head def5678', { webhookId: '7' })], commitAt: new Date(NOW.getTime() - 60_000) });
+  assert.strictEqual(await newHead.review.tick(), 1, 'a DOCK-FIX for a new head opens round 4');
+  assert.deepStrictEqual(newHead.records.map((record) => [record.headSha, record.round]), [['abc1234', 3], ['def5678', 4]]);
+
+  const before = arena({ round: 3, messages: [message('m7', new Date(NOW.getTime() - 60 * 60_000), 'DOCK-FIX round 2 · head def5678', { webhookId: '7' })] });
+  assert.strictEqual(await before.review.tick(), 0, 'an answer from before the last round does not reopen it');
+  assert.strictEqual(before.review.skipReason('t1'), 'arena closed: 3 rounds');
+
+  const remind = arena({ round: 3, messages: [message('m7', afterLast, 'mas danu, fix udah naik, boleh dicek lagi? makasih\nDOCK-REMIND', { webhookId: '7' })] });
+  assert.strictEqual(await remind.review.tick(), 0, 'a reminder alone is not an answer');
+  assert.strictEqual(remind.review.skipReason('t1'), 'arena closed: 3 rounds');
+});
+
 test('a new on it after the arena closed opens a new arena, counting rounds from 1 again', async () => {
   const w = arena({ status: 'clean', round: 2, claim: new Date(NOW.getTime() - 60_000), startedAt: new Date(NOW.getTime() - 30 * 60_000) });
   assert.strictEqual(await w.review.tick(), 1);
