@@ -41,7 +41,7 @@ test('copy as text has the ticket, every line with its source, and the time per 
 
 test('Logs sits in the System group between Workspace and System Settings, with its route', () => {
   const layout = readFileSync(new URL('../components/AppLayout.tsx', import.meta.url), 'utf8');
-  assert.match(layout, /path: '\/workspace'[^\n]*\n\s*\{ path: '\/logs', label: 'Logs', icon: ScrollText, badge: 0, group: 'System' \},\n\s*\{ path: '\/settings'/);
+  assert.match(layout, /path: '\/workspace'[^\n]*\r?\n\s*\{ path: '\/logs', label: 'Logs', icon: ScrollText, badge: 0, group: 'System' \},\r?\n\s*\{ path: '\/settings'/);
   const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
   assert.match(app, /case '\/logs': return <LogsPage \/>;/);
   assert.match(app, /path === '\/logs'/);
