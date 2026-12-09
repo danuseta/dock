@@ -1,4 +1,4 @@
-import type { ChecksState, PullRequestSignal } from './pr-signals';
+import { approvalCount, type ChecksState, type PullRequestSignal } from './pr-signals';
 import type { QaRun, QaTestedHeads } from './qa-local';
 
 export interface GateResult { ok: boolean; reason: string | null; detail?: unknown }
@@ -38,6 +38,7 @@ export interface ConductorGatesDeps {
   labels?(key: string): Promise<string[]>;
   /** The ticket's Jira status now; a move to UAT CHECK needs it, so a ticket past UAT CHECK is never pulled back. */
   statusNow?(key: string): Promise<string | null>;
+  approvalsNeeded?(key: string, pulls: TicketPull[]): Promise<number>;
 }
 
 export interface DocsPull extends PullLive { author: string; title: string; reviewers: string[]; mergeable: boolean | null }
@@ -160,16 +161,23 @@ export class ConductorGates {
     const stranger = pulls.find((pull) => !listed.has(pull.url.toLowerCase()));
     if (stranger) return { ok: false, reason: `${stranger.repo} #${stranger.number} is not a pull request of ${key}` };
     const toMerge: Array<(typeof pulls)[number] & { headSha: string }> = [];
+    let needed: number | null = null;
     for (const pull of pulls) {
       const live = await this.deps.pull(pull.owner, pull.repo, pull.number);
       const name = label(pull, pull.side);
       if (live.state === 'merged') continue;
       if (live.state === 'closed') return { ok: false, reason: `${name} is closed` };
       if (live.draft) return { ok: false, reason: `${name} is a draft` };
-      if (await this.deps.conflict(pull.owner, pull.repo, pull.number)) return { ok: false, reason: `${name} has a conflict` };
+      if (await this.deps.conflict(pull.owner, pull.repo, pull.number)) return { ok: false, reason: `${name} has a conflict`, detail: { conflict: pull } };
       const signal = await this.deps.signal(pull.owner, pull.repo, pull.number, live.headSha);
       if (signal.checks !== 'passing') return { ok: false, reason: `${checksText(signal.checks)} on ${name}` };
-      if (signal.reviewDecision !== 'approved') return { ok: false, reason: `${name} is ${signal.reviewDecision === 'changes_requested' ? 'waiting on requested changes' : 'not approved'}` };
+      if (signal.reviewDecision === 'changes_requested') return { ok: false, reason: `${name} is waiting on requested changes` };
+      needed ??= this.deps.approvalsNeeded ? await this.deps.approvalsNeeded(key, own.prs) : 1;
+      const approvals = approvalCount(signal, needed);
+      if (!approvals.complete) {
+        const detail = { approvals: { ...approvals, reviewers: signal.approvals ?? [] } };
+        return { ok: false, reason: approvals.have ? `${name} has ${approvals.have} / ${approvals.needed} approvals` : `${name} is not approved`, detail };
+      }
       toMerge.push({ ...pull, headSha: live.headSha });
     }
     if (toMerge.some((pull) => pull.side === 'fe')) {

@@ -13,7 +13,7 @@ import { blackboard } from './blackboard';
 import { STALE_TEXT, SILENT_TEXT, chatService } from './chat';
 import { TAKEN_HARD_TEXT } from './chat-interactions';
 import { parsePull, prSide } from './conductor-gates';
-import { cancelJob, conductor, conductorActive, conductorGates, useMergeAsk, useMyKeys } from './conductor-live';
+import { cancelJob, conductor, conductorActive, conductorGates, mergeApprovalsNeeded, useMergeAsk, useMyKeys } from './conductor-live';
 import { conductorStore } from './conductor-store';
 import type { JobInput } from './conductor';
 import { confluenceFrom } from './confluence';
@@ -48,6 +48,7 @@ import { discordApiBase } from './mock-base';
 import { UAT_BUG_FIX_KEY, readUatBugFix } from './ops-rules';
 import { OrchestratorInputError, orchestratorService } from './orchestrator';
 import { orchestratorCron } from './orchestrator-cron-live';
+import { approvalCount, type ReviewDecision } from './pr-signals';
 import { pushService } from './push';
 import { createJiraHttp, JiraSprintClient } from './jira-sprint';
 import { latestQaRun, qaDir, qaEnabled, qaTickets } from './qa-local-live';
@@ -189,11 +190,17 @@ async function postedIds(): Promise<string[]> {
   return Array.isArray(value) ? value.map(String) : [];
 }
 
-async function prsWithSignals(key: string): Promise<Array<SenderPr & { repo: string; reviewDecision: string }>> {
+async function prsWithSignals(key: string): Promise<Array<SenderPr & { repo: string; title: string; reviewDecision: string; approvals?: string[] }>> {
   const prs = (await github.cachedPullRequestsForTicket(key)) ?? [];
   const live = prs.filter((pr) => pr.status === 'open' || pr.status === 'draft');
-  const signals = (live.length ? await github.getPullRequestSignals(key, live) : {}) as Record<string, { checks: string; reviewDecision: string }>;
-  return prs.map((pr) => ({ url: pr.url, number: pr.number, status: pr.status, repo: pr.repo, checks: signals[pr.url]?.checks ?? 'none', reviewDecision: signals[pr.url]?.reviewDecision ?? 'none' }));
+  const signals = (live.length ? await github.getPullRequestSignals(key, live) : {}) as Record<string, { checks: string; reviewDecision: string; approvals?: string[] }>;
+  return prs.map((pr) => ({ url: pr.url, number: pr.number, status: pr.status, repo: pr.repo, title: pr.title, checks: signals[pr.url]?.checks ?? 'none', reviewDecision: signals[pr.url]?.reviewDecision ?? 'none', approvals: signals[pr.url]?.approvals }));
+}
+
+async function approvalsComplete(key: string, prs: Array<{ title: string; reviewDecision: string; approvals?: string[] }>): Promise<(pr: { reviewDecision: string; approvals?: string[] }) => boolean> {
+  const ticket = (await myTickets()).find((row) => String(row.key) === key);
+  const needed = await mergeApprovalsNeeded(key, prs.map((pr) => pr.title), ticket ? { issueType: ticket.issueType ?? null, status: ticket.status ?? null } : undefined);
+  return (pr) => approvalCount({ reviewDecision: pr.reviewDecision as ReviewDecision, approvals: pr.approvals }, needed).complete;
 }
 
 const pullFiles = new Map<string, string[]>();
@@ -337,9 +344,10 @@ async function facts(items: PlanRow[]): Promise<RunnerFacts> {
   for (const ticket of rows) {
     const prs = await prsWithSignals(ticket.key).catch(() => []);
     if (prs.length) {
+      const complete = await approvalsComplete(ticket.key, prs);
       merge.push({
         ticketKey: ticket.key,
-        prs: prs.filter((pr) => pr.status !== 'closed').map((pr) => ({ url: pr.url, side: prSide(pr.url), number: pr.number, checks: pr.checks, approved: pr.reviewDecision === 'approved', merged: pr.status === 'merged' })),
+        prs: prs.filter((pr) => pr.status !== 'closed').map((pr) => ({ url: pr.url, side: prSide(pr.url), number: pr.number, checks: pr.checks, approved: complete(pr), merged: pr.status === 'merged' })),
         blocks: plan.filter((other) => other.blockedBy.includes(ticket.key)).length,
       });
     }
@@ -395,6 +403,7 @@ async function board(): Promise<RunnerBoard | null> {
   const prLabels = new Map<string, string[]>();
   const tickets: BoardTicket[] = [];
   const reviewWaits = new Map<string, string[]>();
+  const mergeReady = new Map<string, string[]>();
   for (const ticket of rows) {
     const waitKeys = isDoneStatus(ticket.status) ? [] : openBlockers(blockedByKeys(ticket), statusOf);
     const waitsOn: string[] = [];
@@ -407,10 +416,13 @@ async function board(): Promise<RunnerBoard | null> {
     }
     if (!isDoneStatus(ticket.status) && !isTodoStatus(ticket.status) && !waitKeys.length) {
       const prs = await prsWithSignals(ticket.key).catch(() => []);
-      const waiting = prs.filter((pr) => (pr.status === 'open' || pr.status === 'draft') && pr.reviewDecision !== 'approved').map((pr) => pr.url);
+      const complete = prs.length ? await approvalsComplete(String(ticket.key), prs).catch(() => (pr: { reviewDecision: string }) => pr.reviewDecision === 'approved') : () => false;
+      const open = prs.filter((pr) => pr.status === 'open' || pr.status === 'draft');
+      const waiting = open.filter((pr) => !complete(pr)).map((pr) => pr.url);
       if (waiting.length) reviewWaits.set(ticket.key, waiting);
+      else if (open.length && open.every((pr) => pr.status === 'open' && pr.checks === 'passing')) mergeReady.set(String(ticket.key), open.map((pr) => pr.url));
     }
-    tickets.push({ key: String(ticket.key), title: String(ticket.title ?? ''), status: ticket.status ?? null, labels: Array.isArray(ticket.labels) ? ticket.labels.map(String) : [], waitsOn, waitKeys, teammate: waitKeys.some((key) => !own.has(key)), since: null, reviewWait: null });
+    tickets.push({ key: String(ticket.key), title: String(ticket.title ?? ''), status: ticket.status ?? null, labels: Array.isArray(ticket.labels) ? ticket.labels.map(String) : [], waitsOn, waitKeys, teammate: waitKeys.some((key) => !own.has(key)), since: null, reviewWait: null, mergeReady: mergeReady.get(String(ticket.key)) ?? null });
   }
   const now = new Date().toISOString();
   const waitSince = await sinceMap(WAIT_SINCE_KEY, tickets.filter((ticket) => ticket.waitKeys.length).map((ticket) => `${ticket.key}>${ticket.waitKeys.join(',')}`), now);

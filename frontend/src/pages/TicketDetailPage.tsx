@@ -39,6 +39,7 @@ import { StackedOnBadge } from '../components/ticket/StackedOnBadge';
 import { StartDecisionCard } from '../components/ticket/StartDecisionCard';
 import { TestedThroughChip } from '../components/ticket/TestedThrough';
 import { TicketSousFlow } from '../components/ticket/TicketSousFlow';
+import { MergeGateCard } from '../components/ticket/MergeGateCard';
 import { MENU_WIDTH, TicketMenu, type TicketMenuTarget } from '../components/ticket/TicketMenu';
 import { useTicketWork } from '../components/ticket/useTicketWork';
 import { APPROVE_REVIEW, SAVE_DEMO_LINK, SEND_TO_DISCORD, CHECK_CONFLICTS, GRADE_TICKET_AGAIN, START_TICKET_ANYWAY } from '../graphql/mutations';
@@ -473,6 +474,7 @@ const TicketDetailPage: React.FC<TicketDetailPageProps> = ({ ticketKey, onBack, 
               {(description || (!ticket.userStory && !ticket.problemDefinition)) && <JiraField title="Description" text={description || NO_DESCRIPTION} />}
               {ticket.reference?.trim() && <JiraField title="Reference" field="customfield_10333" text={ticket.reference} />}
               {ticket.developerContext?.trim() && <JiraField title="Developer Context" field="customfield_10340" text={ticket.developerContext} />}
+              {!monitoring && <MergeGateCard ticketKey={ticket.key} />}
               {!monitoring && <TicketSousFlow ticketKey={ticket.key} />}
             </div>
 

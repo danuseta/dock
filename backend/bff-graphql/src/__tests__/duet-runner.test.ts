@@ -992,6 +992,18 @@ describe('DuetRunner flow (lead)', () => {
     assert.match(String(t.jobs[0].payload?.text), /sudah 3 hari nunggu approve/);
   });
 
+  it('a ticket whose CI passes and approvals are complete merges once a day, asking first when askBeforeMerge is on', async () => {
+    const board = () => boardOf([ticket('QRD-1647', 'PR Review', { mergeReady: [PR] }), ticket('QRD-1653', 'PR Review', { reviewWait: { prs: [PR], since: '2026-12-02T09:00:00Z' } })]);
+    const direct = setup({ askBeforeMerge: false, board });
+    await direct.runner.runFlow();
+    await direct.runner.runFlow();
+    assert.deepEqual(direct.jobs.map((job) => [job.kind, job.ticketKey, job.payload?.prs]), [['merge', 'QRD-1647', [PR]]]);
+    const asking = setup({ askBeforeMerge: true, board });
+    await asking.runner.runFlow();
+    assert.equal(asking.jobs.length, 0, 'askBeforeMerge still asks');
+    assert.ok(asking.messages.some((row) => row.level === 'need-you' && /Merge QRD-1647/.test(row.text)));
+  });
+
   it('E7: a health problem pushes once; a new problem pushes again', async () => {
     let problems = ['the Duet session runs on machine laptop, not workspace'];
     const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, health: () => problems });

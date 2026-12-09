@@ -80,6 +80,7 @@ import type { AnswerInput } from '../integrations/chat-interactions';
 import { SprintBusyError, SprintInputError, sprintDashboardService } from '../integrations/sprint-dashboard';
 import { dockMode, ownRuns } from '../mode';
 import { conductor } from '../integrations/conductor-live';
+import { lightConflicts, mergeGateCard } from '../integrations/light-conflict-live';
 import { duetService } from '../integrations/duet-live';
 import { createDuetResolvers, withDuetEntry } from './duet';
 import { buildIssueBody, currentBuild, dockIssueError, draftUrl, issueEnvironment, issueTitle, issuesRepo, reporterName, type IssueDraft } from '../integrations/dock-issues';
@@ -533,6 +534,12 @@ export const resolvers = {
     checkpoints: (_: unknown, { key }: { key: string }) => orchestratorService.checkpoints(key),
     sousFlow: async () => storedSousFlow((await storageService.getSettingValues([SOUS_FLOW_KEY]))[0]?.value),
     ticketSousFlow: (_: unknown, { key }: { key: string }) => ticketProfile(key),
+    mergeGate: (_: unknown, { key }: { key: string }) => {
+      let ticket: string;
+      try { ticket = normalizeTicketKey(key); } catch { throw new GraphQLError('A valid ticket key is required', { extensions: { code: 'BAD_USER_INPUT' } }); }
+      return mergeGateCard(ticket);
+    },
+    lightRunStats: () => lightConflicts.stats(),
     sousFlowPrompt: async (_: unknown, { profile, key }: { profile: string; key?: string | null }) => {
       const lines = flowLines(profileFor(await sousFlowSettings(), profile).profile);
       return { lines, prompt: sousStartPrompt(key?.trim().toUpperCase() || 'QRD-…', null, lines) };
@@ -1044,6 +1051,14 @@ export const resolvers = {
         throw new GraphQLError(status ? `Jira responded ${status}` : error instanceof Error ? error.message : 'The QA guide could not be written', { extensions: { code: status ? 'BAD_GATEWAY' : 'BAD_USER_INPUT' } });
       }
     },
+    resolveConflictWithLight: async (_: unknown, { key, pr }: { key: string; pr: string }) => {
+      let ticket: string;
+      try { ticket = normalizeTicketKey(key); } catch { throw new GraphQLError('A valid ticket key is required', { extensions: { code: 'BAD_USER_INPUT' } }); }
+      const own = ((await githubAPI.cachedPullRequestsForTicket(ticket)) ?? []).find((item) => item.url.toLowerCase() === pr.trim().toLowerCase());
+      if (!own) throw new GraphQLError(`${pr} is not a pull request of ${ticket}`, { extensions: { code: 'BAD_USER_INPUT' } });
+      const out = await lightConflicts.start(ticket, own.url, 'owner');
+      return { started: out.started, reason: out.reason };
+    },
     openPlanningChat: async (_: unknown, { sprint }: { sprint: string }) => {
       const name = sprint.trim();
       if (!name) throw new GraphQLError('sprint is required', { extensions: { code: 'BAD_USER_INPUT' } });
@@ -1541,7 +1556,7 @@ export const protectedQueries = [
   'sprintList', 'sprintDashboard', 'sprintTrend', 'sprintDashboardSettings', 'sprintIssueEvents', 'orchestratorCronSettings', 'orchestratorCronStatus', 'pushPublicKey', 'ownerName', 'forumTagStatus',
   'dockBuild', 'dockIssues', 'dockIssue', 'dockIssueDraftUrl', 'workspaceDir', 'workspaceFile', 'runThinking', 'runThinkingRaw', 'retro', 'sprintPlan',
   'planningSprints', 'sprintDraft', 'sprintDraftVisuals', 'planningChatPrompt', 'sprintPlanSignal', 'planningFlow', 'planningSplitPage', 'previewSprintDraftPublish', 'sprintDrift', 'acIncoming', 'ticketSummary', 'ticketReadiness', 'ticketGrade',
-  'checkpoints', 'sousFlow', 'ticketSousFlow', 'sousFlowPrompt', 'opsRules', 'sprintStart', 'workspaceResources', 'qaQueue', 'qaQueuePosition', 'worktrees',
+  'checkpoints', 'sousFlow', 'ticketSousFlow', 'mergeGate', 'lightRunStats', 'sousFlowPrompt', 'opsRules', 'sprintStart', 'workspaceResources', 'qaQueue', 'qaQueuePosition', 'worktrees',
   'judgeDays', 'judgeDay', 'judgeWaiting', 'judgeSettings', 'lessons',
   'duetStatus', 'duetPlan', 'duetMessages', 'duetActions', 'duetEvents', 'duetAgent', 'duetProgress', 'duetHealth', 'conductorStatus',
   'duetDaily', 'duetAgenda', 'previewDuetAgenda', 'duetStartDecision',
@@ -1582,6 +1597,7 @@ export const protectedMutations = [
   'setSousFlow',
   'setTicketSousFlow',
   'writeQaGuide',
+  'resolveConflictWithLight',
   'setStatusAfterMerge',
   'setWorktreeMerged',
   'setHoldNewSprint',

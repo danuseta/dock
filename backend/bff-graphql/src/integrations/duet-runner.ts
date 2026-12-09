@@ -683,9 +683,22 @@ export class DuetRunner {
       await this.moveRfp(read.tickets, rows);
       await this.proveEscalated(read.tickets, rows);
       await this.followUpReviews(read.tickets, rows);
+      await this.mergeReady(read.tickets, rows);
       if (rows.length) await this.sayReport(rows.slice(0, 20), []);
     } finally {
       this.flowing = false;
+    }
+  }
+
+  private async mergeReady(tickets: BoardTicket[], rows: string[][]): Promise<void> {
+    for (const ticket of tickets) {
+      const prs = ticket.mergeReady;
+      if (!prs?.length) continue;
+      const signal = `merge-ready:${ticket.key}:${[...prs].sort().join(',')}:${this.today()}`;
+      if (await this.deps.bus.has(signal)) continue;
+      const state = await this.runOp({ type: 'merge', ticketKey: ticket.key, prs, dependsOn: [] }, 'duet');
+      await this.deps.bus.emit({ source: 'Duet', kind: 'duet.merge-ready', ticketKey: ticket.key, summary: `${ticket.key}: CI passing and approvals complete`, dedupKey: signal, payload: { quiet: true } });
+      rows.push([ticket.key, 'Merge: CI passing and approvals complete, then UAT MERGED', state]);
     }
   }
 

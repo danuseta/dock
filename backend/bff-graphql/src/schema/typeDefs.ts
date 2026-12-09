@@ -300,6 +300,8 @@ export const typeDefs = gql`
     lightBlastLoops: Int!
     "push (to the pull request branch) or draft (a draft pull request)."
     lightPublish: String!
+    "A merge conflict with the base branch goes to the light runner."
+    lightForConflicts: Boolean!
     hasGoogleClientSecret: Boolean!
     googleCalendarConnected: Boolean!
     googleCalendarError: String
@@ -2612,6 +2614,56 @@ export const typeDefs = gql`
     error: String
   }
 
+  type LightStage {
+    name: String!
+    seconds: Int!
+  }
+
+  type LightRun {
+    id: ID!
+    pr: String!
+    "gate or owner."
+    by: String!
+    "running or done."
+    state: String!
+    startedAt: String!
+    endedAt: String
+    stages: [LightStage!]!
+    files: [String!]!
+    "pushed, tests-failed, over-limit or failed; null while running."
+    result: String
+  }
+
+  type MergeGatePr {
+    url: String!
+    number: Int!
+    side: String
+    status: String!
+    checks: String
+    "Approvals from distinct GitHub reviewers."
+    approvals: Int!
+    reviewers: [String!]!
+    conflict: Boolean
+  }
+
+  type MergeGate {
+    key: String!
+    "Approvals each pull request needs: 1 for a Bug, a UAT fix or [HOTFIX], 2 otherwise."
+    needed: Int!
+    prs: [MergeGatePr!]!
+    light: LightRun
+  }
+
+  type LightRunStats {
+    runs: Int!
+    averageSeconds: Int
+  }
+
+  type LightRunStart {
+    started: Boolean!
+    reason: String
+  }
+
   type QaGuideResult {
     written: Boolean!
     """off when the switch is off, unchanged when the block already holds these lines."""
@@ -3002,6 +3054,7 @@ export const typeDefs = gql`
     lightBlastCheck: String
     lightBlastLoops: Int
     lightPublish: String
+    lightForConflicts: String
     googleClientId: String
     googleClientSecret: String
     googleCalendarId: String
@@ -3486,6 +3539,10 @@ export const typeDefs = gql`
     sousFlow: String!
     "The Sous flow profile the ticket was given; null when it follows the person's own profile."
     ticketSousFlow(key: String!): String
+    "CI, approvals, conflict and the light run of the ticket's pull requests."
+    mergeGate(key: String!): MergeGate!
+    "Light runs of the last 7 days and their average time from stage times."
+    lightRunStats: LightRunStats!
     "What a profile adds to the sous prompt; key names the ticket in the preview."
     sousFlowPrompt(profile: String!, key: String): SousFlowPrompt!
     opsRules: OpsRules!
@@ -3717,6 +3774,8 @@ export const typeDefs = gql`
     setTicketSousFlow(key: String!, profile: String): String
     "Writes the QA guide block in the ticket's Developer Context now, whatever the Sous flow switch says."
     writeQaGuide(key: String!): QaGuideResult!
+    "Sends the pull request's conflict with its base branch to the light runner."
+    resolveConflictWithLight(key: String!, pr: String!): LightRunStart!
     "Saves the status-after-merge rule JSON after validation and returns it normalized; an empty string resets it."
     setStatusAfterMerge(value: String!): String!
     "Saves the worktree-merged rule JSON after validation and returns it normalized; an empty string resets it."

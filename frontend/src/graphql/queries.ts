@@ -333,6 +333,7 @@ export const GET_SETTINGS = gql`
       lightBlastCheck
       lightBlastLoops
       lightPublish
+      lightForConflicts
       discordMessageTemplate
       prTagEnabled
       prTagTemplate
@@ -1065,6 +1066,29 @@ export const SET_SOUS_FLOW = gql`
 export const GET_TICKET_SOUS_FLOW = gql`
   query GetTicketSousFlow($key: String!) {
     ticketSousFlow(key: $key)
+  }
+`;
+
+export const GET_MERGE_GATE = gql`
+  query GetMergeGate($key: String!) {
+    mergeGate(key: $key) {
+      key
+      needed
+      prs { url number side status checks approvals reviewers conflict }
+      light { id pr by state startedAt endedAt stages { name seconds } files result }
+    }
+  }
+`;
+
+export const GET_LIGHT_RUN_STATS = gql`
+  query GetLightRunStats {
+    lightRunStats { runs averageSeconds }
+  }
+`;
+
+export const RESOLVE_CONFLICT_WITH_LIGHT = gql`
+  mutation ResolveConflictWithLight($key: String!, $pr: String!) {
+    resolveConflictWithLight(key: $key, pr: $pr) { started reason }
   }
 `;
 

@@ -20,7 +20,7 @@ const run = (over: Partial<QaRun> = {}): QaRun => ({
   passed: 5, failed: 0, blocked: 0, error: null, startedAt: '2026-12-02T04:00:00.000Z', updatedAt: null, finishedAt: null, ...over,
 });
 
-function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; live?: Record<string, Partial<PullLive>>; signal?: Record<string, PullRequestSignal>; conflict?: string[]; blockers?: string[]; impact?: ImpactResult; latest?: QaRun | null; deployed?: boolean; complete?: boolean; tested?: { be: string | null; fe: string | null }; lacks?: string[]; compares?: string[]; docs?: Record<string, Partial<DocsPull>>; files?: Record<string, string[] | null>; me?: string; labels?: string[] | null; status?: string | null } = {}) {
+function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; live?: Record<string, Partial<PullLive>>; signal?: Record<string, PullRequestSignal>; conflict?: string[]; blockers?: string[]; impact?: ImpactResult; latest?: QaRun | null; deployed?: boolean; complete?: boolean; tested?: { be: string | null; fe: string | null }; lacks?: string[]; compares?: string[]; docs?: Record<string, Partial<DocsPull>>; files?: Record<string, string[] | null>; me?: string; labels?: string[] | null; status?: string | null; needed?: number } = {}) {
   const pulls = over.pulls ?? { 'QRD-1': [ticketPull(BE, 'open'), ticketPull(FE, 'open')] };
   const deps: ConductorGatesDeps = {
     ticketPulls: async (key) => ({ prs: pulls[key] ?? [], complete: over.complete ?? true }),
@@ -55,6 +55,7 @@ function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; 
     me: async () => over.me ?? 'DanuSeta',
     ...(over.labels !== undefined ? { labels: async () => { if (!over.labels) throw new Error('Jira down'); return over.labels; } } : {}),
     ...(over.status !== undefined ? { statusNow: async () => { if (!over.status) throw new Error('Jira down'); return over.status; } } : {}),
+    ...(over.needed !== undefined ? { approvalsNeeded: async () => over.needed! } : {}),
   };
   return new ConductorGates(deps);
 }
@@ -106,6 +107,18 @@ test('merge gate: failing or pending checks, no approval, a conflict or a draft 
   assert.strictEqual((await world({ signal: { [BE]: { checks: 'passing', reviewDecision: 'none' } } }).mergeGate('QRD-1', [BE, FE])).reason, 'BE #1552 is not approved');
   assert.strictEqual((await world({ conflict: [FE] }).mergeGate('QRD-1', [BE, FE])).reason, 'FE #1348 has a conflict');
   assert.strictEqual((await world({ live: { [BE]: { draft: true } } }).mergeGate('QRD-1', [BE, FE])).reason, 'BE #1552 is a draft');
+});
+
+test('merge gate: approvals are counted from distinct reviewers against the count needed', async () => {
+  const one = { checks: 'passing' as const, reviewDecision: 'approved' as const, approvals: ['alvin'] };
+  const held = await world({ needed: 2, signal: { [BE]: one } }).mergeGate('QRD-1', [BE, FE]);
+  assert.strictEqual(held.reason, 'BE #1552 has 1 / 2 approvals');
+  assert.deepStrictEqual(held.detail, { approvals: { have: 1, needed: 2, complete: false, reviewers: ['alvin'] } });
+  const two = { checks: 'passing' as const, reviewDecision: 'approved' as const, approvals: ['alvin', 'yusril'] };
+  assert.strictEqual((await world({ needed: 2, signal: { [BE]: two, [FE]: two } }).mergeGate('QRD-1', [BE, FE])).ok, true);
+  assert.strictEqual((await world({ needed: 1, signal: { [BE]: one, [FE]: one } }).mergeGate('QRD-1', [BE, FE])).ok, true, 'a Bug, UAT fix or hotfix needs one');
+  assert.strictEqual((await world({ needed: 2, signal: { [BE]: { ...two, reviewDecision: 'changes_requested' } } }).mergeGate('QRD-1', [BE, FE])).reason, 'BE #1552 is waiting on requested changes');
+  assert.deepStrictEqual((await world({ conflict: [FE] }).mergeGate('QRD-1', [BE, FE])).detail, { conflict: { url: FE, owner: 'qonekid', repo: 'ms-client-dashboard-frontend', number: 1348, side: 'fe' } }, 'a conflict names the pull request for the light runner');
 });
 
 test('merge gate: an impact hit holds; Merge anyway skips only the impact check; unknown impact holds', async () => {
