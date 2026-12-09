@@ -1,4 +1,4 @@
-import { Bell, CalendarDays, FlaskConical, Gavel, GitBranch, LayoutPanelLeft, Lock, MessageSquare, Mail, MessagesSquare, Monitor, Plug, Route, ScanSearch, ShieldCheck, Users, Workflow, type LucideIcon } from 'lucide-react';
+import { Bell, Bot, CalendarDays, FlaskConical, Gavel, GitBranch, LayoutPanelLeft, Lock, MessageSquare, Mail, MessagesSquare, Monitor, Plug, Route, ScanSearch, ShieldCheck, Users, Workflow, type LucideIcon } from 'lucide-react';
 import { normalizeCaveman, normalizeRtk } from '../chat/chatDefaults';
 import { hasPage, type DockMode } from '../lib/dockMode';
 import { DEFAULT_DISCORD_MESSAGE_TEMPLATE, DEFAULT_PR_TAG_ROLE, DEFAULT_PR_TAG_TEMPLATE, getDiscordTemplateError, getPrTagError } from '../lib/discordTemplate';
@@ -6,7 +6,7 @@ import { parseNotificationPrefs, prefsToValues, valuesToPrefs } from '../lib/not
 import { DEFAULT_PERSONALITIES, DEFAULT_REVIEW_POST_TEMPLATE, DEFAULT_REVIEW_REPLY_TEMPLATE, DEFAULT_REVIEW_SKILL, REVIEW_NUMBERS, reviewMessageErrors, reviewNumberErrors } from '../lib/reviewMessages';
 import { isValidServiceHealthRefreshSeconds, normalizeServiceHealthRefreshSeconds } from '../lib/serviceHealthRefresh';
 
-export type SectionId = 'general' | 'chat' | 'notifications' | 'security' | 'jira' | 'github' | 'discord' | 'calendar' | 'machines' | 'claude' | 'review' | 'planflow' | 'sousflow' | 'judge' | 'qa' | 'messages' | 'plugins';
+export type SectionId = 'general' | 'chat' | 'notifications' | 'security' | 'jira' | 'github' | 'discord' | 'calendar' | 'machines' | 'claude' | 'review' | 'planflow' | 'sousflow' | 'duet' | 'judge' | 'qa' | 'messages' | 'plugins';
 export type DraftSectionId = 'general' | 'chat' | 'notifications' | 'jira' | 'github' | 'discord' | 'calendar' | 'review' | 'messages' | 'plugins';
 export type SectionGroup = 'You' | 'Connections' | 'Automation' | 'Messages & plugins';
 export type SectionValues = Record<string, string>;
@@ -117,6 +117,7 @@ export const SETTINGS_SECTIONS: SectionInfo[] = [
   { id: 'review', label: 'Review', title: 'Review', description: 'What DOCK does on its own when you say on it in a pr-review thread.', icon: ScanSearch, group: 'Automation' },
   { id: 'planflow', label: 'Planning flow', title: 'Planning flow', description: 'The planning stages from Jira to Publish: which run, who holds each, and which needs approval. Every action here saves immediately.', icon: Workflow, group: 'Automation' },
   { id: 'sousflow', label: 'Sous flow', title: 'Sous flow', description: 'The sous stages from picking the ticket to the Jira status: which run, and after each one whether sous goes on, asks first or stops. Every action here saves immediately.', icon: Route, group: 'Automation' },
+  { id: 'duet', label: 'Duet', title: 'Duet', description: 'The daily session Duet opens every work day and the agenda it starts with. Every action here saves immediately.', icon: Bot, group: 'Automation' },
   { id: 'judge', label: 'Judge', title: 'Judge', description: "The agent that reads the sprint's sessions for the retro: on or off (off by default), its Claude account, its windows and when a day's answer is due.", icon: Gavel, group: 'Automation' },
   { id: 'qa', label: 'QA local', title: 'QA local', description: 'Whether QA local runs on its own when a ticket built here opens a pull request, and again after its fix.', icon: FlaskConical, group: 'Automation' },
   { id: 'messages', label: 'Discord messages', title: 'Discord messages', description: 'How the ticket summary, the review post and the reply after a fix read in Discord.', icon: Mail, group: 'Messages & plugins' },
@@ -137,6 +138,7 @@ const SECTION_FIELDS: Record<SectionId, string[]> = {
   review: ['Review when I say on it', 'LGTM when the review is clean', 'Send review findings to the Task session', 'Post the review to the thread', 'Reply after a fix', 'Remind reviewers', 'Re-review new commits without DOCK-FIX', 'Post delay', 'Re-review wait', 'Max rounds', 'Stop word'],
   planflow: ['Stages', 'Skip stage', 'Approval'],
   sousflow: ['Stages', 'Skip stage', 'After each stage', 'Light runner', 'Max production lines', 'Max production files', 'Worker model', 'Browser check', 'Blast check', 'Publish'],
+  duet: ['Daily new session', 'Start hour', 'Work days', 'Show the agenda on Home', 'Agenda template', 'Reset to default', 'Preview today'],
   judge: ['Judge on or off', 'Judge account', 'Idle minutes', 'Answer cutoff'],
   qa: ['Run after PR', 'QA local'],
   messages: ['Message template', 'Preview', 'Reviewer tag', 'Review post', 'Review reply', 'Skill', 'Template', 'Personality', 'Guild personalities'],
@@ -154,7 +156,7 @@ export const isDraftSection = (id: SectionId): id is DraftSectionId => (DRAFT_SE
 
 /** A section shows only when its page does: a workspace DOCK has no calendar to connect. */
 export const visibleSections = (mode: DockMode) => SETTINGS_SECTIONS.filter((section) => (
-  (section.id !== 'chat' || hasPage(mode, '/sessions')) && (section.id !== 'calendar' || hasPage(mode, '/calendar')) && (section.id !== 'claude' || hasPage(mode, '/sessions')) && (section.id !== 'planflow' || hasPage(mode, '/planning')) && (section.id !== 'sousflow' || hasPage(mode, '/sessions')) && (section.id !== 'judge' || hasPage(mode, '/sessions')) && (section.id !== 'qa' || hasPage(mode, '/sessions'))
+  (section.id !== 'chat' || hasPage(mode, '/sessions')) && (section.id !== 'calendar' || hasPage(mode, '/calendar')) && (section.id !== 'claude' || hasPage(mode, '/sessions')) && (section.id !== 'planflow' || hasPage(mode, '/planning')) && (section.id !== 'sousflow' || hasPage(mode, '/sessions')) && (section.id !== 'judge' || hasPage(mode, '/sessions')) && (section.id !== 'qa' || hasPage(mode, '/sessions')) && (section.id !== 'duet' || hasPage(mode, '/duet'))
 ));
 
 /** `?section=` picks the section; the Google OAuth redirect (`?google=`) lands on Calendar. */

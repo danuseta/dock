@@ -2211,3 +2211,27 @@ export const GET_TICKET_LOG = gql`
     ticketLog(key: $key) { key stage entries { at stage text source } }
   }
 `;
+
+export const GET_DUET_DAILY = gql`
+  query GetDuetDaily {
+    duetDaily { enabled startHour workDays showOnHome template }
+  }
+`;
+
+export const GET_DUET_AGENDA = gql`
+  query GetDuetAgenda {
+    duetAgenda { date text empty showOnHome lines { text items { label href } } }
+  }
+`;
+
+export const PREVIEW_DUET_AGENDA = gql`
+  query PreviewDuetAgenda($template: String!) {
+    previewDuetAgenda(template: $template) { date text empty showOnHome lines { text items { label href } } }
+  }
+`;
+
+export const GET_DUET_START_DECISION = gql`
+  query GetDuetStartDecision($ticketKey: String!) {
+    duetStartDecision(ticketKey: $ticketKey) { ticketKey answer reason dependsOn dependsOnStatus by at }
+  }
+`;

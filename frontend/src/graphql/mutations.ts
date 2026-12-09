@@ -738,3 +738,21 @@ export const SET_CONDUCTOR_LIMITS = gql`
     setConductorLimits(input: $input) { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
   }
 `;
+
+export const SET_DUET_DAILY = gql`
+  mutation SetDuetDaily($input: DuetDailyInput!) {
+    setDuetDaily(input: $input) { enabled startHour workDays showOnHome template }
+  }
+`;
+
+export const HOLD_DUET_START = gql`
+  mutation HoldDuetStart($ticketKey: String!) {
+    holdDuetStart(ticketKey: $ticketKey) { ticketKey answer reason dependsOn dependsOnStatus by at }
+  }
+`;
+
+export const ASK_DUET_START_AGAIN = gql`
+  mutation AskDuetStartAgain($ticketKey: String!) {
+    askDuetStartAgain(ticketKey: $ticketKey) { ticketKey answer reason dependsOn dependsOnStatus by at }
+  }
+`;

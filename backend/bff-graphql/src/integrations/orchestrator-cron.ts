@@ -9,6 +9,7 @@ import { HOLD_NEW_SPRINT_KEY, readHoldNewSprint } from './ops-rules';
 import { lessonsLine, lessonsLines } from './lessons';
 import { FLOW_RULE_PREFIX } from './sous-flow';
 import { GRADE_HELD_TEXT } from './ticket-grade';
+import { withStartDecisions, type StartCheck, type StartDecision } from './duet-start';
 
 export class CronInputError extends Error {}
 
@@ -561,6 +562,7 @@ export interface CronDeps {
   lessonsFile?(key: string): Promise<string | null>;
   /** The owner changed these decisions of a sous ticket (status as before the change), for Agents › Lessons. */
   ownerChanged?(key: string, changes: Array<{ n: number; status: string; choice: string }>): Promise<unknown>;
+  startDecisions?(): Promise<Map<string, StartDecision>>;
   /** The newest cron session of each ticket; `stopped` when the owner stopped its last turn, `otherActive` when another session of the ticket works or spoke after it. */
   cronSessions(keys: string[]): Promise<Map<string, { id: string; status: string; stopped: boolean; otherActive: boolean }>>;
   openSession(input: { ticketKey: string; machine: string; title: string; origin: 'cron'; options: Record<string, string>; account?: string }): Promise<{ id: string }>;
@@ -845,8 +847,23 @@ export class OrchestratorCron {
     return (await this.sprintStart(sprint))!;
   }
 
-  private dependencyState(settings: CronSettings): Promise<DependencyState> {
-    return dependencyState(this.deps, settings);
+  private async dependencyState(settings: CronSettings): Promise<DependencyState> {
+    return this.withDecisions(await dependencyState(this.deps, settings));
+  }
+
+  private async withDecisions(state: DependencyState): Promise<DependencyState> {
+    return this.deps.startDecisions ? withStartDecisions(state, await this.deps.startDecisions().catch(() => new Map<string, StartDecision>())) : state;
+  }
+
+  async startChecks(keys: string[]): Promise<Map<string, StartCheck>> {
+    const state = await dependencyState(this.deps, await this.settings());
+    const checks = new Map<string, StartCheck>();
+    for (const key of keys) {
+      const waitsOn = state.blocked.has(key) ? state.waitsOn.get(key) ?? null : null;
+      const how = waitsOn ? startsWithoutWaiting((await this.deps.ticket(key).catch(() => null))?.description) : null;
+      checks.set(key, { waitsOn, stackedOn: state.stacked.get(key) ?? null, how });
+    }
+    return checks;
   }
 
   /**
@@ -856,7 +873,7 @@ export class OrchestratorCron {
   async manualCheck(key: string): Promise<ManualCheck> {
     const settings = await this.settings();
     if (settings.blockedManual === 'off') return { mode: 'off', waitsOn: null, stackedOn: null };
-    const state = await dependencyState({ ...this.deps, dependencies: async () => (await this.deps.dependencies()).filter((item) => item.ticketKey === key) }, settings);
+    const state = await this.withDecisions(await dependencyState({ ...this.deps, dependencies: async () => (await this.deps.dependencies()).filter((item) => item.ticketKey === key) }, settings));
     return { mode: settings.blockedManual, waitsOn: state.waitsOn.get(key) ?? null, stackedOn: state.stacked.get(key) ?? null };
   }
 

@@ -10,6 +10,7 @@ import { ClaudeUsageCard } from '../components/ClaudeUsageCard';
 import { FinishSetupCard } from '../components/FinishSetupCard';
 import { SprintStartCard } from '../components/SprintStart';
 import { WorkspaceResourcesCard } from '../components/WorkspaceResourcesCard';
+import { DuetAgendaCard } from '../duet/DuetAgendaCard';
 import { AgentRunStrip } from '../components/AgentRunStrip';
 import { HomeAttention, type HomeAttentionItem } from '../components/HomeAttention';
 import { judgeAttention, ticketAttention, ticketQuestions } from '../lib/attention';
@@ -149,6 +150,8 @@ const HomePage: React.FC<HomePageProps> = ({ onTicketClick, onNavigate }) => {
       </header>
 
       {mode === 'workspace' && <WorkspaceResourcesCard className="mb-3.5" onTicketClick={onTicketClick} />}
+
+      {hasPage(mode, '/duet') && <DuetAgendaCard className="mb-3.5" onNavigate={onNavigate} onTicketClick={onTicketClick} />}
 
       <FinishSetupCard onNavigate={onNavigate} />
 
