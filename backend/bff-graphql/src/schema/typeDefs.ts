@@ -1135,6 +1135,39 @@ export const typeDefs = gql`
     statuses: [TicketStatus!]!
   }
 
+  type TicketGradeItem {
+    """title, story, ac, ux or reference."""
+    id: String!
+    ok: Boolean!
+    text: String!
+  }
+
+  type TicketGradeLine {
+    n: Int!
+    text: String!
+    fits: Boolean!
+    reason: String
+  }
+
+  type TicketGradeRelevance {
+    """False when Claude could not be asked: the AC lines were not checked and nothing is held for them."""
+    checked: Boolean!
+    lines: [TicketGradeLine!]!
+  }
+
+  type TicketGrade {
+    key: String!
+    """Ready, else Needs fixes."""
+    ready: Boolean!
+    items: [TicketGradeItem!]!
+    relevance: TicketGradeRelevance!
+    gradedAt: String!
+    """The owner lifted the cron hold for this ticket."""
+    startAnyway: Boolean!
+    """The cron does not start the ticket: Needs fixes without Start anyway."""
+    held: Boolean!
+  }
+
   """The outcome of Publish for one ticket: updated, refused or failed."""
   type SprintDriftDecision {
     "move, not-tested, wait or needs-po"
@@ -3265,6 +3298,8 @@ export const typeDefs = gql`
     ticketSummary(key: String!): TicketSummary
     """What the readiness of each ticket needs beyond Jira (summary, test case approval, AC decisions), and the Jira status of refs."""
     ticketReadiness(keys: [String!]!, refs: [String!]): TicketReadinessFacts!
+    """The ticket's grade before it starts; AC relevance is asked again only when the title, user story or AC changed."""
+    ticketGrade(key: String!): TicketGrade
     ticketRelationGroup(ticketKey: String!): TicketRelationGroup!
     needsAttention: [NeedsAttentionItem!]!
     githubQuota: GitHubQuota!
@@ -3484,6 +3519,10 @@ export const typeDefs = gql`
     setTicketWorkOrder(ticketKey: String!, position: Int!): Boolean!
     clearTicketWorkOrder(ticketKey: String!): Boolean!
     setTicketManual(ticketKey: String!, manual: Boolean!): Boolean!
+    """Grades the ticket again, AC relevance included."""
+    gradeTicketAgain(key: String!): TicketGrade
+    """Lifts the cron hold of a ticket graded Needs fixes, for this ticket only."""
+    startTicketAnyway(key: String!): TicketGrade
     updateSettings(input: SettingsInput!): Boolean
     validateJira(url: String, email: String, token: String): ValidationResult
     validateGitHub(token: String): ValidationResult

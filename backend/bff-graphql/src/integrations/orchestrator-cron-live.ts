@@ -16,6 +16,7 @@ import { kitConflictNotice, kitMergeReports } from './kit-merge';
 import { ticketFlowLines } from './sous-flow-live';
 import { lessonsFileFor, ownerChanged } from './lessons-hook';
 import { ticketReadinessLine } from './ticket-readiness-live';
+import { ticketGrader } from './ticket-grade-live';
 
 const storage = new StorageService();
 const jira = new JiraAPI();
@@ -67,6 +68,7 @@ export const orchestratorCron = new OrchestratorCron({
   lessonsFile: (key) => lessonsFileFor(key),
   ownerChanged: (key, changes) => ownerChanged(key, changes),
   readinessLine: (key) => ticketReadinessLine(key),
+  gradeHeld: (key) => ticketGrader.held(key),
   park: async (key, waiting) => {
     const row = await storage.getOrchestratorRunWithLedger(key);
     if (!row) return;

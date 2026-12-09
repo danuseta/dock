@@ -55,23 +55,25 @@ export const ReadinessCard: React.FC<{ ready: TicketReadiness; startOpen: boolea
           </button>
         </div>
       )}
-      {open && (
-        <ul className="mt-1">
-          {ready.items.map((item) => (
-            <li key={item.id} className="flex items-start gap-2.5 border-t border-border py-2 first:border-t-0">
-              {item.ok ? <CheckCircle2 size={15} className="mt-0.5 flex-none text-status-merged" aria-hidden="true" /> : <AlertCircle size={15} className="mt-0.5 flex-none text-status-warn" aria-hidden="true" />}
-              <div className="min-w-0 flex-1">
-                <p className={cn('text-sm', item.ok ? 'text-secondary-foreground' : 'text-foreground')}>{item.text}</p>
-                {item.detail && <p className="text-pretty text-xs text-muted-foreground">{item.detail}</p>}
-              </div>
-              {!item.ok && <FixButton item={item} onNavigate={onNavigate} />}
-            </li>
-          ))}
-        </ul>
-      )}
+      {open && <ReadinessRows ready={ready} onNavigate={onNavigate} />}
     </section>
   );
 };
+
+export const ReadinessRows: React.FC<{ ready: TicketReadiness; onNavigate: (path: string) => void }> = ({ ready, onNavigate }) => (
+  <ul className="mt-1">
+    {ready.items.map((item) => (
+      <li key={item.id} className="flex items-start gap-2.5 border-t border-border py-2 first:border-t-0">
+        {item.ok ? <CheckCircle2 size={15} className="mt-0.5 flex-none text-status-merged" aria-hidden="true" /> : <AlertCircle size={15} className="mt-0.5 flex-none text-status-warn" aria-hidden="true" />}
+        <div className="min-w-0 flex-1">
+          <p className={cn('text-sm', item.ok ? 'text-secondary-foreground' : 'text-foreground')}>{item.text}</p>
+          {item.detail && <p className="text-pretty text-xs text-muted-foreground">{item.detail}</p>}
+        </div>
+        {!item.ok && <FixButton item={item} onNavigate={onNavigate} />}
+      </li>
+    ))}
+  </ul>
+);
 
 const dateText = (iso: string) => new Date(iso).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
 

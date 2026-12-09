@@ -5,6 +5,7 @@ import {
   CronInputError, DEFAULT_CRON_SETTINGS, DUET_QUEUE_TEXT, FLOW_RULES_LEFT_OUT_LINE, MAX_RESUMES, START_PROMPT_MAX, fitStartPrompt, OrchestratorCron, PARKED_TEXT, RESUME_GAVE_UP_TEXT, START_FAILED_TEXT, candidates, hasAcceptanceCriteria, labelOrder, ticketHasAcceptanceCriteria, outsideWindow, parseCronSettings,
   OWNER_BUSY_TEXT, allMergedToDevelop, confirmedPrompt, dependencyState, isStackable, manualRefusal, stackLine, ownerReplyPrompt, resumePrompt, sousConfirmedPrompt, sousStartPrompt, startPrompt, wib, type CronDeps, type CronRun, type CronSettings, type CronTicket,
 } from '../integrations/orchestrator-cron';
+import { GRADE_HELD_TEXT, TicketGrader, type GradeInput } from '../integrations/ticket-grade';
 
 const AC = 'Context.\n\nAcceptance criteria\n\nReloading the page still shows Disconnected.\n\nA manually disabled channel keeps its status.';
 const ticket = (key: string, overrides: Partial<CronTicket> = {}): CronTicket => ({ key, title: `Title ${key}`, description: AC, status: 'To Do', sprintState: 'ACTIVE', labels: [], ...overrides });
@@ -106,6 +107,7 @@ interface Start {
   now?: Date;
   sousFlowLines?: (key: string) => Promise<string[]>;
   readinessLine?: (key: string) => Promise<string | null>;
+  gradeHeld?: (key: string) => Promise<boolean>;
 }
 
 type SessionState = 'queued' | 'running' | 'idle' | 'error';
@@ -194,6 +196,7 @@ function world(start: Start = {}) {
     push: async (message) => { state.pushes.push(message); },
     ...(start.sousFlowLines ? { sousFlowLines: start.sousFlowLines } : {}),
     ...(start.readinessLine ? { readinessLine: start.readinessLine } : {}),
+    ...(start.gradeHeld ? { gradeHeld: start.gradeHeld } : {}),
   };
   const cron = new OrchestratorCron(deps);
   const byKey = (key: string) => state.sessions.filter((session) => session.ticketKey === key).at(-1)!;
@@ -1042,4 +1045,33 @@ test('D5: a build job from Duet starts the ticket Task session and moves it to I
   assert.match((await late.cron.startFromQueue('QRD-1')).reason, /outside work hours/);
   const disabled = world({ tickets: [ticket('QRD-1')], config: { enabled: false } });
   assert.deepStrictEqual(await disabled.cron.startFromQueue('QRD-1'), { state: 'held', reason: 'the cron is off in Settings', sessionId: null });
+});
+
+test('a ticket graded Needs fixes is held by the cron until Start anyway or a Ready grade; a grade that cannot be read holds nothing', async () => {
+  const held = new Set(['QRD-1']);
+  const w = world({ tickets: [ticket('QRD-1'), ticket('QRD-2'), ticket('QRD-3', { description: 'No criteria.' })], config: { parallel: 3 }, gradeHeld: async (key) => held.has(key) });
+  const log = await w.cron.runFill();
+  assert.deepStrictEqual(log.started, ['QRD-2']);
+  assert.deepStrictEqual(log.parked, ['QRD-3'], 'a ticket without AC is still parked, not held');
+  assert.deepStrictEqual(log.deferred, [{ key: 'QRD-1', reason: GRADE_HELD_TEXT }]);
+  assert.deepStrictEqual(await w.cron.startFromQueue('QRD-1'), { state: 'held', reason: GRADE_HELD_TEXT, sessionId: null }, 'a Duet build job follows the same hold');
+
+  held.delete('QRD-1');
+  assert.deepStrictEqual((await w.cron.runFill()).started, ['QRD-1'], 'lifted: the next fill starts it');
+
+  const broken = world({ tickets: [ticket('QRD-1')], gradeHeld: async () => { throw new Error('Jira is down'); } });
+  assert.deepStrictEqual((await broken.cron.runFill()).started, ['QRD-1']);
+});
+
+test('the cron with the real grader: Needs fixes is held, Start anyway lets the next fill start it', async () => {
+  const cache = new Map<string, unknown>();
+  const input: GradeInput = { key: 'QRD-1', title: '[FE] Contact list', userStory: 'As an agent, I filter contacts.', acceptanceCriteria: '- Filter by tag', figmaUrl: 'https://www.figma.com/design/x' };
+  const grader = new TicketGrader({
+    ticket: async () => input, judge: async () => [{ n: 1, fits: true, reason: null }],
+    cacheGet: async (key) => cache.get(key) ?? null, cacheSet: async (key, value) => { cache.set(key, value); }, now: () => WED_0905,
+  });
+  const w = world({ tickets: [ticket('QRD-1')], gradeHeld: (key) => grader.held(key) });
+  assert.deepStrictEqual((await w.cron.runFill()).deferred, [{ key: 'QRD-1', reason: GRADE_HELD_TEXT }], 'an FE ticket without a UX flow');
+  await grader.startAnyway('QRD-1');
+  assert.deepStrictEqual((await w.cron.runFill()).started, ['QRD-1']);
 });
