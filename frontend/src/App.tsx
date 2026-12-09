@@ -18,6 +18,7 @@ import DockerServicesPage from './pages/DockerServicesPage';
 import DemoVideosPage from './pages/DemoVideosPage';
 import SessionsPage from './pages/SessionsPage';
 import WorkspacePage from './pages/WorkspacePage';
+import LogsPage from './pages/LogsPage';
 import QaQueuePage from './pages/QaQueuePage';
 import PrReviewPage from './pages/PrReviewPage';
 import DuetPage from './pages/DuetPage';
@@ -71,7 +72,7 @@ function App() {
       const key = decodeURIComponent(path.split('/').pop() || '');
       return { path: '/ticket', key: key || null };
     }
-    if (path === '/dashboard' || path === '/agents' || path === '/blackboard' || path === '/guide' || path === '/sessions' || path === '/calendar' || path === '/monitoring' || path === '/docker' || path === '/demo-videos' || path === '/decisions' || path === '/discord' || path === '/workspace' || path === '/settings' || path === '/planning' || path === '/qa-queue' || path === '/pr-review' || path === '/duet') {
+    if (path === '/dashboard' || path === '/agents' || path === '/blackboard' || path === '/guide' || path === '/sessions' || path === '/calendar' || path === '/monitoring' || path === '/docker' || path === '/demo-videos' || path === '/decisions' || path === '/discord' || path === '/workspace' || path === '/settings' || path === '/planning' || path === '/qa-queue' || path === '/pr-review' || path === '/duet' || path === '/logs') {
       return { path, key: null };
     }
     return { path: '/', key: null };
@@ -151,6 +152,7 @@ function App() {
       case '/discord': return <DiscordPage onTicketClick={navigateToTicket} onNavigate={handleNavigate} />;
       case '/changes': return <Suspense fallback={<Page width="full"><LoadingSkeleton /></Page>}><ChangesPage onNavigate={handleNavigate} onTicketClick={navigateToTicket} /></Suspense>;
       case '/workspace': return <WorkspacePage />;
+      case '/logs': return <LogsPage />;
       case '/duet': return <DuetPage onNavigate={handleNavigate} />;
       case '/qa-queue': return <QaQueuePage onTicketClick={navigateToTicket} />;
       case '/pr-review': return <PrReviewPage onTicketClick={navigateToTicket} />;

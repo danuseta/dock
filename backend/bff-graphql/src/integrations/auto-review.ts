@@ -46,8 +46,8 @@ export const isUsageLimit = (text: string | null | undefined) => /hit your (?:\w
 export const MAX_REVIEW_RETRIES = 2;
 const PLACEHOLDER =/\{\{\s*(\w+)\s*\}\}/g;
 
-export const REVIEW_POST_FORMATS = ['skill', 'template'] as const;
-export const REVIEW_REPLY_FORMATS = ['builtin', 'skill', 'template'] as const;
+export const REVIEW_POST_FORMATS = ['skill', 'template', 'personality'] as const;
+export const REVIEW_REPLY_FORMATS = ['builtin', 'skill', 'template', 'personality'] as const;
 export const SKILL_NAME = /^[a-z0-9][a-z0-9:_-]{0,60}$/;
 export const MAX_TEMPLATE_CHARS = 2_000;
 export const DEFAULT_REVIEW_SKILL = 'review-message';
@@ -55,10 +55,41 @@ export const DEFAULT_REVIEW_POST_TEMPLATE = 'mas {{author}}, {{status}}. {{lgtm}
 export const DEFAULT_REVIEW_REPLY_TEMPLATE = 'mas {{author}}, {{status}} di {{sha}}. {{notes}}';
 /** The Settings keys of the two Discord message formats: the review post and the reply after a fix. */
 export const MESSAGE_KEYS = {
-  post: { format: 'reviewPostFormat', skill: 'reviewPostSkill', template: 'reviewPostTemplate' },
-  reply: { format: 'reviewReplyFormat', skill: 'reviewReplySkill', template: 'reviewReplyTemplate' },
+  post: { format: 'reviewPostFormat', skill: 'reviewPostSkill', template: 'reviewPostTemplate', personality: 'reviewPostPersonality' },
+  reply: { format: 'reviewReplyFormat', skill: 'reviewReplySkill', template: 'reviewReplyTemplate', personality: 'reviewReplyPersonality' },
 } as const;
-export interface MessageFormat { format: string; skill: string; template: string }
+export interface MessageFormat { format: string; skill: string; template: string; style?: string }
+
+export interface Personality { name: string; description: string }
+export const PERSONALITIES_KEY = 'reviewPersonalities';
+export const MAX_PERSONALITIES = 8;
+export const MAX_PERSONALITY_NAME = 40;
+export const MAX_PERSONALITY_DESCRIPTION = 200;
+export const DEFAULT_PERSONALITIES: Personality[] = [
+  { name: 'Santai', description: "Write like chatting with a teammate: 'mas', short sentences, straight to the blocker." },
+  { name: 'Ringkas', description: 'One line per finding, no greeting.' },
+  { name: 'Formal', description: 'Full sentences, quote the contract sentence relied on.' },
+];
+
+const isPersonalityName = (value: unknown) => typeof value === 'string' && value.trim() === value && value !== '' && value.length <= MAX_PERSONALITY_NAME && !/[\r\n]/.test(value);
+
+export function readPersonalities(value: unknown): Personality[] | null {
+  if (typeof value !== 'string' || value.length > MAX_TEMPLATE_CHARS) return null;
+  let list: unknown;
+  try { list = JSON.parse(value); } catch { return null; }
+  if (!Array.isArray(list) || list.length === 0 || list.length > MAX_PERSONALITIES) return null;
+  const out: Personality[] = [];
+  for (const item of list) {
+    if (typeof item !== 'object' || item === null) return null;
+    const { name, description } = item as Record<string, unknown>;
+    if (!isPersonalityName(name) || typeof description !== 'string' || description.trim() === '' || description.length > MAX_PERSONALITY_DESCRIPTION) return null;
+    if (out.some((other) => other.name.toLowerCase() === (name as string).toLowerCase())) return null;
+    out.push({ name: name as string, description: description.trim() });
+  }
+  return out;
+}
+
+export const personalities = (value: string | null | undefined) => readPersonalities(value) ?? DEFAULT_PERSONALITIES;
 
 const isTemplate = (value: unknown) => typeof value === 'string' && value.trim() !== '' && value.length <= MAX_TEMPLATE_CHARS;
 
@@ -67,6 +98,7 @@ export function isMessageSetting(key: string, value: unknown): boolean {
   if (key === 'reviewPostFormat') return (REVIEW_POST_FORMATS as readonly string[]).includes(String(value));
   if (key === 'reviewReplyFormat') return (REVIEW_REPLY_FORMATS as readonly string[]).includes(String(value));
   if (key === 'reviewPostSkill' || key === 'reviewReplySkill') return SKILL_NAME.test(String(value));
+  if (key === 'reviewPostPersonality' || key === 'reviewReplyPersonality') return isPersonalityName(value);
   return isTemplate(value);
 }
 
@@ -77,12 +109,23 @@ export function messageFormat(kind: 'post' | 'reply', values: { get(key: string)
     const value = values.get(key);
     return value != null && isMessageSetting(key, value) ? value : fallback;
   };
+  const format = saved(keys.format, kind === 'post' ? 'skill' : 'builtin');
   return {
-    format: saved(keys.format, kind === 'post' ? 'skill' : 'builtin'),
+    format,
     skill: saved(keys.skill, DEFAULT_REVIEW_SKILL),
     template: saved(keys.template, kind === 'post' ? DEFAULT_REVIEW_POST_TEMPLATE : DEFAULT_REVIEW_REPLY_TEMPLATE),
+    ...(format === 'personality' ? { style: chosenPersonality(kind, values).description } : {}),
   };
 }
+
+export function chosenPersonality(kind: 'post' | 'reply', values: { get(key: string): string | null | undefined }): Personality {
+  const list = personalities(values.get(PERSONALITIES_KEY));
+  return list.find((item) => item.name === values.get(MESSAGE_KEYS[kind].personality)) ?? list[0];
+}
+
+export const messageSkill = (message: MessageFormat) => (message.format === 'personality' ? DEFAULT_REVIEW_SKILL : message.skill);
+
+export const styleLines = (style: string | null | undefined) => (style ? [`Tulis pesan itu dengan gaya ini: ${style}`] : []);
 
 /** A template with its placeholders filled; an unknown placeholder is left empty, and the spaces it leaves are folded. */
 export const fillTemplate = (template: string, values: Record<string, string>) =>
@@ -197,24 +240,24 @@ export const callName = (name: string) => {
   return (words.find((word) => word.replace(/\W/g, '').length > 1) ?? words[0] ?? '').toLowerCase();
 };
 
-export const reviewPrompt = (key: string, prUrls: string[], threadUrl: string, skill: string | null = null, lessons: string | null = null, author: string | null = null) => [
+export const reviewPrompt = (key: string, prUrls: string[], threadUrl: string, skill: string | null = null, lessons: string | null = null, author: string | null = null, style: string | null = null) => [
   `Pakai skill sous. review ${key}: ${prUrls.join(' ')}`,
   ...lessonsLines(lessons),
   `Thread Discord pr-review: ${threadUrl}. Baca dulu: node $K/discord-files.cjs ${threadUrl} "<evidence>/<MMDD>/${key}-discord" mencetak semua pesan dan menyimpan semua lampiran.`,
   ...threadImageLines(),
   'Ini auto review dari DOCK karena owner bilang on it di thread itu. Jangan komentar di PR, Jira, atau Discord; tulis verdict dan temuan ke ledger seperti biasa.',
-  ...(skill ? [`Setelah verdict tertulis di ledger, tulis pesan Discord hasil review pakai skill ${skill} sebagai bagian akhir balasanmu.`, ...discordBlockLines(key)] : []),
+  ...(skill ? [`Setelah verdict tertulis di ledger, tulis pesan Discord hasil review pakai skill ${skill} sebagai bagian akhir balasanmu.`, ...styleLines(style), ...discordBlockLines(key)] : []),
   ...(skill && author ? [`Author PR ini ${author}: sapa "mas ${callName(author)}" di pesan itu, bukan nama pemilik DOCK ini dan bukan nama bot atau webhook.`] : []),
 ].join('\n');
 
 /** The next round in the session that reviewed the last one: what changed, and the same verdict and message steps as the first round. */
-export const reviewAgainPrompt = (key: string, prUrls: string[], threadUrl: string, round: number, skill: string | null = null, author: string | null = null) => [
+export const reviewAgainPrompt = (key: string, prUrls: string[], threadUrl: string, round: number, skill: string | null = null, author: string | null = null, style: string | null = null) => [
   `Pakai skill sous. review ${key} round ${round}: ${prUrls.join(' ')}`,
   `Sejak verdict terakhirmu, head PR berubah atau author menjawab di thread. Baca ulang thread: node $K/discord-files.cjs ${threadUrl} "<evidence>/<MMDD>/${key}-discord", lihat pesan sesudah verdict terakhirmu.`,
   'Review lagi dari head terbaru tiap PR (git fetch dulu). Periksa temuan round lalu satu per satu: sudah difix, dijawab dengan alasan yang didukung AC atau kontrak, atau masih blocker. Lalu tulis verdict baru ke ledger.',
   ...threadImageLines(),
   'Ini auto review dari DOCK karena owner bilang on it di thread itu. Jangan komentar di PR, Jira, atau Discord; tulis verdict dan temuan ke ledger seperti biasa.',
-  ...(skill ? [`Setelah verdict tertulis di ledger, tulis pesan Discord hasil review pakai skill ${skill} sebagai bagian akhir balasanmu.`, ...discordBlockLines(key)] : []),
+  ...(skill ? [`Setelah verdict tertulis di ledger, tulis pesan Discord hasil review pakai skill ${skill} sebagai bagian akhir balasanmu.`, ...styleLines(style), ...discordBlockLines(key)] : []),
   ...(skill && author ? [`Author PR ini ${author}: sapa "mas ${callName(author)}" di pesan itu, bukan nama pemilik DOCK ini dan bukan nama bot atau webhook.`] : []),
 ].join('\n');
 
@@ -526,13 +569,14 @@ export class AutoReview {
       const people = [...(this.deps.people ? await this.deps.people().catch(() => [] as string[]) : []), ...row.messages.filter((message) => !message.webhookId).map((message) => message.author)];
       const author = row.createdBy ? knownName(row.createdById, personName(row.createdBy, people), learned) : null;
       const skill = await this.postSkill(settings);
+      const style = skill ? settings.message.style ?? null : null;
       const urls = due.map((pull) => pull.url);
       // The next round goes to the review session of the last one, which has read the ticket, contract and code already.
       const prior = due.map((pull) => pull.session).find((id): id is string => Boolean(id));
       const continued = prior && this.deps.continueReview
-        ? await this.deps.continueReview(prior, reviewAgainPrompt(key, urls, row.url, Math.max(...due.map((pull) => pull.round)), skill, author)).catch(() => false)
+        ? await this.deps.continueReview(prior, reviewAgainPrompt(key, urls, row.url, Math.max(...due.map((pull) => pull.round)), skill, author, style)).catch(() => false)
         : false;
-      const sessionId = continued && prior ? prior : await this.deps.openReview(key, reviewPrompt(key, urls, row.url, skill, lessons, author));
+      const sessionId = continued && prior ? prior : await this.deps.openReview(key, reviewPrompt(key, urls, row.url, skill, lessons, author, style));
       for (const record of records) await this.deps.update(record.id, { sessionId });
       return 1;
     } catch (error) {
@@ -743,9 +787,10 @@ export class AutoReview {
 
   /** The skill the review session writes the post with; null for the template, with posting off, or when the skill is not installed. */
   private async postSkill(settings: AutoReviewSettings): Promise<string | null> {
-    if (!settings.post || settings.message.format !== 'skill') return null;
+    if (!settings.post || (settings.message.format !== 'skill' && settings.message.format !== 'personality')) return null;
     const installed = await this.deps.skills().catch(() => [] as string[]);
-    return installed.includes(settings.message.skill) ? settings.message.skill : null;
+    const skill = messageSkill(settings.message);
+    return installed.includes(skill) ? skill : null;
   }
 
   /**
@@ -885,7 +930,7 @@ export class AutoReview {
     }
     if (!(await this.postSkill(settings))) {
       await this.deps.update(first.id, { postStatus: 'pending', postAt, postText: template() });
-      await this.deps.push({ title: `${run.key}: skill ${settings.message.skill} not installed`, body: 'The review post uses the DOCK template.', url: '/agents', tag: `auto-review-post-${first.id}` });
+      await this.deps.push({ title: `${run.key}: skill ${messageSkill(settings.message)} not installed`, body: 'The review post uses the DOCK template.', url: '/agents', tag: `auto-review-post-${first.id}` });
       return;
     }
     await this.deps.update(first.id, { postStatus: 'pending', postAt: new Date(this.deps.now().getTime() + skillDelay(settings) * 60_000), postText: template(), postDetail: WAITING_SKILL });

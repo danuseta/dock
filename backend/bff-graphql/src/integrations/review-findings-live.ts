@@ -3,7 +3,7 @@ import { JiraAPI } from '../datasources/JiraAPI';
 import { decrypt } from '../storage/crypto';
 import { StorageService } from '../storage/service';
 import { lessonsFileFor } from './lessons-hook';
-import { MESSAGE_KEYS, arenaSetting, messageFormat } from './auto-review';
+import { MESSAGE_KEYS, PERSONALITIES_KEY, arenaSetting, messageFormat } from './auto-review';
 import { reviewOwner, screenshotsOf } from './auto-review-live';
 import { chatService } from './chat';
 import { DiscordPoster } from './discord-post';
@@ -22,7 +22,7 @@ const PULL = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/;
 
 const setting = async (key: string) => (await storage.getSettingValues([key]))[0]?.value ?? null;
 
-export const REVIEW_FINDINGS_KEYS = ['reviewFindingsAutoReply', 'reviewPostDelayMinutes', 'reviewMaxRounds', 'reviewReminder', 'reviewReminderHours', ...Object.values(MESSAGE_KEYS.reply), ...LIGHT_KEYS];
+export const REVIEW_FINDINGS_KEYS = ['reviewFindingsAutoReply', 'reviewPostDelayMinutes', 'reviewMaxRounds', 'reviewReminder', 'reviewReminderHours', ...Object.values(MESSAGE_KEYS.reply), PERSONALITIES_KEY, ...LIGHT_KEYS];
 
 export const reviewFindings = new ReviewFindings({
   enabled: async () => findingsEnabled(await setting('reviewFindingsToTask')),

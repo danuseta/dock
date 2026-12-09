@@ -1195,3 +1195,11 @@ test('an approve whose text says there is no blocker is not held for disagreeing
   assert.strictEqual(textDisagrees('mas danu, gak ada blocker. dua blocker kemarin udah beres di 3ce74e1: getOutput sekarang kirim 1.3.0', approve), false);
   assert.strictEqual(textDisagrees('mas indra, ada blocker 1, belum bisa approve.', approve), true);
 });
+
+test('in personality mode the review prompt asks for the message with review-message in that voice, and the post waits for the skill message', async () => {
+  const w = world({ rows: [row({ url: THREAD })] });
+  w.deps.settings = async () => ({ ...SETTINGS, message: { format: 'personality', skill: 'my-own-skill', template: DEFAULT_REVIEW_POST_TEMPLATE, style: 'One line per finding, no greeting.' } });
+  await w.review.tick();
+  assert.strictEqual(w.opened[0].prompt, reviewPrompt('QRD-1473', [PR], THREAD, 'review-message', null, 'Indra', 'One line per finding, no greeting.'));
+  assert.match(w.opened[0].prompt, /pakai skill review-message sebagai bagian akhir balasanmu\.\nTulis pesan itu dengan gaya ini: One line per finding, no greeting\.\n/);
+});

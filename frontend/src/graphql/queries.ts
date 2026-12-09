@@ -319,6 +319,9 @@ export const GET_SETTINGS = gql`
       reviewReplyFormat
       reviewReplySkill
       reviewReplyTemplate
+      reviewPostPersonality
+      reviewReplyPersonality
+      reviewPersonalities
       lightRunnerOn
       lightForFindings
       lightForParty
@@ -2194,5 +2197,17 @@ export const GET_CONDUCTOR_STATUS = gql`
       limits { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
       jobs { id kind ticketKey state slot holdReason sessionId attempts result createdAt startedAt finishedAt }
     }
+  }
+`;
+
+export const GET_LOG_TICKETS = gql`
+  query GetLogTickets {
+    orchestrations { key title stage updatedAt }
+  }
+`;
+
+export const GET_TICKET_LOG = gql`
+  query GetTicketLog($key: String!) {
+    ticketLog(key: $key) { key stage entries { at stage text source } }
   }
 `;
