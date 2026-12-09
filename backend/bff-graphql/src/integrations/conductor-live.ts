@@ -9,12 +9,15 @@ import { ConductorGates, qaResultLabels } from './conductor-gates';
 import { LIMITS_KEY, readLimits, type ConductorLimits } from './conductor-limits';
 import { conductorStore, duetActive } from './conductor-store';
 import { deployGateFor } from './deploy-gate-live';
+import { isUatFixPost } from './broadcast';
+import { threadService } from './discord-threads';
 import { isClosed } from './duet-plan';
 import { impactCheck, pullChangedFiles } from './impact-check';
 import { isDocsPath, isDocsSyncPull } from './merge-state';
 import { STATUS_AFTER_MERGE_KEY, readStatusAfterMerge } from './ops-rules';
 import { orchestratorService } from './orchestrator';
 import { orchestratorCron } from './orchestrator-cron-live';
+import { approvalsNeeded } from './pr-followup';
 import type { QaRun, QaTestedHeads } from './qa-local';
 import { memAvailable, nodeFiles } from './workspace-resources';
 import { cgroupRoot, procRoot, workspaceResources } from './workspace-resources-live';
@@ -115,6 +118,22 @@ let askMerge: MergeAsk = async () => undefined;
 /** duet-live hands over the Duet runner's merge question, since this file may not import it. */
 export const useMergeAsk = (ask: MergeAsk) => { askMerge = ask; };
 
+type ConflictLight = (key: string, pr: string) => Promise<{ started: boolean; reason: string | null }>;
+let conflictLight: ConflictLight = async () => ({ started: false, reason: null });
+export const useConflictLight = (start: ConflictLight) => { conflictLight = start; };
+
+export async function mergeApprovalsNeeded(key: string, prTitles: string[], known?: { issueType?: string | null; status?: string | null }): Promise<number> {
+  const ticket = known ?? await jira.getTicket(key).catch(() => null);
+  const threads = [...(await threadService.stored().catch(() => new Map())).values()]
+    .filter((row) => row.kind === 'pr' && row.tickets.some((item: string) => item.toUpperCase() === key.toUpperCase()))
+    .map((row) => String(row.title ?? ''));
+  return approvalsNeeded({
+    issueTypes: [ticket?.issueType],
+    uatFix: isUatFixPost({ threadName: threads.join(' ') }, [{ status: ticket?.status ?? null }]),
+    titles: [...threads, ...prTitles],
+  });
+}
+
 export const conductorGates = new ConductorGates({
   ticketPulls: (key) => github.freshPullRequestsForTicket(key),
   owners: () => github.repoOwners(),
@@ -174,6 +193,7 @@ export const conductorGates = new ConductorGates({
   me: () => github.viewerLogin(),
   labels: (key) => jira.labelsNow(key),
   statusNow: (key) => jira.statusNow(key),
+  approvalsNeeded: (key, pulls) => mergeApprovalsNeeded(key, pulls.map((pull) => pull.title ?? '')),
 });
 
 export const conductor = new Conductor({
@@ -249,6 +269,12 @@ conductor.register('merge', async (job) => {
   if (!(await myKeys()).has(key.toUpperCase())) return { ok: false, result: `${key} is not assigned to you` };
   const override = payload.override === 'impact' ? 'impact' : null;
   const gate = await conductorGates.mergeGate(key, prs, { override, dependsOn: strings(payload.dependsOn) });
+  const conflict = (gate.detail as { conflict?: { url: string } } | undefined)?.conflict;
+  if (!gate.ok && conflict) {
+    const light = await conflictLight(key, conflict.url).catch(() => null);
+    const reason = `${gate.reason}${light?.started ? ': sent to the light runner' : light?.reason ? ` (${light.reason})` : ''}`;
+    return { ok: false, result: reason, held: reason };
+  }
   if (!gate.ok) return { ok: false, result: gate.reason ?? 'held', held: gate.reason ?? 'held' };
   if (staleApproval(job, payload, new Date())) {
     await askMerge({ type: 'merge', ticketKey: key, prs, dependsOn: strings(payload.dependsOn) }, 'The merge you approved over 2 h ago is ready now. ', override);

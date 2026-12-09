@@ -1,7 +1,7 @@
 import axios, { AxiosInstance, AxiosResponse } from 'axios';
 import { createHash } from 'node:crypto';
 import { StorageService } from '../storage/service';
-import { checkRunsState, combineChecks, commitStatusState, reviewDecisionOf, type PullRequestSignal } from './pr-signals';
+import { approversOf, checkRunsState, combineChecks, commitStatusState, reviewDecisionOf, type PullRequestSignal } from './pr-signals';
 import { pullRequestProblems } from './attention';
 import { githubApiBase } from './mock-base';
 import { GitHubBudget, GitHubRateLimitError, githubBudget, isRateLimitError, type GitHubQuotaState } from './github-budget';
@@ -187,6 +187,7 @@ export class GitHubClient {
     return {
       reviewDecision: reviewDecisionOf(reviews.data || []),
       checks: combineChecks(checkRunsState(checkRuns.data?.check_runs || []), commitStatusState(status.data)),
+      approvals: approversOf(reviews.data || []),
     };
   }
 

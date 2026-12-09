@@ -46,6 +46,11 @@ export function slotsFor(issueTypes: Array<string | null | undefined>): '-1' | '
   return issueTypes.length > 0 && issueTypes.every((type) => type?.trim().toLowerCase() === 'bug') ? '-1' : '-2';
 }
 
+export function approvalsNeeded(input: { issueTypes: Array<string | null | undefined>; uatFix?: boolean; titles?: string[] }): 1 | 2 {
+  if (input.uatFix || (input.titles ?? []).some((title) => /\[hotfix\]/i.test(title))) return 1;
+  return slotsFor(input.issueTypes) === '-1' ? 1 : 2;
+}
+
 export function prTagMessage(template: string, role: string, slots: string): string {
   return template.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (_match, field: string) => (field === 'role' ? role : field === 'slots' ? slots : ''));
 }

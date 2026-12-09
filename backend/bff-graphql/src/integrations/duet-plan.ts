@@ -232,6 +232,7 @@ export interface BoardTicket {
   since: string | null;
   /** Open own PRs waiting for approval, and since when DOCK saw them waiting. */
   reviewWait: { prs: string[]; since: string | null } | null;
+  mergeReady?: string[] | null;
 }
 export interface BoardRow { key: string; title: string; status: string | null; bucket: Bucket; next: string; waitsOn: string[] }
 export interface Progress { total: number; done: number; running: number; todo: number; waiting: number; percent: number; tickets: BoardRow[] }
