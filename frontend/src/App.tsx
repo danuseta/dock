@@ -19,6 +19,7 @@ import DemoVideosPage from './pages/DemoVideosPage';
 import SessionsPage from './pages/SessionsPage';
 import WorkspacePage from './pages/WorkspacePage';
 import QaQueuePage from './pages/QaQueuePage';
+import PrReviewPage from './pages/PrReviewPage';
 import DuetPage from './pages/DuetPage';
 import { PageBoundary } from './components/PageBoundary';
 import { PinLockModal } from './components/PinLockModal';
@@ -70,7 +71,7 @@ function App() {
       const key = decodeURIComponent(path.split('/').pop() || '');
       return { path: '/ticket', key: key || null };
     }
-    if (path === '/dashboard' || path === '/agents' || path === '/blackboard' || path === '/guide' || path === '/sessions' || path === '/calendar' || path === '/monitoring' || path === '/docker' || path === '/demo-videos' || path === '/decisions' || path === '/discord' || path === '/workspace' || path === '/settings' || path === '/planning' || path === '/qa-queue' || path === '/duet') {
+    if (path === '/dashboard' || path === '/agents' || path === '/blackboard' || path === '/guide' || path === '/sessions' || path === '/calendar' || path === '/monitoring' || path === '/docker' || path === '/demo-videos' || path === '/decisions' || path === '/discord' || path === '/workspace' || path === '/settings' || path === '/planning' || path === '/qa-queue' || path === '/pr-review' || path === '/duet') {
       return { path, key: null };
     }
     return { path: '/', key: null };
@@ -152,6 +153,7 @@ function App() {
       case '/workspace': return <WorkspacePage />;
       case '/duet': return <DuetPage onNavigate={handleNavigate} />;
       case '/qa-queue': return <QaQueuePage onTicketClick={navigateToTicket} />;
+      case '/pr-review': return <PrReviewPage onTicketClick={navigateToTicket} />;
       case '/settings': return <SettingsPage />;
       case '/planning': return <Suspense fallback={<Page width="full"><LoadingSkeleton /></Page>}><PlanningPage onNavigate={handleNavigate} /></Suspense>;
       case '/ticket': return selectedTicketKey ? <TicketDetailPage ticketKey={selectedTicketKey} onBack={() => handleNavigate('/dashboard')} onNavigate={handleNavigate} /> : <DashboardPage onTicketClick={navigateToTicket} />;

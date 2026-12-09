@@ -1,7 +1,8 @@
 import axios, { AxiosInstance, AxiosResponse } from 'axios';
 import { createHash } from 'node:crypto';
 import { StorageService } from '../storage/service';
-import { checkRunsState, combineChecks, commitStatusState, reviewDecisionOf, type PullRequestSignal } from './pr-signals';
+import { checkRunsState, combineChecks, commitStatusState, reviewDecisionOf, type ChecksState, type PullRequestSignal } from './pr-signals';
+import type { PullReviewState } from './pr-review';
 import { pullRequestProblems } from './attention';
 import { githubApiBase } from './mock-base';
 import { GitHubBudget, GitHubRateLimitError, githubBudget, isRateLimitError, type GitHubQuotaState } from './github-budget';
@@ -40,6 +41,8 @@ export function hasCanonicalTicketReference(pr: any, ticketKey: string): boolean
 }
 
 const SIGNAL_PULL_REQUESTS = 5;
+const REVIEW_PULL_REQUESTS = 40;
+const REVIEWS_KEEP_SECONDS = 86_400;
 const NEEDS_ATTENTION_TTL_SECONDS = 300;
 const MERGEABILITY_PENDING_TTL_SECONDS = 15;
 const SIGNAL_REFRESH_MS = 5 * 60 * 1000;
@@ -188,6 +191,14 @@ export class GitHubClient {
       reviewDecision: reviewDecisionOf(reviews.data || []),
       checks: combineChecks(checkRunsState(checkRuns.data?.check_runs || []), commitStatusState(status.data)),
     };
+  }
+
+  async getChecks(owner: string, repo: string, sha: string): Promise<ChecksState> {
+    const [checkRuns, status] = await Promise.all([
+      this.client.get(`/repos/${owner}/${repo}/commits/${sha}/check-runs`, { params: { per_page: 100 } }),
+      this.client.get(`/repos/${owner}/${repo}/commits/${sha}/status`),
+    ]);
+    return combineChecks(checkRunsState(checkRuns.data?.check_runs || []), commitStatusState(status.data));
   }
 
   async getPRActivity(owner: string, repo: string, pullNumber: number) {
@@ -455,6 +466,54 @@ export class GitHubService {
     } catch (error: any) {
       console.error('[GitHub] Failed to refresh review signals:', error.message);
     }
+  }
+
+  /**
+   * Reviews, checks and mergeability of the pull requests the PR Review page lists. Reads the cache and returns at once;
+   * an entry five minutes old is refreshed in the background, one refresh at a time. A refresh asks each open pull
+   * request once and asks its reviews and checks again only when it changed; a settled one is not asked again.
+   */
+  async getPullReviews(pat: string, pullRequests: Array<{ url: string; owner: string; repo: string; number: number }>): Promise<{ at: number | null; pulls: Record<string, PullReviewState> }> {
+    const cacheKey = `pr_reviews_v1_${credentialCacheId(pat)}`;
+    const cached = await this.storage.getCache('github', cacheKey).catch(() => null) as { at?: number; pulls?: Record<string, PullReviewState> } | null;
+    const entry = cached && typeof cached === 'object' && cached.pulls ? cached : null;
+    const wanted = [...new Map(pullRequests.map((pr) => [pr.url, pr])).values()].sort((a, b) => b.number - a.number).slice(0, REVIEW_PULL_REQUESTS);
+    if (wanted.length > 0 && (!entry || this.now() - (entry.at || 0) > SIGNAL_REFRESH_MS) && !this.signalsInFlight.has(cacheKey)) {
+      const refresh = this.refreshPullReviews(pat, wanted, cacheKey, entry?.pulls || {})
+        .finally(() => { this.signalsInFlight.delete(cacheKey); });
+      this.signalsInFlight.set(cacheKey, refresh);
+    }
+    return { at: entry?.at ?? null, pulls: entry?.pulls || {} };
+  }
+
+  private async refreshPullReviews(pat: string, wanted: Array<{ url: string; owner: string; repo: string; number: number }>, cacheKey: string, previous: Record<string, PullReviewState>) {
+    const client = this.client(pat);
+    const pulls: Record<string, PullReviewState> = {};
+    for (const pr of wanted) {
+      const was = previous[pr.url];
+      if (was && was.state !== 'open') { pulls[pr.url] = was; continue; }
+      try {
+        const status = await client.getPRStatus(pr.owner, pr.repo, pr.number);
+        const state = status.merged || status.merged_at ? 'merged' : status.state === 'open' ? 'open' : 'closed';
+        const headSha = String(status.head?.sha || '');
+        const updatedAt = String(status.updated_at || '');
+        const same = Boolean(was && was.updatedAt === updatedAt && was.headSha === headSha && was.checks !== 'pending');
+        const [reviews, checks] = same || state !== 'open'
+          ? [was?.reviews ?? [], was?.checks ?? 'none' as ChecksState]
+          : await Promise.all([
+            client.getReviews(pr.owner, pr.repo, pr.number).then((raw) => raw.map((review: any) => ({ login: String(review.user?.login || ''), state: String(review.state || ''), at: String(review.submitted_at || ''), commitId: review.commit_id ? String(review.commit_id) : null }))),
+            headSha ? client.getChecks(pr.owner, pr.repo, headSha) : Promise.resolve('none' as ChecksState),
+          ]);
+        pulls[pr.url] = {
+          url: pr.url, state, draft: Boolean(status.draft), mergeable: typeof status.mergeable === 'boolean' ? status.mergeable : null, headSha, updatedAt,
+          author: String(status.user?.login || ''), checks, reviews,
+        };
+      } catch (error: any) {
+        if (was) pulls[pr.url] = was;
+        console.error(`[GitHub] Failed to read reviews of ${pr.owner}/${pr.repo}#${pr.number}:`, error.message);
+      }
+    }
+    await this.storage.upsertCache('github', cacheKey, { at: this.now(), pulls }, REVIEWS_KEEP_SECONDS).catch(() => undefined);
   }
 
   private fetchAndCachePRsOnce(pat: string, repos: string[], ticketKey: string, cacheKey: string, fresh: boolean) {

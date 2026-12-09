@@ -2046,6 +2046,22 @@ export const GET_QA_QUEUE = gql`
   }
 `;
 
+export const GET_PR_REVIEW = gql`
+  query GetPrReview {
+    prReview {
+      configured
+      syncedAt
+      githubAt
+      githubLogin
+      error
+      waitingOnYou { ...PrReviewRowFields }
+      yoursWaiting { ...PrReviewRowFields }
+      yoursComments { ...PrReviewRowFields }
+    }
+  }
+  fragment PrReviewRowFields on PrReviewRow { id ticket title author initials sentence waitingSince overdue approvals required link linkLabel }
+`;
+
 export const GET_QA_QUEUE_POSITION = gql`
   query GetQaQueuePosition($key: String!) {
     qaQueuePosition(key: $key)
