@@ -915,6 +915,11 @@ export class StorageService {
     return this.db.autoReview.findMany({ where: { status: 'running', startedAt: { lt: before } }, orderBy: { startedAt: 'asc' } });
   }
 
+  /** Auto reviews that started since the cutoff and ran in a session, newest first. */
+  getAutoReviewsWithSessionSince(since: Date) {
+    return this.db.autoReview.findMany({ where: { startedAt: { gte: since }, sessionId: { not: null } }, orderBy: { startedAt: 'desc' }, take: 200 });
+  }
+
   getAutoReview(id: string) {
     return this.db.autoReview.findUnique({ where: { id } });
   }

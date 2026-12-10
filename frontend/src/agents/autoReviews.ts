@@ -29,6 +29,11 @@ export const AUTO_REVIEW_LABEL: Record<string, string> = {
   failed: 'Failed',
 };
 
+/** The post detail of a review held because the author argued its blocker in the thread; the owner chooses before it goes out. */
+export const AUTHOR_ARGUED = 'The author argued in the thread: accept the argument or keep the blocker';
+
+export const isArguedHold = (row: Pick<AutoReviewRow, 'postStatus' | 'postDetail'>) => row.postStatus === 'pending' && row.postDetail === AUTHOR_ARGUED;
+
 /** `owner/repo#12` of a pull request link. */
 export const prLabel = (url: string) => url.replace(/^https:\/\/github\.com\//, '').replace('/pull/', '#');
 

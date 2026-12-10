@@ -28,6 +28,16 @@ const NOT_PENDING = 'Only a pending post can be changed';
 export const WAITING_SKILL = 'Waiting for the skill message';
 /** The detail of a pending post held because the session's message and the ledger verdict say opposite things; only the owner sends it on. */
 export const TEXT_DISAGREES = 'Review text and verdict disagree';
+/** The detail of a pending post held because its blocker was argued by the author in the thread; only the owner sends it on. */
+export const AUTHOR_ARGUED = 'The author argued in the thread: accept the argument or keep the blocker';
+/** The detail of a held post the owner chose to send with its blocker. */
+export const BLOCKER_KEPT = 'Blocker kept by the owner';
+/** The detail of a held post the owner replaced: the review session writes the new verdict and message. */
+export const ARGUMENT_ACCEPTED = "Owner accepted the author's argument; the session writes the new message";
+/** The detail of a post queued because the review session changed its message or verdict after the round's post. */
+export const FOLLOW_UP = 'Follow-up: the review session changed its message or verdict';
+const SETTLED = ['blockers', 'clean', 'lgtm'];
+const POSTED = ['sent', 'superseded'];
 const MARKER_BLOCKED = /· Request change · [1-9]\d* blocker\s*$/;
 const MARKER_APPROVED = /· Approve(?: with comments)? · 0 blocker\s*$/;
 const BLOCKER_FIRST = /\b(?:ada|[1-9]\d*)\s+blockers?\b|\brequest[\s-]*changes?\b/i;
@@ -221,8 +231,22 @@ export interface AutoReviewDeps {
   /** When DOCK last started a review itself for a thread's on it without a result; null when it never did. */
   retriggeredAt(threadId: string): Promise<Date | null>;
   markRetriggered(threadId: string, at: Date): Promise<unknown>;
+  /** Auto reviews that started since the cutoff and ran in a session, newest first; left out, no follow-up is posted. */
+  withSessionSince?(since: Date): Promise<AutoReviewRecord[]>;
+  /** The review ledger of a ticket; left out, no follow-up is posted. */
+  review?(key: string): Promise<Orchestration | null>;
   now(): Date;
 }
+
+/** The prompt sent to the review session when the owner accepts the author's argument against its blocker. */
+export const acceptArgumentPrompt = (key: string, round: number, skill: string | null = null, style: string | null = null) => [
+  `Owner menerima argumen author di thread untuk blocker review ${key} round ${round}. Blocker itu tidak lagi menahan PR.`,
+  'Tandai finding itu resolved di ledger dengan alasan dari argumen author, lalu tulis verdict baru: approve kalau tidak ada blocker lain yang terbuka.',
+  'Jangan komentar di PR, Jira, atau Discord.',
+  ...(skill ? [`Setelah verdict tertulis di ledger, tulis pesan Discord hasilnya pakai skill ${skill} sebagai bagian akhir balasanmu.`, ...styleLines(style), ...discordBlockLines(key)] : []),
+].join('\n');
+
+const bodyOf = (postText: string | null) => normalized((postText ?? '').split('\n').slice(0, -1).join('\n'));
 
 /**
  * The prompt of an auto review: one sous review of every pull request of the ticket, with the thread as context. With a skill,
@@ -425,6 +449,8 @@ export class AutoReview {
   private wasEnabled: boolean | null = null;
   private enabledAt: number | null = null;
   private readonly seenHeads = new Map<string, number>();
+  /** When this DOCK first looked: a follow-up only answers a message or verdict written after it, never one from before a restart. */
+  private bootAt: number | null = null;
 
   constructor(private readonly deps: AutoReviewDeps) {}
 
@@ -432,6 +458,7 @@ export class AutoReview {
   async tick(): Promise<number> {
     if (this.busy) return 0;
     this.busy = true;
+    this.bootAt ??= this.deps.now().getTime();
     try {
       const settings = await this.deps.settings();
       if (!settings.enabled) {
@@ -445,6 +472,7 @@ export class AutoReview {
       const rows = await this.deps.rows();
       await this.sendDue(rows, settings);
       await this.decideWaiting();
+      await this.followUps(settings, rows);
       await this.failEnded();
       let started = 0;
       const learned = learnPeople(rows);
@@ -476,8 +504,32 @@ export class AutoReview {
     const marker = record.postText?.split('\n').pop() ?? '';
     if (!marker.startsWith('DOCK-REVIEW on it by')) throw new Error('The post has no DOCK marker');
     if (!withMarker(text, '').trim()) throw new Error('The post text is empty');
-    const detail = record.postDetail === WAITING_SKILL ? { postDetail: null, postImages: null } : record.postDetail === TEXT_DISAGREES ? { postDetail: null } : {};
+    const detail = record.postDetail === WAITING_SKILL ? { postDetail: null, postImages: null } : record.postDetail === TEXT_DISAGREES ? { postDetail: null } : record.postDetail === AUTHOR_ARGUED ? { postDetail: BLOCKER_KEPT } : {};
     if (!(await this.deps.updatePending(id, { postText: withMarker(text, marker), ...detail }))) throw new Error(NOT_PENDING);
+    return true;
+  }
+
+  /** Sends a post held on an argued blocker as it is: the owner keeps the blocker. */
+  async keepBlocker(id: string): Promise<boolean> {
+    const record = await this.deps.get(id);
+    if (!record || record.postStatus !== 'pending' || record.postDetail !== AUTHOR_ARGUED) throw new Error('Only a post held on an argued blocker can be sent this way');
+    if (!(await this.deps.updatePending(id, { postDetail: BLOCKER_KEPT, postAt: this.deps.now() }))) throw new Error(NOT_PENDING);
+    return true;
+  }
+
+  /**
+   * Drops a post held on an argued blocker and tells its review session the owner accepts the author's argument. The session
+   * resolves the blocker and writes the new verdict and message, which DOCK then posts as a follow-up.
+   */
+  async acceptArgument(id: string): Promise<boolean> {
+    const record = await this.deps.get(id);
+    if (!record || record.postStatus !== 'pending' || record.postDetail !== AUTHOR_ARGUED) throw new Error('Only a post held on an argued blocker can be replaced this way');
+    if (!record.sessionId || !this.deps.continueReview) throw new Error('The review session is gone; open it on Agents');
+    const settings = await this.deps.settings();
+    const skill = await this.postSkill(settings);
+    const sent = await this.deps.continueReview(record.sessionId, acceptArgumentPrompt(record.ticketKey, record.round, skill, skill ? settings.message.style ?? null : null)).catch(() => false);
+    if (!sent) throw new Error('The review session is gone; open it on Agents');
+    if (!(await this.deps.updatePending(id, { postStatus: 'superseded', postDetail: ARGUMENT_ACCEPTED, postAt: this.deps.now() }))) throw new Error(NOT_PENDING);
     return true;
   }
 
@@ -764,8 +816,13 @@ export class AutoReview {
       await this.deps.updatePending(record.id, { postStatus: 'failed', postDetail: !owner.webhookUrl ? 'No Discord webhook in Settings' : 'Nothing to post to this thread' });
       return;
     }
-    if (record.postDetail === TEXT_DISAGREES) return;
+    if (record.postDetail === TEXT_DISAGREES || record.postDetail === AUTHOR_ARGUED) return;
     if (record.postDetail === WAITING_SKILL && !(await this.takeSkillMessage(record, settings))) return;
+    if (record.postDetail !== BLOCKER_KEPT && record.postDetail !== FOLLOW_UP && MARKER_BLOCKED.test(record.postText?.split('\n').pop() ?? '') && await this.argued(row, rows)) {
+      if (!(await this.deps.updatePending(record.id, { postDetail: AUTHOR_ARGUED }))) return;
+      await this.deps.push({ title: `${record.ticketKey}: blocker the author already argued`, body: 'The review keeps a blocker the author answered in the thread. Accept the argument or keep the blocker on Agents; the post waits for you.', url: '/agents', tag: `auto-review-post-${record.id}` });
+      return;
+    }
     if (!(await this.deps.updatePending(record.id, { postStatus: 'sending' }))) return;
     try {
       const current = await this.deps.get(record.id);
@@ -915,14 +972,7 @@ export class AutoReview {
       await this.deps.update(first.id, { postStatus: 'skipped', postDetail: 'No Discord user id in Settings' });
       return;
     }
-    const rows = await this.deps.rows();
-    const row = rows.find((item) => item.url === first.threadUrl);
-    const pulls = group.map((record) => ({ url: record.prUrl, headSha: record.headSha }));
-    const answered = answeredFindings(row?.messages ?? [], Date.parse(row?.ownClaim?.at ?? '') || 0);
-    const marker = reviewMarker(owner.discordUserId, first.round, pulls[0]?.headSha ?? '', markerVerdict(run));
-    const people = [...(this.deps.people ? await this.deps.people().catch(() => [] as string[]) : []), ...(row?.messages ?? []).filter((message) => !message.webhookId).map((message) => message.author)];
-    const author = knownName(row?.createdById, personName(row?.createdBy ?? '', people), learnPeople(rows));
-    const template = () => withMarker(plainText(fillTemplate(settings.message.template, reviewTemplateValues(run, pulls, first.round, author, answered))), marker);
+    const template = await this.templatePost(run, group, settings, owner.discordUserId);
     const postAt = new Date(this.deps.now().getTime() + settings.postDelayMinutes * 60_000);
     if (settings.message.format === 'template') {
       await this.deps.update(first.id, { postStatus: 'pending', postAt, postText: template() });
@@ -934,6 +984,73 @@ export class AutoReview {
       return;
     }
     await this.deps.update(first.id, { postStatus: 'pending', postAt: new Date(this.deps.now().getTime() + skillDelay(settings) * 60_000), postText: template(), postDetail: WAITING_SKILL });
+  }
+
+  /** The DOCK template post of a round, with its marker: what goes out when the session wrote no message. */
+  private async templatePost(run: Orchestration, group: AutoReviewRecord[], settings: AutoReviewSettings, ownerId: string): Promise<() => string> {
+    const first = group[0];
+    const rows = await this.deps.rows();
+    const row = rows.find((item) => item.url === first.threadUrl);
+    const pulls = group.map((record) => ({ url: record.prUrl, headSha: record.headSha }));
+    const answered = answeredFindings(row?.messages ?? [], Date.parse(row?.ownClaim?.at ?? '') || 0);
+    const marker = reviewMarker(ownerId, first.round, pulls[0]?.headSha ?? '', markerVerdict(run));
+    const people = [...(this.deps.people ? await this.deps.people().catch(() => [] as string[]) : []), ...(row?.messages ?? []).filter((message) => !message.webhookId).map((message) => message.author)];
+    const author = knownName(row?.createdById, personName(row?.createdBy ?? '', people), learnPeople(rows));
+    return () => withMarker(plainText(fillTemplate(settings.message.template, reviewTemplateValues(run, pulls, first.round, author, answered))), marker);
+  }
+
+  /** The author argued in the thread after posting it: a written answer, not a short thanks nor a fix naming a commit. */
+  private async argued(row: ThreadRow | undefined, rows: ThreadRow[]): Promise<boolean> {
+    const opened = row?.messages[0] ? Date.parse(row.messages[0].at) : NaN;
+    if (!row || Number.isNaN(opened)) return false;
+    const roster = this.deps.people ? await this.deps.people().catch(() => [] as string[]) : [];
+    return authorReplied(row, opened, learnPeople(rows), roster, true);
+  }
+
+  /**
+   * A review session that already posted, or whose held post the owner replaced, wrote a new Discord message or changed its
+   * verdict since: the change goes to the same thread as a follow-up post, after the post delay, with Cancel and Edit. Only the
+   * newest round of a session counts, once the session is idle; the same text is never posted twice.
+   */
+  private async followUps(settings: AutoReviewSettings, rows: ThreadRow[]): Promise<void> {
+    if (!settings.post || !this.deps.withSessionSince || !this.deps.review) return;
+    const now = this.deps.now();
+    const newest = new Map<string, AutoReviewRecord>();
+    for (const record of await this.deps.withSessionSince(new Date(now.getTime() - ON_IT_WINDOW_MS))) {
+      if (record.sessionId && !newest.has(record.sessionId)) newest.set(record.sessionId, record);
+    }
+    let owner: AutoReviewOwner | null = null;
+    for (const record of newest.values()) {
+      if (!SETTLED.includes(record.status) || !POSTED.includes(record.postStatus ?? '') || this.deciding.has(record.id)) continue;
+      if (!(await this.deps.sessionIdle(record.sessionId as string).catch(() => false))) continue;
+      const after = new Date(Math.max((record.postAt ?? record.finishedAt ?? record.startedAt).getTime(), this.bootAt ?? 0));
+      const run = await this.deps.review(record.ticketKey).catch(() => null);
+      if (!run || run.kind !== 'review' || !run.verdict) continue;
+      owner ??= await this.deps.owner();
+      if (!owner.discordUserId) return;
+      const marker = reviewMarker(owner.discordUserId, record.round, record.headSha, markerVerdict(run));
+      const block = parseDiscordBlock(await this.deps.newestReply(record.sessionId as string, after));
+      const verdictAt = Date.parse(run.verdictAt ?? run.updatedAt ?? '');
+      const verdictChanged = marker !== (record.postText?.split('\n').pop() ?? '') && verdictAt >= after.getTime();
+      if (!block && !verdictChanged) continue;
+      if (block && !verdictChanged && normalized(plainText(block.body)) === bodyOf(record.postText)) continue;
+      const text = block ? withMarker(plainText(block.body), marker) : (await this.templatePost(run, [record], settings, owner.discordUserId))();
+      const disagrees = Boolean(block && textDisagrees(block.body, marker));
+      const minutes = skillDelay(settings);
+      const blockers = (run.findings ?? []).filter((finding) => finding.severity === 'blocker' && !finding.resolvedAt).length;
+      const clean = run.verdict === 'approve' && blockers === 0;
+      await this.deps.update(record.id, {
+        status: clean ? (record.status === 'lgtm' ? 'lgtm' : 'clean') : 'blockers',
+        detail: clean ? (record.status === 'lgtm' ? record.detail : 'Clean; waiting for your LGTM') : blockers > 0 ? `${blockers} blocker${blockers === 1 ? '' : 's'}` : 'Request change',
+        postStatus: 'pending', postAt: new Date(now.getTime() + minutes * 60_000), postText: text, postMessageId: null,
+        postImages: block?.images.length ? JSON.stringify(block.images) : null, postDetail: disagrees ? TEXT_DISAGREES : FOLLOW_UP,
+      });
+      await this.deps.push({
+        title: disagrees ? `${record.ticketKey}: follow-up text and verdict disagree` : `${record.ticketKey}: follow-up post sends in ${minutes} min`,
+        body: disagrees ? 'The review session changed its message, but it does not match the ledger verdict. Edit or cancel it on Agents; it does not go out on its own.' : 'The review session changed its message or verdict after the last post. Cancel or edit it on Agents before then.',
+        url: '/agents', tag: `auto-review-post-${record.id}`,
+      });
+    }
   }
 
   private finish(record: AutoReviewRecord, status: string, detail: string) {
