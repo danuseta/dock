@@ -189,6 +189,8 @@ export interface AutoReviewDeps {
   /** When a commit was made; null when GitHub does not say. */
   commitAt(owner: string, repo: string, sha: string): Promise<Date | null>;
   latest(prUrl: string): Promise<AutoReviewRecord | null>;
+  /** The open pull request links of a ticket, for a thread whose messages carry none. */
+  ticketPulls?(ticketKey: string): Promise<string[]>;
   running(ticketKey: string): Promise<AutoReviewRecord | null>;
   /** The reviews still running that started before the cutoff, oldest first. */
   staleRunning(before: Date): Promise<AutoReviewRecord[]>;
@@ -557,8 +559,9 @@ export class AutoReview {
     if (!key) return this.skip(row, ['no ticket key']);
     const due: Array<{ url: string; headSha: string; round: number; retry?: AutoReviewRecord; again?: AutoReviewRecord; free?: boolean; session?: string | null }> = [];
     const reasons: string[] = [];
-    if (!row.prs.some((prUrl) => PULL.test(prUrl))) return this.skip(row, ['no pull request link']);
-    for (const prUrl of row.prs) {
+    const prs = await this.pullsOf(row, key);
+    if (!prs.length) return this.skip(row, ['no pull request link']);
+    for (const prUrl of prs) {
       const match = PULL.exec(prUrl);
       if (!match || due.some((pull) => pull.url === match[0])) continue;
       const url = match[0];
@@ -657,7 +660,7 @@ export class AutoReview {
     if (new Set(approvals(row, 0, webhookId).map((message) => message.authorId)).size >= 2) return 0;
     const last = await this.deps.retriggeredAt(row.id);
     if (last && now.getTime() - last.getTime() < RETRIGGER_GAP_MS) return 0;
-    for (const prUrl of row.prs) {
+    for (const prUrl of await this.pullsOf(row, key)) {
       const match = PULL.exec(prUrl);
       const record = match ? await this.deps.latest(match[0]) : null;
       if (record && (record.status === 'running' || record.status === 'deciding' || (record.postStatus === 'sent' && record.startedAt.getTime() >= saidAt))) return 0;
@@ -666,6 +669,12 @@ export class AutoReview {
     await this.deps.markRetriggered(row.id, now);
     await this.deps.push({ title: `${key}: on it ${hours} h without a review, DOCK started one`, body: 'The review runs like an auto review. Open Agents to follow it.', url: '/agents', tag: `auto-review-retrigger-${row.id}` });
     return 1;
+  }
+
+  /** The thread's pull request links; when its messages carry none, the ticket's open pull requests. */
+  private async pullsOf(row: ThreadRow, key: string): Promise<string[]> {
+    if (row.prs.some((prUrl) => PULL.test(prUrl))) return row.prs;
+    return this.deps.ticketPulls ? (await this.deps.ticketPulls(key).catch(() => [])).filter((prUrl) => PULL.test(prUrl)) : [];
   }
 
   /** The author answered on the same head: the record of that head runs the next round, since a head has one record. */

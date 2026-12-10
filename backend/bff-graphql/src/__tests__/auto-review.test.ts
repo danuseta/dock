@@ -106,6 +106,17 @@ test("a second reviewer saying on it later does not stop the review, and the 72 
   assert.strictEqual(stale.review.skipReason('t1'), 'older than 72 h');
 });
 
+test("a thread whose messages carry no pull request link reviews the ticket's open pull requests", async () => {
+  const w = world({ rows: [row({ prs: [] })] });
+  w.deps.ticketPulls = async (key) => (key === 'QRD-1473' ? [PR, 'https://github.com/o/r/issues/2'] : []);
+  assert.strictEqual(await w.review.tick(), 1);
+  assert.deepStrictEqual(w.records.map((record) => record.prUrl), [PR]);
+  const none = world({ rows: [row({ prs: [] })] });
+  none.deps.ticketPulls = async () => [];
+  await none.review.tick();
+  assert.strictEqual(none.review.skipReason('t1'), 'no pull request link');
+});
+
 test('a skipped pull request thread records why', async () => {
   const reasonOf = async (options: Parameters<typeof world>[0], extra: Partial<ThreadRow> = {}) => {
     const w = world({ ...options, rows: [row(extra)] });

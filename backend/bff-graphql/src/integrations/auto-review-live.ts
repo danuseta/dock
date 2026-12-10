@@ -83,6 +83,7 @@ export const autoReview = new AutoReview({
     return date;
   },
   latest: (prUrl) => storage.getLatestAutoReview(prUrl),
+  ticketPulls: async (key) => (await github.getPullRequestsForTicket(key)).filter((pr) => pr.status === 'open' || pr.status === 'draft').map((pr) => pr.url),
   running: (ticketKey) => storage.getRunningAutoReview(ticketKey),
   staleRunning: (before) => storage.getRunningAutoReviewsBefore(before),
   sessionIdle: async (sessionId) => (await storage.countChatMessagesInState(sessionId, ['taken', 'queued'])) === 0,
