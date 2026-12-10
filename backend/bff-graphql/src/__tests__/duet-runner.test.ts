@@ -6,12 +6,14 @@ import { DuetRunner, MAX_TURNS_PER_DAY, asksWorkOrder, nonCodeBlocks, type Runne
 import { DEFAULT_DUET_SETTINGS } from '../integrations/duet-settings';
 import type { DuetMessageRow, DuetSessionRow, RunnerStore } from '../integrations/duet-store';
 import type { UatReadyRow } from '../integrations/duet-uat-ready';
+import { DEFAULT_DUET_DAILY, type Agenda, type DuetDaily } from '../integrations/duet-agenda';
+import { decideStart, holdDecision, type StartDecision } from '../integrations/duet-start';
 
 const PR = 'https://github.com/o/ms-admin-cf-backend/pull/1568';
 const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 const block = (data: unknown) => `Done.\n\`\`\`duet\n${JSON.stringify(data)}\n\`\`\``;
 
-function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; qaAutoFix?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean; handsOff?: string[]; board?: () => RunnerBoard | null; capacity?: RunnerCapacity | null; pendingBuilds?: number; labels?: (key: string) => string[]; prBase?: (url: string) => string | null; evidence?: (bug: BugTicket) => RevisionEvidence | null; latestRun?: (key: string) => RunnerQaRun | null; health?: () => string[]; cancel?: (jobId: string) => boolean; jobSession?: (jobId: string) => string | null } = {}) {
+function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; qaAutoFix?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean; handsOff?: string[]; board?: () => RunnerBoard | null; capacity?: RunnerCapacity | null; pendingBuilds?: number; labels?: (key: string) => string[]; prBase?: (url: string) => string | null; evidence?: (bug: BugTicket) => RevisionEvidence | null; latestRun?: (key: string) => RunnerQaRun | null; health?: () => string[]; cancel?: (jobId: string) => boolean; jobSession?: (jobId: string) => string | null; daily?: DuetDaily; agenda?: (template: string) => Agenda; decisions?: Map<string, StartDecision> } = {}) {
   let clock = options.now ?? new Date('2026-12-03T02:00:00Z');
   let ids = 0;
   const sessions = new Map<string, DuetSessionRow>();
@@ -84,6 +86,8 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
   const replies: Record<string, string> = {};
   let uatSignature: string | null = null;
   let docsSignature: string | null = null;
+  const agendas: Agenda[] = [];
+  const decided: string[][] = [];
   const runner = new DuetRunner({
     developer: () => 'Danu',
     now: () => clock,
@@ -125,12 +129,14 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
     ...(options.evidence ? { triageEvidence: async (bug: BugTicket) => options.evidence!(bug) } : {}),
     ...(options.latestRun ? { latestRun: (key: string) => options.latestRun!(key) } : {}),
     ...(options.health ? { health: async () => options.health!() } : {}),
+    ...(options.daily ? { daily: async () => options.daily!, agenda: async (template: string) => options.agenda!(template), lastAgenda: async () => agendas.at(-1) ?? null, saveAgenda: async (agenda: Agenda) => { agendas.push(agenda); } } : {}),
+    ...(options.decisions ? { startDecisions: async () => options.decisions!, decideStarts: async (rows: Array<{ key: string }>) => { decided.push(rows.map((row) => row.key)); return []; } } : {}),
     newId: () => `id${++ids}`,
     setTimer: () => null,
     clearTimer: () => undefined,
   });
   bus.onEvent = (event) => runner.onEvent(event);
-  return { runner, bus, sessions, plans, messages, actions, events, jobs, sent, created, notified, replies, decisions, setNow: (date: Date) => { clock = date; } };
+  return { runner, bus, sessions, plans, messages, actions, events, jobs, sent, created, notified, replies, decisions, agendas, decided, setNow: (date: Date) => { clock = date; } };
 }
 
 describe('DuetRunner', () => {
@@ -786,6 +792,46 @@ describe('DuetRunner flow (lead)', () => {
     assert.equal(none.jobs.length, 0, 'no capacity reading: nothing starts');
   });
 
+  it('Can it start?: Duet asks for a decision on To Do tickets, a hold never starts and a stacked ticket starts', async () => {
+    const at = '2026-12-03T01:00:00.000Z';
+    const tickets = [ticket('QRD-3', 'To Do'), ticket('QRD-4', 'To Do', { waitsOn: ['QRD-9'], waitKeys: ['QRD-9'] }), ticket('QRD-5', 'To Do'), ticket('QRD-6', 'In Progress')];
+    const decisions = new Map([['QRD-3', holdDecision('QRD-3', null, at)], ['QRD-4', decideStart('QRD-4', { waitsOn: null, stackedOn: 'QRD-9', how: null }, at)]]);
+    const t = setup({ board: () => boardOf(tickets), capacity: { total: 4, reviews: 0, heavyRunning: 0, free: 3, qaFree: true }, decisions });
+    await t.runner.runFlow();
+    assert.deepEqual(t.decided, [['QRD-3', 'QRD-4', 'QRD-5']]);
+    assert.deepEqual(t.jobs.map((job) => job.ticketKey), ['QRD-5', 'QRD-4']);
+    const fallback = setup({ board: () => boardOf(tickets), capacity: { total: 4, reviews: 0, heavyRunning: 0, free: 3, qaFree: true } });
+    await fallback.runner.runFlow();
+    assert.deepEqual(fallback.jobs.map((job) => job.ticketKey), ['QRD-3', 'QRD-5'], 'no decisions: the flow as before');
+  });
+
+  it('daily session: on a work day at the start hour the agenda comes first and a new session opens, once a day', async () => {
+    const text = ['## Agenda Rabu 9 Des', 'QA: QRD-1653 antre'].join('\n');
+    const agenda = (date: string): Agenda => ({ date, text, lines: [], empty: false });
+    const t = setup({ now: new Date('2026-12-09T02:00:00Z'), session: { chatSessionId: 'chat-old', sessionDate: '2026-12-08', activeAt: new Date('2026-12-08T10:00:00Z') }, daily: DEFAULT_DUET_DAILY, agenda: () => agenda('2026-12-09') });
+    assert.equal(await t.runner.dailyTick(), true);
+    assert.equal(t.messages[0].text, text);
+    assert.deepEqual([t.sessions.get('Danu')?.chatSessionId, t.sessions.get('Danu')?.sessionDate], ['chat-1', '2026-12-09'], 'the session of yesterday is replaced');
+    assert.equal(t.sent[0].sessionId, 'chat-1');
+    assert.ok(t.actions.some((row) => row.did === "Opened today's session"));
+    t.setNow(new Date('2026-12-09T05:00:00Z'));
+    assert.equal(await t.runner.dailyTick(), false, 'not twice a day');
+    assert.equal(t.created.length, 1);
+  });
+
+  it('daily session: not before the start hour, not on a day off, not when off; after the start hour at boot it opens', async () => {
+    const opts = { session: { chatSessionId: 'chat-old', sessionDate: '2026-12-08', activeAt: new Date('2026-12-08T10:00:00Z') }, agenda: () => ({ date: '2026-12-09', text: 'x', lines: [], empty: false }) };
+    assert.equal(await setup({ ...opts, now: new Date('2026-12-09T01:30:00Z'), daily: DEFAULT_DUET_DAILY }).runner.dailyTick(), false);
+    assert.equal(await setup({ ...opts, now: new Date('2026-12-12T03:00:00Z'), daily: DEFAULT_DUET_DAILY }).runner.dailyTick(), false);
+    assert.equal(await setup({ ...opts, now: new Date('2026-12-09T03:00:00Z'), daily: { ...DEFAULT_DUET_DAILY, enabled: false } }).runner.dailyTick(), false);
+    const boot = setup({ ...opts, now: new Date('2026-12-09T06:20:00Z'), daily: DEFAULT_DUET_DAILY });
+    assert.equal(await boot.runner.dailyTick(), true);
+    assert.equal(boot.created.length, 1);
+    const paused = setup({ ...opts, session: { ...opts.session, paused: true }, now: new Date('2026-12-09T03:00:00Z'), daily: DEFAULT_DUET_DAILY });
+    assert.equal(await paused.runner.dailyTick(), false);
+    assert.equal(paused.messages.length, 0);
+  });
+
   it('E8: a merge of the ticket a plan item waits on wakes Duet and frees it', async () => {
     let tickets = [ticket('QRD-1653', 'To Do', { waitsOn: ['QRD-1686', 'BE #1584'], waitKeys: ['QRD-1686'], teammate: true }), ticket('QRD-1647', 'To Do', { waitsOn: ['QRD-1686', 'QRD-1680'], waitKeys: ['QRD-1686', 'QRD-1680'] })];
     const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, board: () => boardOf(tickets), capacity: { total: 4, reviews: 0, heavyRunning: 0, free: 2, qaFree: true } });
@@ -944,6 +990,18 @@ describe('DuetRunner flow (lead)', () => {
     await t.runner.runFlow();
     assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey]), [['discord-post', 'QRD-1647']]);
     assert.match(String(t.jobs[0].payload?.text), /sudah 3 hari nunggu approve/);
+  });
+
+  it('a ticket whose CI passes and approvals are complete merges once a day, asking first when askBeforeMerge is on', async () => {
+    const board = () => boardOf([ticket('QRD-1647', 'PR Review', { mergeReady: [PR] }), ticket('QRD-1653', 'PR Review', { reviewWait: { prs: [PR], since: '2026-12-02T09:00:00Z' } })]);
+    const direct = setup({ askBeforeMerge: false, board });
+    await direct.runner.runFlow();
+    await direct.runner.runFlow();
+    assert.deepEqual(direct.jobs.map((job) => [job.kind, job.ticketKey, job.payload?.prs]), [['merge', 'QRD-1647', [PR]]]);
+    const asking = setup({ askBeforeMerge: true, board });
+    await asking.runner.runFlow();
+    assert.equal(asking.jobs.length, 0, 'askBeforeMerge still asks');
+    assert.ok(asking.messages.some((row) => row.level === 'need-you' && /Merge QRD-1647/.test(row.text)));
   });
 
   it('E7: a health problem pushes once; a new problem pushes again', async () => {

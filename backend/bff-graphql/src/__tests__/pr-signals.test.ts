@@ -1,7 +1,7 @@
 import assert from 'node:assert';
 import test from 'node:test';
 import { GitHubClient, GitHubService } from '../integrations/github';
-import { checkRunsState, combineChecks, commitStatusState, reviewDecisionOf, reviewSignalOf } from '../integrations/pr-signals';
+import { approvalCount, approversOf, checkRunsState, combineChecks, commitStatusState, reviewDecisionOf, reviewSignalOf } from '../integrations/pr-signals';
 
 const review = (login: string, state: string) => ({ user: { login }, state });
 
@@ -89,4 +89,16 @@ test('a failing GitHub call leaves the run without signals instead of failing', 
     await settle();
     assert.deepStrictEqual(await service.getPRSignals('pat', 'QRD-1', [sample(1)]), {}, 'no answer, so the run reads as it did before');
   } finally { console.error = log; restore(); }
+});
+
+test('approvals count each reviewer once, by their latest approving or requesting review', () => {
+  assert.deepStrictEqual(approversOf([review('alvin', 'APPROVED'), review('alvin', 'APPROVED'), review('yusril', 'COMMENTED')]), ['alvin']);
+  assert.deepStrictEqual(approversOf([review('alvin', 'APPROVED'), review('yusril', 'APPROVED')]), ['alvin', 'yusril']);
+  assert.deepStrictEqual(approversOf([review('alvin', 'APPROVED'), review('alvin', 'CHANGES_REQUESTED')]), []);
+  assert.deepStrictEqual(approversOf([review('alvin', 'APPROVED'), review('Alvin', 'DISMISSED')]), [], 'a dismissal withdraws it, whatever the case');
+  assert.deepStrictEqual(approversOf([{ state: 'APPROVED', user: null }]), [], 'a review without a login is not a reviewer');
+  assert.deepStrictEqual(approvalCount({ reviewDecision: 'approved', approvals: ['alvin'] }, 2), { have: 1, needed: 2, complete: false });
+  assert.deepStrictEqual(approvalCount({ reviewDecision: 'approved', approvals: ['alvin', 'yusril'] }, 2), { have: 2, needed: 2, complete: true });
+  assert.deepStrictEqual(approvalCount({ reviewDecision: 'changes_requested', approvals: ['alvin', 'yusril'] }, 2), { have: 2, needed: 2, complete: false });
+  assert.deepStrictEqual(approvalCount({ reviewDecision: 'approved' }, 2), { have: 2, needed: 2, complete: true }, 'a cached signal without approvals keeps its decision');
 });

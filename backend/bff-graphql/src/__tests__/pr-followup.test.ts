@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { isUatFixPost, sendBroadcast, type BroadcastDeps } from '../integrations/broadcast';
 import { DiscordService } from '../integrations/discord';
-import { DEFAULT_PR_TAG_TEMPLATE, RoleLookup, normalizePrTagTemplate, sendPrFollowUps, slotsFor, type AllowedMentions, type PrFollowUpDeps } from '../integrations/pr-followup';
+import { DEFAULT_PR_TAG_TEMPLATE, RoleLookup, approvalsNeeded, normalizePrTagTemplate, sendPrFollowUps, slotsFor, type AllowedMentions, type PrFollowUpDeps } from '../integrations/pr-followup';
 import type { PushMessage } from '../integrations/push';
 
 function world(overrides: Partial<PrFollowUpDeps> = {}) {
@@ -199,4 +199,14 @@ test('the webhook post waits for the message and returns the thread it opened; a
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test('a merge needs the approvals the reviewer tag asks for, and one for a hotfix', () => {
+  assert.strictEqual(approvalsNeeded({ issueTypes: ['Story'] }), 2);
+  assert.strictEqual(approvalsNeeded({ issueTypes: ['Task'] }), 2);
+  assert.strictEqual(approvalsNeeded({ issueTypes: [null] }), 2, 'an unread issue type asks for two like the tag');
+  assert.strictEqual(approvalsNeeded({ issueTypes: ['Bug'] }), 1);
+  assert.strictEqual(approvalsNeeded({ issueTypes: ['Story'], uatFix: true }), 1);
+  assert.strictEqual(approvalsNeeded({ issueTypes: ['Story'], titles: ['[HOTFIX] broadcast crash'] }), 1);
+  assert.strictEqual(approvalsNeeded({ issueTypes: ['Story'], titles: ['feat: hotfix menu'] }), 2, 'only the [HOTFIX] tag counts');
 });

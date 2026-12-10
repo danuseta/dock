@@ -1,8 +1,25 @@
 export type ReviewDecision = 'changes_requested' | 'approved' | 'none';
 export type ChecksState = 'failing' | 'pending' | 'passing' | 'none';
-export interface PullRequestSignal { reviewDecision: ReviewDecision; checks: ChecksState }
+export interface PullRequestSignal { reviewDecision: ReviewDecision; checks: ChecksState; approvals?: string[] }
 
 interface ReviewLike { state?: string; user?: { login?: string } | null }
+
+export function approversOf(reviews: ReviewLike[]): string[] {
+  const votes = new Map<string, { login: string; state: string }>();
+  for (const review of reviews) {
+    const login = review.user?.login?.trim();
+    if (!login) continue;
+    const state = String(review.state || '').toUpperCase();
+    if (state === 'APPROVED' || state === 'CHANGES_REQUESTED') votes.set(login.toLowerCase(), { login, state });
+    else if (state === 'DISMISSED') votes.delete(login.toLowerCase());
+  }
+  return [...votes.values()].filter((vote) => vote.state === 'APPROVED').map((vote) => vote.login);
+}
+
+export function approvalCount(signal: Pick<PullRequestSignal, 'reviewDecision' | 'approvals'>, needed: number): { have: number; needed: number; complete: boolean } {
+  const have = signal.approvals ? signal.approvals.length : signal.reviewDecision === 'approved' ? needed : 0;
+  return { have, needed, complete: signal.reviewDecision === 'approved' && have >= needed };
+}
 
 /** The latest approving or requesting review of each reviewer decides; comments change nothing and a dismissal withdraws that reviewer's vote. */
 export function reviewDecisionOf(reviews: ReviewLike[]): ReviewDecision {

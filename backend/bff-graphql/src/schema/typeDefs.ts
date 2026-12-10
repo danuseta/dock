@@ -236,6 +236,10 @@ export const typeDefs = gql`
     prTagTemplate: String!
     "The Discord role the reviewer tag pings."
     prTagRole: String!
+    "Whether DOCK puts the reviewer count, priority and name tags on the forum post it opens."
+    forumTagsEnabled: Boolean!
+    "Whether DOCK adds the done tag to the forum post after it merges the pull request."
+    forumDoneTagEnabled: Boolean!
     hasDiscordBotToken: Boolean!
     "True when the bot token comes from the workspace template, not from these settings."
     discordManagedToken: Boolean!
@@ -268,14 +272,18 @@ export const typeDefs = gql`
     reviewFindingsToTask: Boolean!
     "Post the DOCK-FIX reply to the thread after a round is fixed or every finding was not valid."
     reviewFindingsAutoReply: Boolean!
-    "skill or template: how the review post is written."
+    "skill, template or personality: how the review post is written."
     reviewPostFormat: String!
     reviewPostSkill: String!
     reviewPostTemplate: String!
-    "builtin, skill or template: how the reply after a fix is written."
+    "builtin, skill, template or personality: how the reply after a fix is written."
     reviewReplyFormat: String!
     reviewReplySkill: String!
     reviewReplyTemplate: String!
+    reviewPostPersonality: String!
+    reviewReplyPersonality: String!
+    "JSON list of the guild personalities, name and description; only the Guild Master changes it."
+    reviewPersonalities: String!
     "Small fixes go through sous-light-runner instead of the full pipeline."
     lightRunnerOn: Boolean!
     lightForFindings: Boolean!
@@ -292,6 +300,8 @@ export const typeDefs = gql`
     lightBlastLoops: Int!
     "push (to the pull request branch) or draft (a draft pull request)."
     lightPublish: String!
+    "A merge conflict with the base branch goes to the light runner."
+    lightForConflicts: Boolean!
     hasGoogleClientSecret: Boolean!
     googleCalendarConnected: Boolean!
     googleCalendarError: String
@@ -494,6 +504,39 @@ export const typeDefs = gql`
     error: String
     channels: [DiscordChannel!]!
     rows: [DiscordThread!]!
+  }
+
+  """One pull request thread on the PR Review page, in one plain sentence."""
+  type PrReviewRow {
+    id: ID!
+    ticket: String
+    title: String!
+    author: String
+    initials: String!
+    sentence: String!
+    waitingSince: String!
+    """Waiting more than a day."""
+    overdue: Boolean!
+    """Distinct GitHub reviewers who approved every open pull request of the thread."""
+    approvals: Int!
+    """The -1 or -2 the thread asked; one for a [UAT Fix], [HOTFIX] or Bug, else two."""
+    required: Int!
+    link: String!
+    """Open PR or Thread."""
+    linkLabel: String!
+  }
+
+  """The #pull-request threads with the GitHub reviews DOCK keeps, each section longest wait first."""
+  type PrReview {
+    configured: Boolean!
+    syncedAt: String
+    """When the GitHub reviews were read; null before the first read."""
+    githubAt: String
+    githubLogin: String
+    error: String
+    waitingOnYou: [PrReviewRow!]!
+    yoursWaiting: [PrReviewRow!]!
+    yoursComments: [PrReviewRow!]!
   }
 
   type ValidationResult {
@@ -1096,6 +1139,39 @@ export const typeDefs = gql`
   type TicketReadinessFacts {
     tickets: [TicketReadinessTicket!]!
     statuses: [TicketStatus!]!
+  }
+
+  type TicketGradeItem {
+    """title, story, ac, ux or reference."""
+    id: String!
+    ok: Boolean!
+    text: String!
+  }
+
+  type TicketGradeLine {
+    n: Int!
+    text: String!
+    fits: Boolean!
+    reason: String
+  }
+
+  type TicketGradeRelevance {
+    """False when Claude could not be asked: the AC lines were not checked and nothing is held for them."""
+    checked: Boolean!
+    lines: [TicketGradeLine!]!
+  }
+
+  type TicketGrade {
+    key: String!
+    """Ready, else Needs fixes."""
+    ready: Boolean!
+    items: [TicketGradeItem!]!
+    relevance: TicketGradeRelevance!
+    gradedAt: String!
+    """The owner lifted the cron hold for this ticket."""
+    startAnyway: Boolean!
+    """The cron does not start the ticket: Needs fixes without Start anyway."""
+    held: Boolean!
   }
 
   """The outcome of Publish for one ticket: updated, refused or failed."""
@@ -1758,6 +1834,20 @@ export const typeDefs = gql`
     kind: String
   }
 
+  "One line of the Logs page, from what DOCK already records: the ledger and the session stream."
+  type TicketLogEntry {
+    at: String!
+    stage: String!
+    text: String!
+    source: String!
+  }
+
+  type TicketLog {
+    key: String!
+    stage: String!
+    entries: [TicketLogEntry!]!
+  }
+
   type GuildMasterProposal {
     summary: String!
     diff: String!
@@ -2348,6 +2438,54 @@ export const typeDefs = gql`
     handsOff: [String!]!
   }
 
+  "Every work day at the start hour Duet closes the previous session and opens a new one with the agenda."
+  type DuetDaily {
+    enabled: Boolean!
+    "Workspace hour (WIB) the new session opens."
+    startHour: Int!
+    "ISO weekdays, 1 = Monday."
+    workDays: [Int!]!
+    showOnHome: Boolean!
+    template: String!
+  }
+
+  input DuetDailyInput {
+    enabled: Boolean!
+    startHour: Int!
+    workDays: [Int!]!
+    showOnHome: Boolean!
+    template: String!
+  }
+
+  type DuetAgendaItem {
+    label: String!
+    href: String
+  }
+
+  type DuetAgendaLine {
+    text: String!
+    items: [DuetAgendaItem!]!
+  }
+
+  type DuetAgenda {
+    date: String!
+    text: String!
+    lines: [DuetAgendaLine!]!
+    empty: Boolean!
+    showOnHome: Boolean!
+  }
+
+  "Duet's answer to whether a To Do ticket can start: yes, stacked or hold. Cron and a manual start read it; null answer means Duet has not decided."
+  type DuetStartDecision {
+    ticketKey: String!
+    answer: String
+    reason: String
+    dependsOn: String
+    dependsOnStatus: String
+    by: String
+    at: String
+  }
+
   input DuetSettingsInput {
     model: String!
     effort: String!
@@ -2474,6 +2612,56 @@ export const typeDefs = gql`
     rows: [WorktreeRow!]!
     history: [WorktreeCleanResult!]!
     error: String
+  }
+
+  type LightStage {
+    name: String!
+    seconds: Int!
+  }
+
+  type LightRun {
+    id: ID!
+    pr: String!
+    "gate or owner."
+    by: String!
+    "running or done."
+    state: String!
+    startedAt: String!
+    endedAt: String
+    stages: [LightStage!]!
+    files: [String!]!
+    "pushed, tests-failed, over-limit or failed; null while running."
+    result: String
+  }
+
+  type MergeGatePr {
+    url: String!
+    number: Int!
+    side: String
+    status: String!
+    checks: String
+    "Approvals from distinct GitHub reviewers."
+    approvals: Int!
+    reviewers: [String!]!
+    conflict: Boolean
+  }
+
+  type MergeGate {
+    key: String!
+    "Approvals each pull request needs: 1 for a Bug, a UAT fix or [HOTFIX], 2 otherwise."
+    needed: Int!
+    prs: [MergeGatePr!]!
+    light: LightRun
+  }
+
+  type LightRunStats {
+    runs: Int!
+    averageSeconds: Int
+  }
+
+  type LightRunStart {
+    started: Boolean!
+    reason: String
   }
 
   type QaGuideResult {
@@ -2829,6 +3017,8 @@ export const typeDefs = gql`
     prTagEnabled: String
     prTagTemplate: String
     prTagRole: String
+    forumTagsEnabled: String
+    forumDoneTagEnabled: String
     discordBotToken: String
     discordGuildId: String
     discordUserId: String
@@ -2851,6 +3041,8 @@ export const typeDefs = gql`
     reviewReplyFormat: String
     reviewReplySkill: String
     reviewReplyTemplate: String
+    reviewPostPersonality: String
+    reviewReplyPersonality: String
     lightRunnerOn: String
     lightForFindings: String
     lightForParty: String
@@ -2862,6 +3054,7 @@ export const typeDefs = gql`
     lightBlastCheck: String
     lightBlastLoops: Int
     lightPublish: String
+    lightForConflicts: String
     googleClientId: String
     googleClientSecret: String
     googleCalendarId: String
@@ -3202,21 +3395,37 @@ export const typeDefs = gql`
     text: String
   }
 
+  type ForumTagStatus {
+    "The owner name DOCK looks for among the forum tags."
+    name: String!
+    "The forum tag that matches the owner's name; null when the forum has none."
+    nameTag: String
+    "False when the bot could not read the forum's tags."
+    read: Boolean!
+    "When Discord last refused the done tag; null when it was not refused."
+    doneRefusedAt: String
+  }
+
   type Query {
     kamus: Kamus!
     authStatus: AuthStatus!
     dockMode: String!
     ownerName: String!
+    "The forum tags of the pull request forum DOCK posts to, read with the bot."
+    forumTagStatus: ForumTagStatus!
     dashboard: [TicketGroup!]!
     ticketDetail(key: String!): Ticket
     """The planning agent's summary of the ticket; null when none was written."""
     ticketSummary(key: String!): TicketSummary
     """What the readiness of each ticket needs beyond Jira (summary, test case approval, AC decisions), and the Jira status of refs."""
     ticketReadiness(keys: [String!]!, refs: [String!]): TicketReadinessFacts!
+    """The ticket's grade before it starts; AC relevance is asked again only when the title, user story or AC changed."""
+    ticketGrade(key: String!): TicketGrade
     ticketRelationGroup(ticketKey: String!): TicketRelationGroup!
     needsAttention: [NeedsAttentionItem!]!
     githubQuota: GitHubQuota!
     discordThreads: DiscordThreads!
+    prReview: PrReview!
     """The ticket's pull requests with the files of the one in tab (the first when not given) and its review findings."""
     ticketChanges(ticketKey: String!, tab: String): TicketChanges!
     """One file with its patch, for a file the size guard sent without one."""
@@ -3247,6 +3456,7 @@ export const typeDefs = gql`
     dockerContainerLogs(id: ID!, tail: Int = 100): String!
     orchestrations: [Orchestration!]!
     orchestration(key: String!): Orchestration
+    ticketLog(key: String!): TicketLog
     ingestTokens: [IngestToken!]!
     doctorReports: [DoctorReport!]!
     claudeUsage(from: String!, to: String!): ClaudeUsage!
@@ -3329,6 +3539,10 @@ export const typeDefs = gql`
     sousFlow: String!
     "The Sous flow profile the ticket was given; null when it follows the person's own profile."
     ticketSousFlow(key: String!): String
+    "CI, approvals, conflict and the light run of the ticket's pull requests."
+    mergeGate(key: String!): MergeGate!
+    "Light runs of the last 7 days and their average time from stage times."
+    lightRunStats: LightRunStats!
     "What a profile adds to the sous prompt; key names the ticket in the preview."
     sousFlowPrompt(profile: String!, key: String): SousFlowPrompt!
     opsRules: OpsRules!
@@ -3363,6 +3577,10 @@ export const typeDefs = gql`
     duetProgress: DuetProgress!
     duetHealth: DuetHealth!
     conductorStatus: ConductorStatus!
+    duetDaily: DuetDaily!
+    duetAgenda: DuetAgenda
+    previewDuetAgenda(template: String!): DuetAgenda!
+    duetStartDecision(ticketKey: String!): DuetStartDecision
   }
 
   type Mutation {
@@ -3431,7 +3649,12 @@ export const typeDefs = gql`
     setTicketWorkOrder(ticketKey: String!, position: Int!): Boolean!
     clearTicketWorkOrder(ticketKey: String!): Boolean!
     setTicketManual(ticketKey: String!, manual: Boolean!): Boolean!
+    """Grades the ticket again, AC relevance included."""
+    gradeTicketAgain(key: String!): TicketGrade
+    """Lifts the cron hold of a ticket graded Needs fixes, for this ticket only."""
+    startTicketAnyway(key: String!): TicketGrade
     updateSettings(input: SettingsInput!): Boolean
+    updateReviewPersonalities(personalities: String!, pin: String!): Boolean!
     validateJira(url: String, email: String, token: String): ValidationResult
     validateGitHub(token: String): ValidationResult
     validateDiscord(webhookUrl: String): ValidationResult
@@ -3551,6 +3774,8 @@ export const typeDefs = gql`
     setTicketSousFlow(key: String!, profile: String): String
     "Writes the QA guide block in the ticket's Developer Context now, whatever the Sous flow switch says."
     writeQaGuide(key: String!): QaGuideResult!
+    "Sends the pull request's conflict with its base branch to the light runner."
+    resolveConflictWithLight(key: String!, pr: String!): LightRunStart!
     "Saves the status-after-merge rule JSON after validation and returns it normalized; an empty string resets it."
     setStatusAfterMerge(value: String!): String!
     "Saves the worktree-merged rule JSON after validation and returns it normalized; an empty string resets it."
@@ -3594,5 +3819,8 @@ export const typeDefs = gql`
     removePlanItem(id: ID!): DuetPlan!
     setPlanItemState(id: ID!, state: String!): DuetPlanItem!
     setConductorLimits(input: ConductorLimitsInput!): ConductorLimits!
+    setDuetDaily(input: DuetDailyInput!): DuetDaily!
+    holdDuetStart(ticketKey: String!): DuetStartDecision
+    askDuetStartAgain(ticketKey: String!): DuetStartDecision
   }
 `;

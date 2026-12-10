@@ -20,6 +20,23 @@ const sorted = (kind: ChannelKind, raw: RawMessage[], owner: string | null = RIN
   sortThread(kind, followed, owner, closed, raw.map((message) => toMessage(message, ME, SERVER)), ME, tags, slots);
 const toRole = (author: RawUser, content: string): RawMessage => ({ ...msg(author, content), mention_roles: [ROLE.id] });
 
+test("a pull request the owner's own webhook posted is the owner's, not a review ask", () => {
+  const HOOK = user('555', 'pr-danu');
+  const asked = (raw: RawMessage[]) => sortThread('pr', false, HOOK.id, false, raw.map((message) => toMessage({ ...message, webhook_id: message.author.id === HOOK.id ? HOOK.id : undefined }, ME, SERVER)), ME, [], 2, HOOK.id);
+  const posted = asked([msg(HOOK, 'Minta tolong buat review QRD-1694'), toRole(HOOK, '@ITteam -2 mas mas, thanks')]);
+  assert.strictEqual(posted.state, 'WAITING_ON_REPORTER');
+  assert.strictEqual(asked([msg(HOOK, 'Minta tolong buat review'), toRole(HOOK, '@ITteam -2'), msg(RINA, 'lgtm')]).state, 'FLOW_5');
+  const other = sortThread('pr', false, HOOK.id, false, [msg(HOOK, 'review please'), toRole(HOOK, '@ITteam -2')].map((message) => toMessage({ ...message, webhook_id: HOOK.id }, ME, SERVER)), ME, [], 2, null);
+  assert.strictEqual(other.state, 'REVIEW_ASKED', 'without the owner webhook id a webhook thread is still a teammate asking');
+
+  const hooked = (message: RawMessage) => toMessage({ ...message, webhook_id: message.author.id === HOOK.id ? HOOK.id : undefined }, ME, SERVER);
+  const teammate = [msg(RINA, 'review please'), msg(DANU, 'on it mas'), msg(RINA, '<@900> fixed, cek lagi ya', [DANU]), msg(HOOK, 'mas rina, round 2: approve')].map(hooked);
+  const answered = sortThread('pr', false, RINA.id, false, teammate, ME, [], 2, HOOK.id);
+  assert.strictEqual(answered.state, 'YOURS_IN_PROGRESS', 'a DOCK reply after the mention answers it');
+  assert.strictEqual(answered.repliedAt, teammate[1].at, "repliedAt stays the owner's own reply");
+  assert.strictEqual(answered.ownClaim?.messageId, teammate[1].id);
+});
+
 test('on it is read with or without the space and in any case', () => {
   for (const text of ['on it', 'On it!', 'onit', 'ok ONIT ya', 'aku on it']) assert.ok(ON_IT.test(text), text);
   for (const text of ['online', 'monitor', 'button it', 'onions']) assert.ok(!ON_IT.test(text), text);
@@ -112,7 +129,7 @@ test('a row names its tickets, pull requests and mentions', () => {
   assert.strictEqual(row.createdBy, 'Rina');
   assert.strictEqual(row.createdById, RINA.id);
   assert.deepStrictEqual(row.posterPrs, [], 'a link from someone other than the poster is not the poster PR');
-  assert.strictEqual(ROW_VERSION, 9);
+  assert.strictEqual(ROW_VERSION, 10);
   assert.deepStrictEqual([row.channelId, row.channel, row.kind], ['f1', 'bug-report', 'bug']);
   assert.strictEqual(row.needsYou, false, 'the owner replied last');
 });

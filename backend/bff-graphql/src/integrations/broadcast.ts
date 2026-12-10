@@ -11,6 +11,8 @@ import { discordApiBase } from './mock-base';
 import { orchestratorService } from './orchestrator';
 import { RoleLookup, sendPrFollowUps, type PrFollowUpInput } from './pr-followup';
 import { eventPush } from './push';
+import type { ForumPostInput } from './forum-tags';
+import { forumTags } from './forum-tags-live';
 
 export interface BroadcastInput { ticketKey: string; customMessage?: string; threadId?: string; threadName?: string; notes?: string }
 
@@ -30,6 +32,8 @@ export interface BroadcastDeps {
   markPosted?(key: string): Promise<unknown>;
   /** The notes and the reviewer tag sent in the thread right after the post. */
   followUp?(post: BroadcastPost): Promise<unknown>;
+  forumTags?(post: ForumPostInput): Promise<string[]>;
+  forumPosted?(keys: string[], threadId: string): Promise<unknown>;
 }
 
 const isPresent = <T>(value: T | null | undefined): value is T => value != null;
@@ -61,6 +65,8 @@ export async function sendBroadcast(deps: BroadcastDeps, { ticketKey, customMess
   const primaryTicket = tickets.find((ticket) => ticket.key === relation.primaryKey) || tickets[0];
   if (!primaryTicket) return false;
   const settings = await deps.settings();
+  const uatFix = isUatFixPost({ threadName, customMessage }, tickets);
+  const appliedTags = !threadId && deps.forumTags ? await deps.forumTags({ settings, tickets, uatFix, threadName, customMessage }).catch(() => []) : [];
   const demoEntries = demoLinks
     .map((demoLink, index) => ({ key: tickets[index]?.key, url: demoLink?.url }))
     .filter((entry): entry is { key: string; url: string } => Boolean(entry.key && entry.url));
@@ -85,15 +91,18 @@ export async function sendBroadcast(deps: BroadcastDeps, { ticketKey, customMess
     messageTemplate: settings.discordMessageTemplate,
     customMessage,
     threadId,
-    threadName
+    threadName,
+    appliedTags: appliedTags.length ? appliedTags : undefined,
   };
 
   const result = await deps.send(payload);
   const sent = Boolean(result);
   if (sent) {
     if (deps.markPosted) await Promise.all(tickets.map((ticket) => deps.markPosted?.(ticket.key).catch(() => undefined)));
+    const opened = !threadId && typeof result === 'object' ? result.threadId : undefined;
+    if (opened && deps.forumPosted) await deps.forumPosted(tickets.map((ticket) => ticket.key), opened).catch(() => undefined);
     if (deps.followUp) {
-      const post = { threadId: typeof result === 'object' ? result.threadId : undefined, settings, tickets, notes, uatFix: isUatFixPost({ threadName, customMessage }, tickets) };
+      const post = { threadId: typeof result === 'object' ? result.threadId : undefined, settings, tickets, notes, uatFix };
       await deps.followUp(post).catch((error) => console.error(`[Broadcast] follow-up of ${ticketKey} failed:`, error instanceof Error ? error.message : 'unknown error'));
     }
     const notMoved = await moveToReview(tickets, deps.move);
@@ -205,6 +214,8 @@ export const broadcastDeps: BroadcastDeps = {
     post: (content, allowedMentions) => discordService.sendToThread(String(post.settings.discordWebhookUrl || ''), post.threadId, content, allowedMentions),
     push: (message) => eventPush.send('needsYou', message),
   }, post),
+  forumTags: (post) => forumTags.postTags(post),
+  forumPosted: (keys, threadId) => forumTags.posted(keys, threadId),
 };
 
 export const autoBroadcast = new AutoBroadcast({

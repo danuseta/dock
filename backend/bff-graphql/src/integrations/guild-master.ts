@@ -13,7 +13,7 @@ export const GM_TITLE = 'Guild Master';
  */
 export const GM_SETTING_KEYS = [
   'reviewFindingsToTask', 'chatDefaultModel', 'chatDefaultEffort', 'chatRtk', 'chatCaveman',
-  'chatParallelTurns', 'ownerReplySession', 'serviceHealthRefreshSeconds', 'planningPlanner',
+  'chatParallelTurns', 'ownerReplySession', 'serviceHealthRefreshSeconds', 'planningPlanner', 'reviewPersonalities',
 ] as const;
 const GM_NONCE_MS = 2 * 60 * 1000;
 const MAX_PENDING_CHARS = 120_000;

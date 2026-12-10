@@ -4,7 +4,7 @@ import { parsePull, prSide } from './conductor-gates';
 import { isQuiet, type DuetBus, type StoredEvent } from './duet-bus';
 import { DUET_PERMISSION_MODE } from './duet-guard';
 import {
-  applyPlanOps, bucketOf, buildOrder, classifyRevision, daysSince, isDoneStatus, isUatBug, isUatCheck, lateWaits, LATE_WAIT_MS, moveUp, progressOf, QA_ESCALATED,
+  applyPlanOps, bucketOf, buildOrder, classifyRevision, daysSince, isDoneStatus, isTodoStatus, isUatBug, isUatCheck, lateWaits, LATE_WAIT_MS, moveUp, progressOf, QA_ESCALATED,
   QA_WAIT_DEPENDENCY, uatPassed, wibDay, WIB_OFFSET_MS, type BoardTicket, type BugTicket, type PlanRow, type Progress, type RevisionEvidence, type Triage,
 } from './duet-plan';
 import { bootPrompt, failedTurnPrompt, retryPrompt, wakePrompt, type PromptFacts } from './duet-prompt';
@@ -13,6 +13,8 @@ import type { DuetSettings } from './duet-settings';
 import type { NotifyInput } from './duet-notify';
 import type { DuetMessageRow, RunnerStore } from './duet-store';
 import { uatReadySignature, type UatReadyRow } from './duet-uat-ready';
+import { dailyDue, type Agenda, type DuetDaily } from './duet-agenda';
+import type { StartDecision } from './duet-start';
 
 export interface RunnerJob { kind: string; ticketKey?: string | null; payload?: Record<string, unknown>; planItemId?: string | null; dedupKey?: string | null; reason?: string }
 export interface RunnerCapacity { total: number; reviews: number; heavyRunning: number; free: number; qaFree: boolean }
@@ -76,6 +78,12 @@ export interface DuetRunnerDeps {
   latestRun?(key: string): RunnerQaRun | null;
   /** Problems with Duet itself (machine, tool profile, ingest token, Conductor gate); empty when healthy. */
   health?(): Promise<string[]>;
+  daily?(): Promise<DuetDaily>;
+  agenda?(template: string): Promise<Agenda>;
+  lastAgenda?(): Promise<Agenda | null>;
+  saveAgenda?(agenda: Agenda): Promise<unknown>;
+  startDecisions?(): Promise<Map<string, StartDecision>>;
+  decideStarts?(tickets: Array<{ key: string; waitKeys: string[] }>): Promise<StartDecision[]>;
   newId(): string;
   setTimer(fn: () => void, ms: number): unknown;
   clearTimer(handle: unknown): void;
@@ -169,6 +177,7 @@ export class DuetRunner {
   private idleTimer: unknown = null;
   private remindAskedAt: number | null = null;
   private healthSaid: string | null = null;
+  private dailying = false;
   private lastJobId: string | null = null;
   /** Own tickets that wait, with the blocker tickets each waits on; null until the board was read once. */
   private waits: Map<string, string[]> | null = null;
@@ -215,20 +224,45 @@ export class DuetRunner {
     return message;
   }
 
-  ensureSession(): Promise<string | null> {
-    if (!this.booting) this.booting = this.openSession().finally(() => { this.booting = null; });
+  ensureSession(force = false): Promise<string | null> {
+    if (!this.booting) this.booting = this.openSession(force).finally(() => { this.booting = null; });
     return this.booting;
   }
 
-  private async openSession(): Promise<string | null> {
+  async dailyTick(): Promise<boolean> {
+    if (!this.deps.daily || !this.deps.agenda || !this.deps.lastAgenda || !this.deps.saveAgenda || this.dailying) return false;
+    this.dailying = true;
+    try {
+      const daily = await this.deps.daily();
+      const last = await this.deps.lastAgenda();
+      const now = this.deps.now();
+      if (!dailyDue(daily, now, last?.date ?? null)) return false;
+      const session = await this.deps.store.session(this.developer);
+      if (!session || session.paused) return false;
+      const agenda = await this.deps.agenda(daily.template);
+      await this.deps.saveAgenda(agenda);
+      await this.say(agenda.text, 'info');
+      const opened = session.sessionDate !== agenda.date || !session.chatSessionId;
+      if (opened) {
+        if (this.booting) await this.booting.catch(() => null);
+        await this.ensureSession(true);
+      }
+      await this.record('Daily session', opened ? "Opened today's session" : "Posted today's agenda", agenda.empty ? 'empty day' : `${agenda.lines.length} agenda lines`);
+      return true;
+    } finally {
+      this.dailying = false;
+    }
+  }
+
+  private async openSession(force = false): Promise<string | null> {
     const session = await this.deps.store.session(this.developer);
     if (!session || session.paused) return null;
     const now = this.deps.now();
     const today = wibDay(now);
     const activeToday = !!session.activeAt && wibDay(session.activeAt) === today;
-    const newDay = session.sessionDate !== today && activeToday;
+    const newDay = session.sessionDate !== today && (activeToday || force);
     if (session.chatSessionId && !newDay) return session.chatSessionId;
-    if (!session.chatSessionId && !activeToday) return null;
+    if (!session.chatSessionId && !activeToday && !force) return null;
     const handoff = session.handoff && session.handoffAt && wibDay(session.handoffAt) === session.sessionDate ? session.handoff : await this.handoffFromDb(session.sessionDate);
     let items = await this.deps.store.planItems(this.developer, today);
     if (items.length === 0 && session.sessionDate) {
@@ -644,13 +678,27 @@ export class DuetRunner {
     this.flowing = true;
     try {
       const rows: string[][] = [];
+      await this.decideStarts(read.tickets);
       await this.startBuilds(read.tickets, rows);
       await this.moveRfp(read.tickets, rows);
       await this.proveEscalated(read.tickets, rows);
       await this.followUpReviews(read.tickets, rows);
+      await this.mergeReady(read.tickets, rows);
       if (rows.length) await this.sayReport(rows.slice(0, 20), []);
     } finally {
       this.flowing = false;
+    }
+  }
+
+  private async mergeReady(tickets: BoardTicket[], rows: string[][]): Promise<void> {
+    for (const ticket of tickets) {
+      const prs = ticket.mergeReady;
+      if (!prs?.length) continue;
+      const signal = `merge-ready:${ticket.key}:${[...prs].sort().join(',')}:${this.today()}`;
+      if (await this.deps.bus.has(signal)) continue;
+      const state = await this.runOp({ type: 'merge', ticketKey: ticket.key, prs, dependsOn: [] }, 'duet');
+      await this.deps.bus.emit({ source: 'Duet', kind: 'duet.merge-ready', ticketKey: ticket.key, summary: `${ticket.key}: CI passing and approvals complete`, dedupKey: signal, payload: { quiet: true } });
+      rows.push([ticket.key, 'Merge: CI passing and approvals complete, then UAT MERGED', state]);
     }
   }
 
@@ -658,9 +706,19 @@ export class DuetRunner {
     return (await this.recent(did, wibMidnight(this.deps.now()))).some((row) => LIVE_STATES.has(row.result.split(':')[0]));
   }
 
+  private async decideStarts(tickets: BoardTicket[]): Promise<void> {
+    if (!this.deps.decideStarts) return;
+    const todo = tickets.filter((ticket) => isTodoStatus(ticket.status)).map((ticket) => ({ key: ticket.key, waitKeys: ticket.waitKeys }));
+    if (!todo.length) return;
+    const changed = await this.deps.decideStarts(todo).catch(() => [] as StartDecision[]);
+    for (const decision of changed) await this.record('Can it start?', `Decided ${decision.answer}${decision.dependsOn ? ` on ${decision.dependsOn}` : ''}`, decision.reason, decision.ticketKey);
+  }
+
   /** D5: To Do tickets with no open dependency start as Conductor build jobs, in dependency order, within the free slots. */
   private async startBuilds(tickets: BoardTicket[], rows: string[][]): Promise<void> {
-    const order = buildOrder(tickets);
+    const decisions = this.deps.startDecisions ? await this.deps.startDecisions().catch(() => new Map<string, StartDecision>()) : new Map<string, StartDecision>();
+    const allowed = tickets.filter((ticket) => isTodoStatus(ticket.status) && ticket.waitsOn.length && ['yes', 'stacked'].includes(decisions.get(ticket.key)?.answer ?? '')).map((ticket) => ticket.key);
+    const order = [...buildOrder(tickets), ...allowed].filter((key) => decisions.get(key)?.answer !== 'hold');
     if (!order.length) return;
     const capacity = await this.deps.conductor.capacity?.().catch(() => null) ?? null;
     const pending = capacity ? await this.deps.conductor.pendingBuilds?.().catch(() => 0) ?? 0 : 0;

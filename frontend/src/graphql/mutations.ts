@@ -1,5 +1,5 @@
 import { gql } from '@apollo/client';
-import { DUET_PLAN_ITEM_FIELDS, CHAT_INTERACTION_FIELDS, CHAT_MESSAGE_FIELDS, CHAT_SESSION_FIELDS, CLAUDE_ACCOUNTS_FIELDS, DISCORD_THREAD_FIELDS, QA_LOCAL_FIELDS } from './queries';
+import { DUET_PLAN_ITEM_FIELDS, CHAT_INTERACTION_FIELDS, CHAT_MESSAGE_FIELDS, CHAT_SESSION_FIELDS, CLAUDE_ACCOUNTS_FIELDS, DISCORD_THREAD_FIELDS, QA_LOCAL_FIELDS, TICKET_GRADE_FIELDS } from './queries';
 
 export const SAVE_DEMO_LINK = gql`
   mutation SaveDemoLink($ticketKey: String!, $url: String!) {
@@ -36,6 +36,12 @@ export const CLEAR_TICKET_DEPENDENCY = gql`
 export const UPDATE_SETTINGS = gql`
   mutation UpdateSettings($input: SettingsInput!) {
     updateSettings(input: $input)
+  }
+`;
+
+export const UPDATE_REVIEW_PERSONALITIES = gql`
+  mutation UpdateReviewPersonalities($personalities: String!, $pin: String!) {
+    updateReviewPersonalities(personalities: $personalities, pin: $pin)
   }
 `;
 
@@ -330,6 +336,18 @@ export const CLEAR_TICKET_WORK_ORDER = gql`
 export const SET_TICKET_MANUAL = gql`
   mutation SetTicketManual($ticketKey: String!, $manual: Boolean!) {
     setTicketManual(ticketKey: $ticketKey, manual: $manual)
+  }
+`;
+
+export const GRADE_TICKET_AGAIN = gql`
+  mutation GradeTicketAgain($key: String!) {
+    gradeTicketAgain(key: $key) { ${TICKET_GRADE_FIELDS} }
+  }
+`;
+
+export const START_TICKET_ANYWAY = gql`
+  mutation StartTicketAnyway($key: String!) {
+    startTicketAnyway(key: $key) { ${TICKET_GRADE_FIELDS} }
   }
 `;
 
@@ -718,5 +736,23 @@ export const SET_PLAN_ITEM_STATE = gql`
 export const SET_CONDUCTOR_LIMITS = gql`
   mutation SetConductorLimits($input: ConductorLimitsInput!) {
     setConductorLimits(input: $input) { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
+  }
+`;
+
+export const SET_DUET_DAILY = gql`
+  mutation SetDuetDaily($input: DuetDailyInput!) {
+    setDuetDaily(input: $input) { enabled startHour workDays showOnHome template }
+  }
+`;
+
+export const HOLD_DUET_START = gql`
+  mutation HoldDuetStart($ticketKey: String!) {
+    holdDuetStart(ticketKey: $ticketKey) { ticketKey answer reason dependsOn dependsOnStatus by at }
+  }
+`;
+
+export const ASK_DUET_START_AGAIN = gql`
+  mutation AskDuetStartAgain($ticketKey: String!) {
+    askDuetStartAgain(ticketKey: $ticketKey) { ticketKey answer reason dependsOn dependsOnStatus by at }
   }
 `;

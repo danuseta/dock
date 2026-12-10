@@ -898,6 +898,10 @@ export class StorageService {
     return this.db.autoReview.findMany({ orderBy: { startedAt: 'desc' }, take });
   }
 
+  getTicketAutoReviews(ticketKey: string) {
+    return this.db.autoReview.findMany({ where: { ticketKey }, orderBy: { startedAt: 'asc' } });
+  }
+
   getLatestAutoReview(prUrl: string) {
     return this.db.autoReview.findFirst({ where: { prUrl }, orderBy: { startedAt: 'desc' } });
   }

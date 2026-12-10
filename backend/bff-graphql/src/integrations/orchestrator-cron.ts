@@ -8,6 +8,8 @@ import { inPublishedPlan, publishWait, sprintRevision } from './plan-publish';
 import { HOLD_NEW_SPRINT_KEY, readHoldNewSprint } from './ops-rules';
 import { lessonsLine, lessonsLines } from './lessons';
 import { FLOW_RULE_PREFIX } from './sous-flow';
+import { GRADE_HELD_TEXT } from './ticket-grade';
+import { withStartDecisions, type StartCheck, type StartDecision } from './duet-start';
 
 export class CronInputError extends Error {}
 
@@ -552,12 +554,15 @@ export interface CronDeps {
   sousFlowLines?(key: string): Promise<string[]>;
   /** The `Readiness <done>/<total>: ...` line of the ticket; null when it misses nothing. Information for the agent, never a reason to hold the ticket. */
   readinessLine?(key: string): Promise<string | null>;
+  /** True when the ticket's grade is Needs fixes and the owner did not press Start anyway; left out, nothing is held. */
+  gradeHeld?(key: string): Promise<boolean>;
   /** Sets the run's waiting text and keeps the rest of its ledger. */
   park(key: string, waiting: string): Promise<unknown>;
   /** The ticket's lessons file, written for the session the prompt opens; left out, a prompt names none. */
   lessonsFile?(key: string): Promise<string | null>;
   /** The owner changed these decisions of a sous ticket (status as before the change), for Agents › Lessons. */
   ownerChanged?(key: string, changes: Array<{ n: number; status: string; choice: string }>): Promise<unknown>;
+  startDecisions?(): Promise<Map<string, StartDecision>>;
   /** The newest cron session of each ticket; `stopped` when the owner stopped its last turn, `otherActive` when another session of the ticket works or spoke after it. */
   cronSessions(keys: string[]): Promise<Map<string, { id: string; status: string; stopped: boolean; otherActive: boolean }>>;
   openSession(input: { ticketKey: string; machine: string; title: string; origin: 'cron'; options: Record<string, string>; account?: string }): Promise<{ id: string }>;
@@ -711,6 +716,8 @@ export class OrchestratorCron {
           if (!this.deps.dryRun) await this.saveRun(ticket, settings.machine, now, PARKED_TEXT);
           day.parked.push(ticket.key);
           log.parked.push(ticket.key);
+        } else if (await this.gradeHeld(ticket.key)) {
+          defer(ticket.key, GRADE_HELD_TEXT);
         } else if (day.started.length >= settings.maxPerDay) {
           defer(ticket.key, `daily cap reached: ${settings.maxPerDay} started today`);
         } else if (free <= 0) {
@@ -840,8 +847,23 @@ export class OrchestratorCron {
     return (await this.sprintStart(sprint))!;
   }
 
-  private dependencyState(settings: CronSettings): Promise<DependencyState> {
-    return dependencyState(this.deps, settings);
+  private async dependencyState(settings: CronSettings): Promise<DependencyState> {
+    return this.withDecisions(await dependencyState(this.deps, settings));
+  }
+
+  private async withDecisions(state: DependencyState): Promise<DependencyState> {
+    return this.deps.startDecisions ? withStartDecisions(state, await this.deps.startDecisions().catch(() => new Map<string, StartDecision>())) : state;
+  }
+
+  async startChecks(keys: string[]): Promise<Map<string, StartCheck>> {
+    const state = await dependencyState(this.deps, await this.settings());
+    const checks = new Map<string, StartCheck>();
+    for (const key of keys) {
+      const waitsOn = state.blocked.has(key) ? state.waitsOn.get(key) ?? null : null;
+      const how = waitsOn ? startsWithoutWaiting((await this.deps.ticket(key).catch(() => null))?.description) : null;
+      checks.set(key, { waitsOn, stackedOn: state.stacked.get(key) ?? null, how });
+    }
+    return checks;
   }
 
   /**
@@ -851,7 +873,7 @@ export class OrchestratorCron {
   async manualCheck(key: string): Promise<ManualCheck> {
     const settings = await this.settings();
     if (settings.blockedManual === 'off') return { mode: 'off', waitsOn: null, stackedOn: null };
-    const state = await dependencyState({ ...this.deps, dependencies: async () => (await this.deps.dependencies()).filter((item) => item.ticketKey === key) }, settings);
+    const state = await this.withDecisions(await dependencyState({ ...this.deps, dependencies: async () => (await this.deps.dependencies()).filter((item) => item.ticketKey === key) }, settings));
     return { mode: settings.blockedManual, waitsOn: state.waitsOn.get(key) ?? null, stackedOn: state.stacked.get(key) ?? null };
   }
 
@@ -875,6 +897,10 @@ export class OrchestratorCron {
   }
 
   /** The ticket's lessons file for its prompt; null when lessons are not wired or the file cannot be written. */
+  private async gradeHeld(key: string): Promise<boolean> {
+    return this.deps.gradeHeld ? this.deps.gradeHeld(key).catch(() => false) : false;
+  }
+
   private async lessonsOf(key: string): Promise<string | null> {
     return this.deps.lessonsFile ? this.deps.lessonsFile(key).catch(() => null) : null;
   }
@@ -933,6 +959,7 @@ export class OrchestratorCron {
       await this.deps.cacheSet(`day:${date}`, day);
       return { state: 'parked', reason: PARKED_TEXT, sessionId: null };
     }
+    if (await this.gradeHeld(key)) return hold(GRADE_HELD_TEXT);
     if (day.started.length >= settings.maxPerDay) return hold(`daily cap reached: ${settings.maxPerDay} started today`);
     const extra = how ? [withoutWaitingLine(waitsOn.get(key) ?? 'its dependencies', how)] : [];
     const started = await this.start(ticket, settings, now, await this.startPromptOf(settings, key, stacked.get(key), extra));

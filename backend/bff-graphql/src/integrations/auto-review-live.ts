@@ -1,7 +1,7 @@
 import { GitHubAPI } from '../datasources/GitHubAPI';
 import { decrypt } from '../storage/crypto';
 import { StorageService } from '../storage/service';
-import { AutoReview, MESSAGE_KEYS, WAITING_SKILL, arenaSetting, currentReviews, messageFormat, type AutoReviewOwner, type PullState } from './auto-review';
+import { AutoReview, MESSAGE_KEYS, PERSONALITIES_KEY, WAITING_SKILL, arenaSetting, currentReviews, messageFormat, type AutoReviewOwner, type PullState } from './auto-review';
 import { defaultBlackboardRoot, ticketScreenshots } from './blackboard';
 import { DISCORD_OPEN, DiscordPoster } from './discord-post';
 import { installedSkills } from './installed-skills';
@@ -40,7 +40,7 @@ function listedPull(owner: string, repo: string, number: number): Promise<PullSt
 /** The auto reviews the Agents page lists: the stored ones that still say something about the pull request as it is now. */
 export const listedAutoReviews = async <T extends { prUrl: string; headSha: string; status: string }>(rows: T[]) => currentReviews(rows, listedPull);
 
-export const AUTO_REVIEW_KEYS = ['autoReviewOnIt', 'autoLgtm', 'autoReviewPostDiscord', 'reviewPostDelayMinutes', 'reviewReReviewWaitMinutes', 'reviewReReviewOnCommit', 'reviewMaxRounds', 'reviewOnItRetrigger', 'reviewOnItRetriggerHours', ...Object.values(MESSAGE_KEYS.post)] as const;
+export const AUTO_REVIEW_KEYS = ['autoReviewOnIt', 'autoLgtm', 'autoReviewPostDiscord', 'reviewPostDelayMinutes', 'reviewReReviewWaitMinutes', 'reviewReReviewOnCommit', 'reviewMaxRounds', 'reviewOnItRetrigger', 'reviewOnItRetriggerHours', ...Object.values(MESSAGE_KEYS.post), PERSONALITIES_KEY] as const;
 
 /** Who posts to a thread: the owner's Discord user id, webhook and name. */
 export const reviewOwner = async (): Promise<AutoReviewOwner> => {

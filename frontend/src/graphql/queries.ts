@@ -270,6 +270,12 @@ export const GET_OWNER_NAME = gql`
   }
 `;
 
+export const GET_FORUM_TAG_STATUS = gql`
+  query GetForumTagStatus {
+    forumTagStatus { name nameTag read doneRefusedAt }
+  }
+`;
+
 export const GET_GITHUB_QUOTA = gql`
   query GetGithubQuota {
     githubQuota { limited remaining resetAt }
@@ -313,6 +319,9 @@ export const GET_SETTINGS = gql`
       reviewReplyFormat
       reviewReplySkill
       reviewReplyTemplate
+      reviewPostPersonality
+      reviewReplyPersonality
+      reviewPersonalities
       lightRunnerOn
       lightForFindings
       lightForParty
@@ -324,10 +333,13 @@ export const GET_SETTINGS = gql`
       lightBlastCheck
       lightBlastLoops
       lightPublish
+      lightForConflicts
       discordMessageTemplate
       prTagEnabled
       prTagTemplate
       prTagRole
+      forumTagsEnabled
+      forumDoneTagEnabled
       hasGoogleClientSecret
       googleCalendarConnected
       googleCalendarError
@@ -958,6 +970,14 @@ export const GET_TICKET_SUMMARY = gql`
   }
 `;
 
+export const TICKET_GRADE_FIELDS = `key ready gradedAt startAnyway held items { id ok text } relevance { checked lines { n text fits reason } }`;
+
+export const GET_TICKET_GRADE = gql`
+  query GetTicketGrade($key: String!) {
+    ticketGrade(key: $key) { ${TICKET_GRADE_FIELDS} }
+  }
+`;
+
 export const GET_TICKET_READINESS = gql`
   query GetTicketReadiness($keys: [String!]!, $refs: [String!]) {
     ticketReadiness(keys: $keys, refs: $refs) {
@@ -1046,6 +1066,29 @@ export const SET_SOUS_FLOW = gql`
 export const GET_TICKET_SOUS_FLOW = gql`
   query GetTicketSousFlow($key: String!) {
     ticketSousFlow(key: $key)
+  }
+`;
+
+export const GET_MERGE_GATE = gql`
+  query GetMergeGate($key: String!) {
+    mergeGate(key: $key) {
+      key
+      needed
+      prs { url number side status checks approvals reviewers conflict }
+      light { id pr by state startedAt endedAt stages { name seconds } files result }
+    }
+  }
+`;
+
+export const GET_LIGHT_RUN_STATS = gql`
+  query GetLightRunStats {
+    lightRunStats { runs averageSeconds }
+  }
+`;
+
+export const RESOLVE_CONFLICT_WITH_LIGHT = gql`
+  mutation ResolveConflictWithLight($key: String!, $pr: String!) {
+    resolveConflictWithLight(key: $key, pr: $pr) { started reason }
   }
 `;
 
@@ -2046,6 +2089,22 @@ export const GET_QA_QUEUE = gql`
   }
 `;
 
+export const GET_PR_REVIEW = gql`
+  query GetPrReview {
+    prReview {
+      configured
+      syncedAt
+      githubAt
+      githubLogin
+      error
+      waitingOnYou { ...PrReviewRowFields }
+      yoursWaiting { ...PrReviewRowFields }
+      yoursComments { ...PrReviewRowFields }
+    }
+  }
+  fragment PrReviewRowFields on PrReviewRow { id ticket title author initials sentence waitingSince overdue approvals required link linkLabel }
+`;
+
 export const GET_QA_QUEUE_POSITION = gql`
   query GetQaQueuePosition($key: String!) {
     qaQueuePosition(key: $key)
@@ -2162,5 +2221,41 @@ export const GET_CONDUCTOR_STATUS = gql`
       limits { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
       jobs { id kind ticketKey state slot holdReason sessionId attempts result createdAt startedAt finishedAt }
     }
+  }
+`;
+
+export const GET_LOG_TICKETS = gql`
+  query GetLogTickets {
+    orchestrations { key title stage updatedAt }
+  }
+`;
+
+export const GET_TICKET_LOG = gql`
+  query GetTicketLog($key: String!) {
+    ticketLog(key: $key) { key stage entries { at stage text source } }
+  }
+`;
+
+export const GET_DUET_DAILY = gql`
+  query GetDuetDaily {
+    duetDaily { enabled startHour workDays showOnHome template }
+  }
+`;
+
+export const GET_DUET_AGENDA = gql`
+  query GetDuetAgenda {
+    duetAgenda { date text empty showOnHome lines { text items { label href } } }
+  }
+`;
+
+export const PREVIEW_DUET_AGENDA = gql`
+  query PreviewDuetAgenda($template: String!) {
+    previewDuetAgenda(template: $template) { date text empty showOnHome lines { text items { label href } } }
+  }
+`;
+
+export const GET_DUET_START_DECISION = gql`
+  query GetDuetStartDecision($ticketKey: String!) {
+    duetStartDecision(ticketKey: $ticketKey) { ticketKey answer reason dependsOn dependsOnStatus by at }
   }
 `;
