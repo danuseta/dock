@@ -260,18 +260,18 @@ export class JiraService {
         const value = issue.fields[fieldKey];
         if (!Array.isArray(value)) continue;
         for (const item of value) {
+          if (sprintState === 'ACTIVE') break;
           if (item && typeof item === 'object' && item.name && item.state
             && (item.startDate || item.endDate || fieldKey.includes('customfield'))) {
             sprintName = item.name;
             sprintState = String(item.state).toUpperCase();
-            break;
+            continue;
           }
           if (typeof item === 'string' && item.includes('com.atlassian.greenhopper.service.sprint.Sprint')) {
             const nameMatch = item.match(/name=([^,\]]+)/);
             const stateMatch = item.match(/state=([^,\]]+)/);
             if (nameMatch) sprintName = nameMatch[1];
             if (stateMatch) sprintState = stateMatch[1].toUpperCase();
-            break;
           }
         }
       }
