@@ -212,6 +212,7 @@ test('🛡️ [BFF GraphQL] Schema & Resolver Integrity Verification', async (t)
     ]);
     assert.deepStrictEqual(mutationFields, [
       'acInAction',
+      'acceptAutoReviewArgument',
       'addDiscordChannel',
       'addElevenLabsKey',
       'addMonitor',
@@ -263,6 +264,7 @@ test('🛡️ [BFF GraphQL] Schema & Resolver Integrity Verification', async (t)
       'judgeAgain',
       'judgeNow',
       'judgeSprint',
+      'keepAutoReviewBlocker',
       'keepSprintDraftSplit',
       'loadSprintDraft',
       'lockPlanItem',

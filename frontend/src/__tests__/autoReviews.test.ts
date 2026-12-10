@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { AUTO_REVIEW_LABEL, latestByTicket, prLabel, type AutoReviewRow } from '../agents/autoReviews';
+import { AUTHOR_ARGUED, AUTO_REVIEW_LABEL, isArguedHold, latestByTicket, prLabel, type AutoReviewRow } from '../agents/autoReviews';
 import { revisedRound, signalOf } from '../lib/attention';
 import { savedValues, sectionInput } from '../settings/sections';
 
@@ -39,4 +39,18 @@ test('the review findings toggle is on until saved off, and a reported round mar
   assert.equal(revisedRound({ reviewRound: { status: 'reported', summary: 'QRD-1: 1 valid, pushed' } })?.summary, 'QRD-1: 1 valid, pushed');
   assert.equal(revisedRound({ reviewRound: { status: 'sent' } }), null);
   assert.equal(revisedRound({}), null);
+});
+
+test('a post held on an argued blocker shows Accept and Keep on Agents, and the detail matches the backend', () => {
+  assert.equal(isArguedHold({ postStatus: 'pending', postDetail: AUTHOR_ARGUED }), true);
+  assert.equal(isArguedHold({ postStatus: 'sent', postDetail: AUTHOR_ARGUED }), false);
+  assert.equal(isArguedHold({ postStatus: 'pending', postDetail: null }), false);
+  const backend = readFileSync(new URL('../../../backend/bff-graphql/src/integrations/auto-review.ts', import.meta.url), 'utf8');
+  assert.ok(backend.includes(`export const AUTHOR_ARGUED = '${AUTHOR_ARGUED}'`), 'same text as the backend');
+  const list = readFileSync(new URL('../agents/AutoReviewList.tsx', import.meta.url), 'utf8');
+  assert.match(list, /Accept the argument/);
+  assert.match(list, /Keep the blocker/);
+  const agents = readFileSync(new URL('../pages/AgentsPage.tsx', import.meta.url), 'utf8');
+  assert.match(agents, /onKeep=\{\(id\) => decideArgued\(keepBlocker/);
+  assert.match(agents, /onAccept=\{\(id\) => decideArgued\(acceptArgument/);
 });

@@ -1,7 +1,7 @@
 import assert from 'node:assert';
 import test from 'node:test';
-import { AutoReview, DEFAULT_REVIEW_POST_TEMPLATE, ENDED_DETAIL, LIMIT_DETAIL, MAX_REVIEW_RETRIES, callName, markerVerdict, DEFAULT_REVIEW_REPLY_TEMPLATE, ON_IT_WINDOW_MS, WAITING_SKILL, fillTemplate, isMessageSetting, messageFormat, reviewTemplateValues, answeredFindings, currentReviews, reviewBody, reviewMarker, reviewPost, reviewPrompt, TEXT_DISAGREES, textDisagrees, withMarker, type AutoReviewDeps, type AutoReviewRecord, type AutoReviewSettings, type PushMessage } from '../integrations/auto-review';
-import type { DiscordPostFiles } from '../integrations/discord-post';
+import { AutoReview, DEFAULT_REVIEW_POST_TEMPLATE, ENDED_DETAIL, LIMIT_DETAIL, MAX_REVIEW_RETRIES, callName, markerVerdict, DEFAULT_REVIEW_REPLY_TEMPLATE, ON_IT_WINDOW_MS, WAITING_SKILL, fillTemplate, isMessageSetting, messageFormat, reviewTemplateValues, answeredFindings, currentReviews, reviewBody, reviewMarker, reviewPost, reviewPrompt, TEXT_DISAGREES, AUTHOR_ARGUED, ARGUMENT_ACCEPTED, FOLLOW_UP, textDisagrees, withMarker, type AutoReviewDeps, type AutoReviewRecord, type AutoReviewSettings, type PushMessage } from '../integrations/auto-review';
+import { DISCORD_CLOSE, DISCORD_OPEN, type DiscordPostFiles } from '../integrations/discord-post';
 import { sortThread } from '../integrations/discord-reader';
 import type { ThreadRow } from '../integrations/discord-threads';
 import type { Orchestration } from '../integrations/orchestrator';
@@ -1202,4 +1202,120 @@ test('in personality mode the review prompt asks for the message with review-mes
   await w.review.tick();
   assert.strictEqual(w.opened[0].prompt, reviewPrompt('QRD-1473', [PR], THREAD, 'review-message', null, 'Indra', 'One line per finding, no greeting.'));
   assert.match(w.opened[0].prompt, /pakai skill review-message sebagai bagian akhir balasanmu\.\nTulis pesan itu dengan gaya ini: One line per finding, no greeting\.\n/);
+});
+
+test('a blocker the author already argued in the thread holds the post until the owner keeps the blocker or accepts the argument', async () => {
+  const argued = () => [
+    message('m0', new Date(NOW.getTime() - 120 * 60_000), `QRD-1473 please review ${PR}`),
+    message('m4', new Date(NOW.getTime() - 30 * 60_000), 'AC 5 dipindah ke QRD-1725, salinan groupInfo masih dibaca FE jadi write-nya belum boleh dihapus sekarang.'),
+  ];
+  const w = world({ rows: [row({ url: THREAD, createdById: 'u2', messages: argued() })] });
+  let posts = 0;
+  w.deps.postDiscord = async () => { posts += 1; return { id: 'msg1', skipped: [] }; };
+  await w.review.tick();
+  await w.review.ledger(verdict({ verdict: 'request-change', findings: [finding('blocker', 'AC 5 bahamuth writes remain')] } as Partial<Orchestration>));
+  const record = w.records[0];
+  w.deps.now = () => new Date(NOW.getTime() + 3 * 60_000);
+  await w.review.tick();
+  assert.deepStrictEqual([posts, record.postStatus, record.postDetail], [0, 'pending', AUTHOR_ARGUED]);
+  assert.strictEqual(w.pushes.at(-1)?.title, 'QRD-1473: blocker the author already argued');
+  await w.review.tick();
+  assert.strictEqual(posts, 0, 'held until the owner chooses');
+  await assert.rejects(w.review.acceptArgument(record.id), /session is gone/, 'no session to tell');
+  assert.strictEqual(await w.review.keepBlocker(record.id), true);
+  await w.review.tick();
+  assert.deepStrictEqual([posts, record.postStatus], [1, 'sent']);
+  await assert.rejects(w.review.keepBlocker(record.id), /argued blocker/);
+
+  const quiet = world({ rows: [row({ url: THREAD, createdById: 'u2', messages: [message('m0', new Date(NOW.getTime() - 120 * 60_000), `QRD-1473 please review ${PR}`), message('m4', new Date(NOW.getTime() - 30 * 60_000), 'ok mas')] })] });
+  await quiet.review.tick();
+  await quiet.review.ledger(verdict({ verdict: 'request-change', findings: [finding('blocker', 'AC 5 bahamuth writes remain')] } as Partial<Orchestration>));
+  quiet.deps.now = () => new Date(NOW.getTime() + 3 * 60_000);
+  await quiet.review.tick();
+  assert.strictEqual(quiet.records[0].postStatus, 'sent', 'a short reply is not an argument');
+
+  const clean = world({ rows: [row({ url: THREAD, createdById: 'u2', messages: argued() })] });
+  await clean.review.tick();
+  await clean.review.ledger(verdict());
+  clean.deps.now = () => new Date(NOW.getTime() + 3 * 60_000);
+  await clean.review.tick();
+  assert.strictEqual(clean.records[0].postStatus, 'sent', 'an approve is never held');
+});
+
+test('accepting the argument tells the review session, and its new message goes out as a follow-up on the same thread', async () => {
+  const w = world({ rows: [row({ url: THREAD, createdById: 'u2', messages: [
+    message('m0', new Date(NOW.getTime() - 120 * 60_000), `QRD-1473 please review ${PR}`),
+    message('m4', new Date(NOW.getTime() - 30 * 60_000), 'AC 5 dipindah ke QRD-1725, salinan groupInfo masih dibaca FE jadi write-nya belum boleh dihapus sekarang.'),
+  ] })] });
+  const prompts: Array<{ sessionId: string; prompt: string }> = [];
+  const sent: string[] = [];
+  let ledger = verdict({ verdict: 'request-change', findings: [finding('blocker', 'AC 5 bahamuth writes remain')] } as Partial<Orchestration>);
+  let reply: string | null = null;
+  w.deps.continueReview = async (sessionId, prompt) => { prompts.push({ sessionId, prompt }); return true; };
+  w.deps.withSessionSince = async () => [...w.records].reverse();
+  w.deps.review = async () => ledger;
+  w.deps.newestReply = async (_, since) => (reply && since.getTime() <= NOW.getTime() + 4 * 60_000 ? reply : null);
+  w.deps.postDiscord = async (_, content) => { sent.push(content); return { id: `msg${sent.length}`, skipped: [] }; };
+  await w.review.tick();
+  await w.review.ledger(ledger);
+  const record = w.records[0];
+  w.deps.now = () => new Date(NOW.getTime() + 3 * 60_000);
+  await w.review.tick();
+  assert.strictEqual(record.postDetail, AUTHOR_ARGUED);
+  assert.strictEqual(await w.review.acceptArgument(record.id), true);
+  assert.deepStrictEqual([record.postStatus, record.postDetail, prompts[0].sessionId], ['superseded', ARGUMENT_ACCEPTED, 's1']);
+  assert.match(prompts[0].prompt, /menerima argumen author/);
+  await w.review.tick();
+  assert.strictEqual(sent.length, 0, 'nothing before the session writes');
+
+  ledger = verdict({ verdict: 'approve', verdictAt: new Date(NOW.getTime() + 4 * 60_000).toISOString(), findings: [finding('blocker', 'AC 5 bahamuth writes remain', 'x')] } as Partial<Orchestration>);
+  reply = `ok.\n${DISCORD_OPEN}\nmas indra, gak ada blocker. ac 5 dipindah ke qrd-1725.\n${DISCORD_CLOSE}`;
+  w.deps.now = () => new Date(NOW.getTime() + 5 * 60_000);
+  await w.review.tick();
+  assert.deepStrictEqual([record.postStatus, record.postDetail, record.status], ['pending', FOLLOW_UP, 'clean']);
+  assert.match(record.postText ?? '', /^mas indra, gak ada blocker[\s\S]*· Approve · 0 blocker$/);
+  w.deps.now = () => new Date(NOW.getTime() + 7 * 60_000);
+  await w.review.tick();
+  assert.deepStrictEqual([sent.length, record.postStatus], [1, 'sent'], 'the follow-up is not held again');
+  w.deps.now = () => new Date(NOW.getTime() + 9 * 60_000);
+  await w.review.tick();
+  assert.strictEqual(sent.length, 1, 'the same message is not posted twice');
+});
+
+test('a review session that changes its message after the post sends a follow-up; a busy or unchanged session does not', async () => {
+  const w = world({ rows: [row({ url: THREAD })] });
+  const sent: string[] = [];
+  let reply: string | null = null;
+  let ledger = verdict({ verdict: 'request-change', findings: [finding('blocker', 'No tooltip')] } as Partial<Orchestration>);
+  w.deps.withSessionSince = async () => [...w.records].reverse();
+  w.deps.review = async () => ledger;
+  w.deps.newestReply = async () => reply;
+  w.deps.postDiscord = async (_, content) => { sent.push(content); return { id: `msg${sent.length}`, skipped: [] }; };
+  await w.review.tick();
+  await w.review.ledger(ledger);
+  w.deps.now = () => new Date(NOW.getTime() + 3 * 60_000);
+  await w.review.tick();
+  assert.strictEqual(sent.length, 1);
+  await w.review.tick();
+  assert.strictEqual(sent.length, 1, 'no change, no follow-up');
+
+  ledger = verdict({ verdict: 'approve', verdictAt: new Date(NOW.getTime() + 4 * 60_000).toISOString(), findings: [finding('blocker', 'No tooltip', 'x')] } as Partial<Orchestration>);
+  reply = `${DISCORD_OPEN}\nmas indra, gak ada blocker.\n${DISCORD_CLOSE}`;
+  w.busy.add('s1');
+  w.deps.now = () => new Date(NOW.getTime() + 5 * 60_000);
+  await w.review.tick();
+  assert.strictEqual(w.records[0].postStatus, 'sent', 'waits while the session runs');
+  w.busy.delete('s1');
+  await w.review.tick();
+  assert.deepStrictEqual([w.records[0].postStatus, w.records[0].postDetail], ['pending', FOLLOW_UP]);
+  assert.strictEqual(w.pushes.at(-1)?.title, 'QRD-1473: follow-up post sends in 2 min');
+
+  const restarted = world({ rows: [row({ url: THREAD })] });
+  restarted.records.push({ ...w.records[0], id: 'old', postStatus: 'sent', postAt: new Date(NOW.getTime() - 10 * 60_000), postText: 'mas indra, ada blocker 1.\nDOCK-REVIEW on it by <@111> · round 1 · @ abc1234 · Request change · 1 blocker', status: 'blockers' });
+  restarted.deps.withSessionSince = async () => [...restarted.records];
+  restarted.deps.review = async () => verdict({ verdict: 'approve', verdictAt: new Date(NOW.getTime() - 5 * 60_000).toISOString() } as Partial<Orchestration>);
+  restarted.deps.newestReply = async (_, since) => (since.getTime() <= NOW.getTime() - 5 * 60_000 ? `${DISCORD_OPEN}\nmas indra, gak ada blocker.\n${DISCORD_CLOSE}` : null);
+  await restarted.review.tick();
+  assert.strictEqual(restarted.records[0].postStatus, 'sent', 'a message written before this DOCK started is not posted again');
+
 });

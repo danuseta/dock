@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { Bot, ChevronDown, ExternalLink } from 'lucide-react';
+import { Bot, Check, ChevronDown, ExternalLink, XOctagon } from 'lucide-react';
 import { cn } from '../lib/cn';
 import { formatAge } from './runs';
-import { AUTO_REVIEW_LABEL, prLabel, type AutoReviewRow } from './autoReviews';
+import { AUTO_REVIEW_LABEL, isArguedHold, prLabel, type AutoReviewRow } from './autoReviews';
 
 const OPEN_KEY = 'jidis.auto-reviews-open';
 
@@ -28,7 +28,7 @@ export const LightBadge: React.FC<{ className?: string }> = ({ className }) => (
 );
 
 /** The reviews DOCK started on its own after the owner said on it, newest first, with what came of each. */
-export const AutoReviewList: React.FC<{ rows: AutoReviewRow[]; now: number; onTicket: (key: string) => void; onNavigate: (path: string) => void; className?: string }> = ({ rows, now, onTicket, onNavigate, className }) => {
+export const AutoReviewList: React.FC<{ rows: AutoReviewRow[]; now: number; onTicket: (key: string) => void; onNavigate: (path: string) => void; onKeep?: (id: string) => void; onAccept?: (id: string) => void; busy?: boolean; className?: string }> = ({ rows, now, onTicket, onNavigate, onKeep, onAccept, busy = false, className }) => {
   const [open, setOpen] = useState(readOpen);
   const toggle = () => setOpen((current) => {
     try { window.localStorage.setItem(OPEN_KEY, current ? '0' : '1'); } catch { /* the choice lasts until the page closes */ }
@@ -59,6 +59,13 @@ export const AutoReviewList: React.FC<{ rows: AutoReviewRow[]; now: number; onTi
                 <a href={row.threadUrl} target="_blank" rel="noreferrer" className="text-accent hover:underline max-[760px]:inline-flex max-[760px]:min-h-11 max-[760px]:items-center">Thread</a>
                 <span className="tabular-nums">{formatAge(Math.max(0, (now - Date.parse(row.startedAt)) / 1000))} ago</span>
               </span>
+              {isArguedHold(row) && onKeep && onAccept && (
+                <div className="flex w-full flex-wrap items-center gap-2 rounded-xs border border-status-conflict/40 px-2 py-1.5">
+                  <span className="min-w-0 flex-1 text-secondary-foreground">The author argued this blocker in the thread. The post waits until you choose.</span>
+                  <button type="button" disabled={busy} className="inline-flex items-center gap-1 rounded-xs border border-border bg-foreground px-2 py-1 font-semibold text-background disabled:opacity-50 max-[760px]:min-h-11" onClick={() => onAccept(row.id)}><Check size={12} aria-hidden="true" />Accept the argument</button>
+                  <button type="button" disabled={busy} className="inline-flex items-center gap-1 rounded-xs border border-border px-2 py-1 font-semibold text-foreground disabled:opacity-50 max-[760px]:min-h-11" onClick={() => onKeep(row.id)}><XOctagon size={12} aria-hidden="true" />Keep the blocker</button>
+                </div>
+              )}
             </li>
           ))}
         </ul>

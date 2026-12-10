@@ -57,6 +57,18 @@ export const EDIT_AUTO_REVIEW_POST = gql`
   }
 `;
 
+export const KEEP_AUTO_REVIEW_BLOCKER = gql`
+  mutation KeepAutoReviewBlocker($id: ID!) {
+    keepAutoReviewBlocker(id: $id)
+  }
+`;
+
+export const ACCEPT_AUTO_REVIEW_ARGUMENT = gql`
+  mutation AcceptAutoReviewArgument($id: ID!) {
+    acceptAutoReviewArgument(id: $id)
+  }
+`;
+
 export const CANCEL_REVIEW_REPLY_POST = gql`
   mutation CancelReviewReplyPost($id: ID!) {
     cancelReviewReplyPost(id: $id)

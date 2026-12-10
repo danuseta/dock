@@ -3792,6 +3792,10 @@ export const typeDefs = gql`
     cancelAutoReviewPost(id: ID!): Boolean!
     "Replaces the text of an auto review post that has not gone out yet; the DOCK-REVIEW marker line stays."
     editAutoReviewPost(id: ID!, text: String!): Boolean!
+    "Sends an auto review post held on a blocker the author argued, with the blocker as written."
+    keepAutoReviewBlocker(id: ID!): Boolean!
+    "Drops an auto review post held on a blocker the author argued; the review session resolves it and writes the follow-up."
+    acceptAutoReviewArgument(id: ID!): Boolean!
     "Stops the DOCK-FIX reply of a review round that has not gone out yet."
     cancelReviewReplyPost(id: ID!): Boolean!
     "Replaces the text of a DOCK-FIX reply that has not gone out yet; the DOCK-FIX marker line stays."

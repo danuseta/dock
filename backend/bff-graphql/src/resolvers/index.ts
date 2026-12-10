@@ -1028,6 +1028,8 @@ export const resolvers = {
     },
     cancelAutoReviewPost: (_: unknown, { id }: { id: string }) => autoReview.cancelPost(id),
     editAutoReviewPost: (_: unknown, { id, text }: { id: string; text: string }) => autoReview.editPost(id, text),
+    keepAutoReviewBlocker: (_: unknown, { id }: { id: string }) => autoReview.keepBlocker(id),
+    acceptAutoReviewArgument: (_: unknown, { id }: { id: string }) => autoReview.acceptArgument(id),
     cancelReviewReplyPost: (_: unknown, { id }: { id: string }) => reviewFindings.cancelReply(id),
     editReviewReplyPost: (_: unknown, { id, text }: { id: string; text: string }) => reviewFindings.editReply(id, text),
     cleanWorktrees: (_: unknown, { paths }: { paths: string[] }) => {
@@ -1606,6 +1608,8 @@ export const protectedMutations = [
   'stopWorktreeServers',
   'cancelAutoReviewPost',
   'editAutoReviewPost',
+  'keepAutoReviewBlocker',
+  'acceptAutoReviewArgument',
   'cancelReviewReplyPost',
   'editReviewReplyPost',
   'cleanWorktrees',

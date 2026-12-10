@@ -116,6 +116,8 @@ export const autoReview = new AutoReview({
     return typeof at === 'string' ? new Date(at) : null;
   },
   markRetriggered: (threadId, at) => storage.upsertCache(RETRIGGER_CACHE, threadId, at.toISOString(), RETRIGGER_TTL_SECONDS),
+  withSessionSince: (since) => storage.getAutoReviewsWithSessionSince(since),
+  review: (key) => orchestratorService.get(key),
   now: () => new Date(),
 });
 
