@@ -1090,6 +1090,21 @@ describe('DuetRunner docs-sync PRs', () => {
     assert.equal(t.jobs.length, 1);
   });
 
+  it('a bug handled before a restart is triaged when Duet asks for a task on it, and a refused task is reported with its reason', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' } });
+    const bug = { key: 'QRD-1653', why: 'Jira UAT BUG / Improvement', kind: 'Fix UAT' as const, signal: 'uat-bug:QRD-1653' };
+    await t.bus.emit({ source: 'Duet', kind: 'duet.fix-opened', ticketKey: 'QRD-1653', summary: 'Opened a fix session before the restart', dedupKey: `fix:${bug.signal}` });
+    await t.runner.handleBugs([bug]);
+    assert.equal(t.jobs.length, 0, 'already handled: no new fix session');
+    const task = { type: 'task' as const, ticketKey: 'QRD-1653', prompt: 'Triage the newest QA comment.', fix: false };
+    await t.runner.apply({ say: [], plan: [], do: [task, task], seen: [], refused: [] });
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey]), [['task', 'QRD-1653']], 'the first one runs, the second hits the cooldown');
+    const report = t.messages.at(-1)!;
+    const rows = JSON.parse(report.table!).rows as string[][];
+    assert.equal(rows.length, 2);
+    assert.match(rows[1].at(-1)!, /^ditolak: a task for QRD-1653 was queued less than \d+ minutes ago$/);
+  });
+
   it('refuses a docs-merge Duet puts in "do": DOCK proposes them itself', async () => {
     const t = setup();
     assert.equal(await t.runner.runOp({ type: 'docs-merge', prs: [DOCS_A] }, 'duet'), 'refused');

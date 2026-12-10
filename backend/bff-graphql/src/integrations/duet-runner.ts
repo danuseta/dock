@@ -168,6 +168,8 @@ export class DuetRunner {
   private booting: Promise<string | null> | null = null;
   private bugs = new Map<string, BugTicket>();
   private readonly refusedTurns = new Set<string>();
+  /** Why the last op refused, so the report says it instead of leaving the op out. */
+  private lastRefusal: string | null = null;
   private capSaid: string | null = null;
   private readonly discarded = new Set<string>();
   private proposing = false;
@@ -587,11 +589,12 @@ export class DuetRunner {
       await this.deps.store.savePlan(this.developer, today, applied.items);
       for (const refused of applied.refused) await this.record('Duet plan', `Refused: ${refused}`, 'locked items keep their place');
     }
-    const ran: Array<{ op: DuetOp; state: string; jobId: string | null }> = [];
+    const ran: Array<{ op: DuetOp; state: string; jobId: string | null; why?: string | null }> = [];
     for (const op of reply.do) {
       this.lastJobId = null;
+      this.lastRefusal = null;
       const state = await this.runOp(op, 'duet');
-      ran.push({ op, state, jobId: this.lastJobId });
+      ran.push({ op, state, jobId: this.lastJobId, why: state === 'refused' ? this.lastRefusal : null });
     }
     await this.report(ran);
     if (reply.seen.length) await this.deps.bus.markRead(reply.seen, 0);
@@ -605,8 +608,8 @@ export class DuetRunner {
   }
 
   /** Act, then report: one table of what ran, with Undo for what can be taken back (status moves, sessions; never a merge). */
-  private async report(ran: Array<{ op: DuetOp; state: string; jobId: string | null }>): Promise<void> {
-    const done = ran.filter((item) => REPORTED_OPS.has(item.op.type) && item.state !== 'refused' && item.state !== 'asked');
+  private async report(ran: Array<{ op: DuetOp; state: string; jobId: string | null; why?: string | null }>): Promise<void> {
+    const done = ran.filter((item) => REPORTED_OPS.has(item.op.type) && item.state !== 'asked');
     if (!done.length) return;
     const label = (op: DuetOp) => {
       switch (op.type) {
@@ -618,7 +621,7 @@ export class DuetRunner {
         default: return 'Post Discord';
       }
     };
-    const rows = done.slice(0, 20).map((item) => [short('ticketKey' in item.op ? item.op.ticketKey : null), label(item.op), item.op.type === 'qa' && item.state === 'done' ? 'masuk antrean QA' : item.state]);
+    const rows = done.slice(0, 20).map((item) => [short('ticketKey' in item.op ? item.op.ticketKey : null), label(item.op), item.op.type === 'qa' && item.state === 'done' ? 'masuk antrean QA' : item.state === 'refused' && item.why ? `ditolak: ${item.why}` : item.state]);
     const undo = done.map((item, index) => this.undoFor(item.op, item.state, item.jobId, index)).filter((item): item is DuetSayAction => !!item).slice(0, 4);
     await this.sayReport(rows, undo);
   }
@@ -813,6 +816,7 @@ export class DuetRunner {
     const now = this.deps.now();
     const ticket = 'ticketKey' in op ? op.ticketKey : null;
     const refuse = async (why: string) => {
+      this.lastRefusal = why;
       await this.record(saw, `Refused ${op.type}${ticket ? ` ${ticket}` : ''}`, why, ticket);
       return 'refused';
     };
@@ -843,7 +847,7 @@ export class DuetRunner {
       case 'task': {
         const bug = by === 'duet' && extra.specFix !== true ? this.bugs.get(op.ticketKey.toUpperCase()) : undefined;
         if (bug) {
-          const triage = this.triaged.get(bug.signal);
+          const triage = this.triaged.get(bug.signal) ?? await this.triage(bug);
           if (!triage) return refuse(`${op.ticketKey}: ${bug.why} is not triaged yet; only a code bug opens a session on it`);
           if (triage.cause !== 'code-bug') return refuse(`${op.ticketKey}: triage says ${triage.cause} (${triage.evidence}); only a code bug opens a session on it`);
         }
