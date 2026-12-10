@@ -48,13 +48,16 @@ export function reviewerVote(reviews: ReviewLike[], login: string): 'APPROVED' |
   return vote;
 }
 
-interface CheckRunLike { status?: string; conclusion?: string | null }
+interface CheckRunLike { status?: string; conclusion?: string | null; name?: string | null }
+
+/** An AI review check (Claude Code Review): advice, not CI, so it never fails or holds the state. */
+const AI_REVIEW = /^claude\b/i;
 
 const RANK: Record<ChecksState, number> = { none: 0, passing: 1, pending: 2, failing: 3 };
 const worst = (...states: ChecksState[]): ChecksState => states.reduce((a, b) => (RANK[b] > RANK[a] ? b : a), 'none' as ChecksState);
 
 export function checkRunsState(runs: CheckRunLike[]): ChecksState {
-  return worst(...runs.map((run): ChecksState => {
+  return worst(...runs.filter((run) => !AI_REVIEW.test(String(run.name ?? ''))).map((run): ChecksState => {
     if (run.status !== 'completed') return 'pending';
     const conclusion = String(run.conclusion || '').toLowerCase();
     if (['failure', 'cancelled', 'timed_out'].includes(conclusion)) return 'failing';

@@ -23,6 +23,8 @@ test('check runs and commit statuses fold into one state', () => {
   assert.strictEqual(checkRunsState([done('success'), { status: 'queued', conclusion: null }]), 'pending');
   assert.strictEqual(checkRunsState([done('success'), { status: 'in_progress', conclusion: null }, done('failure')]), 'failing', 'failing outranks pending');
   assert.strictEqual(checkRunsState([done('success'), done('neutral'), done('skipped')]), 'passing');
+  assert.strictEqual(checkRunsState([done('success'), { ...done('failure'), name: 'Claude Code Review' }, { status: 'in_progress', conclusion: null, name: 'claude' }]), 'passing', 'an AI review check is advice, not CI');
+  assert.strictEqual(checkRunsState([{ ...done('failure'), name: 'Claude Code Review' }]), 'none');
 
   assert.strictEqual(commitStatusState({ state: 'pending', total_count: 0 }), 'none', 'a repository without statuses reports pending with no entries');
   assert.strictEqual(commitStatusState({ state: 'failure', total_count: 2 }), 'failing');
