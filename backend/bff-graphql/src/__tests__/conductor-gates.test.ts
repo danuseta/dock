@@ -165,6 +165,15 @@ test('status gate: UAT CHECK only from UAT MERGED or UAT BUG; a ticket past UAT 
   assert.deepStrictEqual(await world({ pulls: merged, status: 'UAT TESTED' }).statusGate('QRD-1', 'Ready for Production'), { ok: true, reason: null }, 'RFP is not limited by this rule');
 });
 
+test('status gate: UAT TESTED with QA-DONE-PASSED moves to RFP even when the local QA run escalated', async () => {
+  const merged = { 'QRD-1': [ticketPull(BE, 'merged'), ticketPull(FE, 'merged')] };
+  const escalated = run({ verdict: 'ESCALATED' });
+  assert.deepStrictEqual(await world({ pulls: merged, latest: escalated, status: 'UAT TESTED', labels: ['QA-DONE-PASSED'] }).statusGate('QRD-1', 'Ready for Production'), { ok: true, reason: null });
+  assert.strictEqual((await world({ pulls: merged, latest: escalated, status: 'UAT TESTED', labels: [] }).statusGate('QRD-1', 'Ready for Production')).reason, 'latest QA run is ESCALATED', 'without the UAT pass the local run still decides');
+  assert.strictEqual((await world({ pulls: merged, latest: escalated, status: 'UAT CHECK', labels: ['QA-DONE-PASSED'] }).statusGate('QRD-1', 'Ready for Production')).reason, 'latest QA run is ESCALATED', 'only from UAT TESTED');
+  assert.strictEqual((await world({ pulls: merged, latest: escalated, status: 'UAT TESTED', labels: null }).statusGate('QRD-1', 'Ready for Production')).reason, 'latest QA run is ESCALATED', 'unreadable labels fall back to the local run');
+});
+
 test('status gate: the commits the QA run tested must contain every merged pull request of the ticket', async () => {
   const merged = { 'QRD-1': [ticketPull(BE, 'merged'), ticketPull(FE, 'merged'), { ...ticketPull(OTHER_BE, 'merged'), headBranch: 'docs-sync/x' }] };
   const compares: string[] = [];

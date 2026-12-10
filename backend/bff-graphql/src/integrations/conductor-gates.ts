@@ -1,5 +1,6 @@
 import { approvalCount, type ChecksState, type PullRequestSignal } from './pr-signals';
 import type { QaRun, QaTestedHeads } from './qa-local';
+import { uatPassed } from './duet-plan';
 
 export interface GateResult { ok: boolean; reason: string | null; detail?: unknown }
 export type ImpactResult = { status: 'pass' | 'hit' | 'unknown'; hits: Array<{ ticketKey: string; files: string[]; acLines: string[] }> };
@@ -258,6 +259,10 @@ export class ConductorGates {
       const now = await this.deps.statusNow(key).catch(() => null);
       if (!now) return { ok: false, reason: `the status of ${key} could not be read: a move to UAT CHECK needs it` };
       if (!UAT_CHECK_FROM.some((from) => from.toLowerCase() === now.trim().toLowerCase())) return { ok: false, reason: `${key} is in ${now}: Duet moves to UAT CHECK only from ${UAT_CHECK_FROM.join(' or ')}` };
+    }
+    if (status === 'Ready for Production' && this.deps.labels && this.deps.statusNow) {
+      const [labels, now] = await Promise.all([this.deps.labels(key).catch(() => null), this.deps.statusNow(key).catch(() => null)]);
+      if (labels && now && uatPassed({ status: now, labels })) return { ok: true, reason: null };
     }
     const run = this.deps.latestRun(key);
     if (!run) return { ok: false, reason: 'no QA run' };

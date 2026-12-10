@@ -46,6 +46,22 @@ test('internal integration behavior', async (t) => {
     assert.strictEqual(ticket?.acceptanceCriteria, null);
   });
 
+  await t.test('a ticket carried into the next sprint reads the active sprint, not the closed one listed first', () => {
+    const service = new JiraService({} as any, {} as any);
+    const carried = service.formatTicket({ key: 'QRD-1639', fields: { customfield_10020: [
+      { name: 'QRD Sprint 28', state: 'closed', startDate: '2026-11-26' },
+      { name: 'QRD Sprint 29', state: 'active', startDate: '2026-12-10' },
+    ] } }, 'company.atlassian.net');
+    assert.strictEqual(carried?.sprintName, 'QRD Sprint 29');
+    assert.strictEqual(carried?.sprintState, 'ACTIVE');
+    const past = service.formatTicket({ key: 'QRD-1500', fields: { customfield_10020: [
+      { name: 'QRD Sprint 26', state: 'closed', startDate: '2026-10-28' },
+      { name: 'QRD Sprint 27', state: 'closed', startDate: '2026-11-12' },
+    ] } }, 'company.atlassian.net');
+    assert.strictEqual(past?.sprintName, 'QRD Sprint 27');
+    assert.strictEqual(past?.sprintState, 'CLOSED');
+  });
+
   await t.test('a status move matches the Jira status by its letters: "Ready for Production" finds ReadyForProduction', async () => {
     const service = new JiraClient();
     const posted: unknown[] = [];
