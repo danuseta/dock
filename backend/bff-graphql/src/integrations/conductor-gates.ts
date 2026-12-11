@@ -49,10 +49,11 @@ const DOCS_SYNC_TITLE = /^docs: sync for #(\d+)/i;
 
 export const STATUS_TARGETS = ['UAT MERGED', 'UAT CHECK', 'Ready for Production'] as const;
 export const QA_PASS = 'LOLOS';
-const SETUP_BLOCK = /^(?:skipped:\s*)?\[(?:AKUN_KEDUA|DATA_PRASYARAT)\]/i;
-/** A run that may move a ticket to UAT CHECK: LOLOS, or no failed TC with every blocked TC needing a test account or test data. */
+const SETUP_BLOCK = /^(?:skipped:\s*)?\[(?:DEPENDENSI|AKUN_KEDUA|DATA_PRASYARAT)\]|^timeout:/i;
+/** A run that may move a ticket to UAT CHECK: LOLOS, a BE ticket that follows its FE pair, or no failed TC with every blocked TC on a dependency, a test account, test data or a timeout. */
 export const passesForUatCheck = (run: { verdict: string | null; failed: number; blocked: number; tcs: Array<{ state: string; note: string | null }> }) => {
   if (run.verdict === QA_PASS) return true;
+  if (run.verdict === 'FOLLOWS_FE') return run.failed === 0;
   const blocked = run.tcs.filter((tc) => tc.state === 'blocked');
   return run.verdict === 'ESCALATED' && run.failed === 0 && blocked.length > 0 && blocked.length === run.blocked && blocked.every((tc) => SETUP_BLOCK.test(tc.note ?? ''));
 };
