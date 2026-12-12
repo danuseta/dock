@@ -81,6 +81,12 @@ test('a claim is checked per clause', () => {
   assert.equal(status('dock_qa_run', 'QA sudah jalan, LOLOS', run({ verdict: 'REVISION' })), 'mismatch');
 });
 
+test('a side carries to a clause with a status word and no side, but not to a whole-list clause', () => {
+  const rows = [pr('merged', 'passing', '2/2'), { side: 'fe', number: 42, state: 'open', ci: 'failing', approvals: '0/2' }];
+  assert.equal(status('dock_pr', 'BE merged, CI green', rows), 'match');
+  assert.equal(status('dock_pr', 'BE merged, all CI green', rows), 'mismatch');
+});
+
 test('a job kind and state must sit in the same clause', () => {
   const rows = [{ kind: 'build', state: 'running' }, { kind: 'qa', state: 'done' }];
   assert.equal(status('dock_jobs', 'build running, qa done', rows), 'match');
@@ -131,4 +137,11 @@ test('done reports read the last paragraph only', () => {
 
 test('a pending or absent CI is no delegation gap', async () => {
   for (const ci of ['pending', 'none']) assert.deepEqual(await delegationGaps('QRD-1001', async (tool) => (tool === 'dock_pr' ? [pr('open', ci, '1/2')] : tool === 'dock_worktree' ? { worktrees: [] } : null)), []);
+});
+
+test('a clause that names neither side nor #n takes them from the clause before', () => {
+  const rows = [{ side: 'be', number: 41, state: 'merged', ci: 'passing', approvals: '2/2' }, { side: 'fe', number: 42, state: 'open', ci: 'failing', approvals: '1/2' }];
+  assert.equal(status('dock_pr', 'BE #41: CI hijau, sudah merge', rows), 'match');
+  assert.equal(status('dock_pr', 'FE #42: CI hijau, sudah merge', rows), 'mismatch');
+  assert.equal(status('dock_pr', 'BE #41 CI hijau, FE belum merge', rows), 'match');
 });

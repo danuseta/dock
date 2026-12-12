@@ -14,7 +14,7 @@ const PR = 'https://github.com/o/ms-admin-cf-backend/pull/1568';
 const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 const block = (data: unknown) => `Done.\n\`\`\`duet\n${JSON.stringify(data)}\n\`\`\``;
 
-function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; qaAutoFix?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean; handsOff?: string[]; board?: () => RunnerBoard | null; capacity?: RunnerCapacity | null; pendingBuilds?: number; openBuilds?: string[]; autoRfpAfterProof?: boolean; retryBrake?: boolean; finishedRuns?: (key: string, count: number) => FinishedRun[]; labels?: (key: string) => string[]; prBase?: (url: string) => string | null; evidence?: (bug: BugTicket) => RevisionEvidence | null; latestRun?: (key: string) => RunnerQaRun | null; health?: () => string[]; cancel?: (jobId: string) => boolean; jobSession?: (jobId: string) => string | null; daily?: DuetDaily; agenda?: (template: string) => Agenda; decisions?: Map<string, StartDecision>; state?: TicketStateStore; settings?: Partial<DuetSettings>; openJobs?: () => Array<{ kind: string; ticketKey: string | null; state: string }> } = {}) {
+function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; qaAutoFix?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean; handsOff?: string[]; board?: () => RunnerBoard | null; capacity?: RunnerCapacity | null; pendingBuilds?: number; openBuilds?: string[]; autoRfpAfterProof?: boolean; retryBrake?: boolean; finishedRuns?: (key: string, count: number) => FinishedRun[]; labels?: (key: string) => string[]; prBase?: (url: string) => string | null; evidence?: (bug: BugTicket) => RevisionEvidence | null; latestRun?: (key: string) => RunnerQaRun | null; health?: () => string[]; cancel?: (jobId: string) => boolean; prioritizeQa?: (key: string) => boolean; jobSession?: (jobId: string) => string | null; daily?: DuetDaily; agenda?: (template: string) => Agenda; decisions?: Map<string, StartDecision>; state?: TicketStateStore; settings?: Partial<DuetSettings>; openJobs?: () => Array<{ kind: string; ticketKey: string | null; state: string }>; deps?: Record<string, unknown> } = {}) {
   let clock = options.now ?? new Date('2026-12-03T02:00:00Z');
   let ids = 0;
   const sessions = new Map<string, DuetSessionRow>();
@@ -105,6 +105,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
       ...(options.capacity !== undefined ? { capacity: async () => options.capacity ?? null, pendingBuilds: async () => options.pendingBuilds ?? 0, ...(options.openBuilds ? { openBuilds: async () => options.openBuilds! } : {}) } : {}),
       ...(options.openJobs ? { openJobs: async () => options.openJobs!() } : {}),
       ...(options.cancel ? { cancel: async (jobId: string) => options.cancel!(jobId) } : {}),
+      ...(options.prioritizeQa ? { prioritizeQa: async (key: string) => options.prioritizeQa!(key) } : {}),
       ...(options.jobSession ? { jobSession: async (jobId: string) => options.jobSession!(jobId) } : {}),
     },
     conductorSummary: async () => 'Taking new work',
@@ -135,6 +136,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
     ...(options.daily ? { daily: async () => options.daily!, agenda: async (template: string) => options.agenda!(template), lastAgenda: async () => agendas.at(-1) ?? null, saveAgenda: async (agenda: Agenda) => { agendas.push(agenda); } } : {}),
     ...(options.decisions ? { startDecisions: async () => options.decisions!, decideStarts: async (rows: Array<{ key: string }>) => { decided.push(rows.map((row) => row.key)); return []; } } : {}),
     ...(options.state ? { state: options.state } : {}),
+    ...(options.deps ?? {}),
     newId: () => `id${++ids}`,
     setTimer: () => null,
     clearTimer: () => undefined,
@@ -948,6 +950,29 @@ describe('DuetRunner flow (lead)', () => {
     assert.equal(env.jobs.some((job) => job.kind === 'task'), false, 'no fix session for the environment');
   });
 
+  it('an environment triage queues one proof run per tested commit, then asks the developer instead of opening a fix session', async () => {
+    const env = { run: { runId: 'r1', failed: 0, blocked: 4, tcs: [{ id: 'TC019', state: 'blocked', ac: [2], note: 'code executor not reachable' }] }, acCount: 7 };
+    const finished = [{ run: { runId: 'r1', state: 'done', verdict: 'ESCALATED', passed: 0, failed: 0, blocked: 4 }, commit: 'abc1234' }];
+    const t = setup({ evidence: () => env, deps: { finishedRuns: () => finished as never } });
+    await t.runner.handleBugs([{ key: 'QRD-1647', why: 'local QA run r1 is REVISION', kind: 'Fix', signal: 'qa:env-1' }]);
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.payload?.proof]), [['qa', true]]);
+    await t.runner.handleBugs([{ key: 'QRD-1647', why: 'local QA run r2 is REVISION', kind: 'Fix', signal: 'qa:env-2' }]);
+    assert.equal(t.jobs.filter((job) => job.payload?.proof === true).length, 1, 'no second proof run on the same commit');
+    assert.equal(t.jobs.some((job) => job.kind === 'task'), false, 'an infra outage never opens a fix session by itself');
+    assert.equal(t.messages.at(-1)?.level, 'need-you');
+    assert.equal(t.runner.fixAllowed('QRD-1647', 'env-2'), false);
+  });
+
+  it('without a tested commit the proof cap is per ticket and WIB day', async () => {
+    const env = { run: { runId: 'r1', failed: 0, blocked: 4, tcs: [{ id: 'TC019', state: 'blocked', ac: [2], note: 'code executor not reachable' }] }, acCount: 7 };
+    const t = setup({ now: new Date('2026-12-04T20:00:00Z'), evidence: () => env, deps: { finishedRuns: () => [] } });
+    await t.runner.handleBugs([{ key: 'QRD-1647', why: 'local QA run r1 is REVISION', kind: 'Fix', signal: 'qa:env-1' }]);
+    assert.equal(await t.bus.has('proof-env:QRD-1647:2026-12-05'), true);
+    assert.equal(await t.bus.has('proof-env:QRD-1647:qa:env-1'), false);
+    await t.runner.handleBugs([{ key: 'QRD-1647', why: 'local QA run r2 is REVISION', kind: 'Fix', signal: 'qa:env-2' }]);
+    assert.equal(t.jobs.filter((job) => job.payload?.proof === true).length, 1);
+  });
+
   it('G1-1: after a restart on the same state store, triage and rerun-after-spec survive', async () => {
     const state = new MemoryTicketState();
     const evidence = { run: { runId: 'r1', failed: 1, blocked: 0, tcs: [{ id: 'TC032', state: 'failed', ac: [], note: 'no redirect to /login' }] }, acCount: 7 };
@@ -1370,5 +1395,129 @@ describe('DuetRunner docs-sync PRs', () => {
     await t.runner.runFlow();
     await settle();
     assert.equal((await state.loadState('Danu')).filter((row) => row.kind === 'fsm').length, 0);
+  });
+
+  describe('G3 ops and quota', () => {
+    const stopped: Array<[string, string]> = [];
+    const stopWork = async (key: string, what: 'qa' | 'task') => { stopped.push([key, what]); return key === 'QRD-1653' ? { ok: true, reason: 'QA runner' } : { ok: false, reason: `nothing ${what} runs for ${key}` }; };
+
+    it('stop works on an own ticket, is refused on a teammate or hands-off ticket, off in Settings and when nothing runs', async () => {
+      stopped.length = 0;
+      const t = setup({ deps: { stopWork }, handsOff: ['QRD-1647'] });
+      assert.equal(await t.runner.runOp({ type: 'stop', ticketKey: 'QRD-1653', what: 'qa' }, 'duet'), 'done');
+      assert.equal(await t.runner.runOp({ type: 'stop', ticketKey: 'QRD-1001', what: 'qa' }, 'duet'), 'refused');
+      assert.equal(await t.runner.runOp({ type: 'stop', ticketKey: 'QRD-1647', what: 'task' }, 'duet'), 'refused');
+      assert.deepEqual(stopped, [['QRD-1653', 'qa']]);
+      assert.ok(t.actions.some((action) => action.did === 'Refused stop QRD-1001' && /not one of your tickets/.test(action.result)));
+      const idle = setup({ deps: { stopWork }, board: undefined });
+      assert.equal(await idle.runner.runOp({ type: 'stop', ticketKey: 'QRD-1647', what: 'task' }, 'duet'), 'refused');
+      assert.ok(idle.actions.some((action) => /nothing task runs for QRD-1647/.test(action.result)));
+      const off = setup({ deps: { stopWork }, settings: { stopOps: false } });
+      assert.equal(await off.runner.runOp({ type: 'stop', ticketKey: 'QRD-1653', what: 'qa' }, 'duet'), 'refused');
+    });
+
+    it('stop is refused for the same ticket and what within 30 minutes', async () => {
+      stopped.length = 0;
+      const t = setup({ deps: { stopWork } });
+      assert.equal(await t.runner.runOp({ type: 'stop', ticketKey: 'QRD-1653', what: 'qa' }, 'duet'), 'done');
+      assert.equal(await t.runner.runOp({ type: 'stop', ticketKey: 'QRD-1653', what: 'qa' }, 'duet'), 'refused');
+      assert.deepEqual(stopped, [['QRD-1653', 'qa']]);
+      assert.ok(t.actions.some((action) => /stopped less than 30 minutes ago/.test(action.result)));
+    });
+
+    it('qa first on a ticket whose QA job is already queued marks that job in place and queues nothing', async () => {
+      const marked: string[] = [];
+      const t = setup({ prioritizeQa: (key) => { marked.push(key); return key === 'QRD-1653'; } });
+      assert.equal(await t.runner.runOp({ type: 'qa', ticketKey: 'QRD-1653', prs: [], first: true }, 'duet'), 'queued');
+      assert.deepEqual([marked, t.jobs.length], [['QRD-1653'], 0]);
+      await t.runner.runOp({ type: 'qa', ticketKey: 'QRD-1647', prs: [], first: true }, 'duet');
+      assert.deepEqual([marked, t.jobs.map((job) => job.payload?.first)], [['QRD-1653', 'QRD-1647'], [true]]);
+    });
+
+    it('clear-qa-labels needs an own ticket, the toggle and a passing gate', async () => {
+      const calls: string[] = [];
+      const clearQaLabels = async (key: string) => { calls.push(key); return key === 'QRD-1653' ? { ok: true, reason: 'removed QA-PASSED' } : { ok: false, reason: 'not deployed to UAT' }; };
+      const t = setup({ deps: { clearQaLabels } });
+      assert.equal(await t.runner.runOp({ type: 'clear-qa-labels', ticketKey: 'QRD-1653' }, 'duet'), 'done');
+      assert.equal(await t.runner.runOp({ type: 'clear-qa-labels', ticketKey: 'QRD-1647' }, 'duet'), 'refused');
+      assert.equal(await t.runner.runOp({ type: 'clear-qa-labels', ticketKey: 'QRD-1001' }, 'duet'), 'refused');
+      assert.deepEqual(calls, ['QRD-1653', 'QRD-1647']);
+      assert.equal(await setup({ deps: { clearQaLabels }, settings: { clearQaLabels: false } }).runner.runOp({ type: 'clear-qa-labels', ticketKey: 'QRD-1653' }, 'duet'), 'refused');
+      assert.equal(await setup({ deps: { clearQaLabels }, handsOff: ['QRD-1653'] }).runner.runOp({ type: 'clear-qa-labels', ticketKey: 'QRD-1653' }, 'duet'), 'refused');
+    });
+
+    it('qa first puts the flag in the job payload unless qaPriority is off', async () => {
+      const t = setup();
+      await t.runner.runOp({ type: 'qa', ticketKey: 'QRD-1653', prs: [], first: true }, 'duet');
+      await t.runner.runOp({ type: 'qa', ticketKey: 'QRD-1647', prs: [] }, 'duet');
+      assert.deepEqual(t.jobs.map((job) => job.payload?.first), [true, undefined]);
+      const off = setup({ settings: { qaPriority: false } });
+      await off.runner.runOp({ type: 'qa', ticketKey: 'QRD-1653', prs: [], first: true }, 'duet');
+      assert.equal(off.jobs[0].payload?.first, undefined);
+    });
+
+    it('shell is off by default, runs through deps when on, passes refusals on and stops after 10 an hour', async () => {
+      const seen: string[] = [];
+      const shell = async (cmd: string) => { seen.push(cmd); return cmd.startsWith('kill') ? { ok: true, text: 'stopped' } : { ok: false, text: 'ls is not on the shell allowlist' }; };
+      const off = setup({ deps: { shell } });
+      assert.equal(await off.runner.runOp({ type: 'shell', cmd: 'kill qa-runner QRD-1653' }, 'duet'), 'refused');
+      assert.deepEqual(seen, []);
+      const on = setup({ deps: { shell }, settings: { shellOps: true } });
+      assert.equal(await on.runner.runOp({ type: 'shell', cmd: 'kill qa-runner QRD-1653' }, 'duet'), 'done');
+      assert.equal(await on.runner.runOp({ type: 'shell', cmd: 'ls' }, 'duet'), 'refused');
+      assert.ok(on.actions.some((action) => action.did === 'Refused shell' && /not on the shell allowlist/.test(action.result)));
+      assert.ok(on.events.some((event) => event.kind === 'duet.shell'));
+      for (let n = 0; n < 12; n += 1) await on.runner.runOp({ type: 'shell', cmd: 'kill qa-runner QRD-1653' }, 'duet');
+      assert.equal(seen.length, 10, 'refused attempts count toward the cap');
+      assert.equal(await on.runner.runOp({ type: 'shell', cmd: 'ls' }, 'duet'), 'refused');
+      assert.equal(seen.length, 10);
+    });
+
+    const woken = async (quota: { usedPercentage: number; resetsAt: Date } | null, settings: Partial<DuetSettings> = {}) => {
+      const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, settings, deps: { quota: async () => quota } });
+      await t.bus.emit({ source: 'Machine', kind: 'conductor.job-finished', ticketKey: 'QRD-1647', summary: 'qa QRD-1647 done', dedupKey: 'j1' });
+      return { t, ran: await t.runner.wake() };
+    };
+    const reset = new Date('2026-12-06T00:00:00Z');
+
+    it('the quota planner holds a routine-only wake under 20% of the weekly quota, once said a day', async () => {
+      const low = await woken({ usedPercentage: 90, resetsAt: reset });
+      assert.equal(low.ran, false);
+      assert.equal(low.t.sent.length, 0);
+      assert.equal(await low.t.runner.wake(), false);
+      assert.equal(low.t.actions.filter((action) => action.did === 'Held a routine wake').length, 1);
+      assert.equal((await woken({ usedPercentage: 40, resetsAt: reset })).ran, true);
+      assert.equal((await woken(null)).ran, true);
+      assert.equal((await woken({ usedPercentage: 90, resetsAt: reset }, { quotaPlanner: false })).ran, true);
+    });
+
+    it('a hold marks the routine page read, so a non-routine event behind it wakes Duet', async () => {
+      const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, deps: { quota: async () => ({ usedPercentage: 95, resetsAt: reset }) } });
+      for (let n = 0; n < 61; n += 1) await t.bus.emit({ source: 'Machine', kind: 'conductor.slot-free', summary: `slot ${n}`, dedupKey: `slot:${n}` });
+      await t.bus.emit({ source: 'GitHub', kind: 'github.review', ticketKey: 'QRD-1647', summary: 'Approved BE #1568', dedupKey: 'g2' });
+      assert.equal(await t.runner.wake(), false);
+      assert.equal(await t.runner.wake(), true);
+      assert.equal(t.sent.length, 1);
+    });
+
+    it('a wake with a non-routine event is not held under low quota', async () => {
+      const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, deps: { quota: async () => ({ usedPercentage: 95, resetsAt: reset }) } });
+      await t.bus.emit({ source: 'GitHub', kind: 'github.review', ticketKey: 'QRD-1647', summary: 'Approved BE #1568', dedupKey: 'g1' });
+      assert.equal(await t.runner.wake(), true);
+    });
+
+    it('events that were read once the reply applied no longer count as failed reads', async () => {
+      const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' } });
+      const failed = (t.runner as unknown as { failedReads: Map<string, number> }).failedReads;
+      await t.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI green', dedupKey: 'c1' });
+      assert.equal(await t.runner.wake(), true);
+      await t.runner.afterTurn({ sessionId: 'chat-x', failed: true });
+      await t.runner.afterTurn({ sessionId: 'chat-x', failed: true });
+      assert.equal(failed.size, 1);
+      assert.equal(await t.runner.wake(), true);
+      t.replies['chat-x'] = block({});
+      await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+      assert.equal(failed.size, 0);
+    });
   });
 });

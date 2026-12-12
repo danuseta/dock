@@ -17,6 +17,8 @@ import { retryBrakeReason, uatReadySignature, type FinishedRun, type UatReadyRow
 import { FSM_KIND, readFsm, step, writeFsm, type FsmFacts, type FsmRecord } from './duet-fsm';
 import { dailyDue, type Agenda, type DuetDaily } from './duet-agenda';
 import type { StartDecision } from './duet-start';
+import { quotaHold, type QuotaWindow } from './duet-budget';
+import { maskSecrets } from './duet-senders';
 
 export interface RunnerJob { kind: string; ticketKey?: string | null; payload?: Record<string, unknown>; planItemId?: string | null; dedupKey?: string | null; reason?: string }
 export interface RunnerCapacity { total: number; reviews: number; heavyRunning: number; free: number; qaFree: boolean }
@@ -27,6 +29,7 @@ export interface RunnerConductor {
   capacity?(): Promise<RunnerCapacity | null>;
   /** Stops a queued or running job (an Undo of a session Duet started); false when it could not. */
   cancel?(jobId: string): Promise<boolean>;
+  prioritizeQa?(ticketKey: string): Promise<boolean>;
   /** The chat session a job started, once it runs. */
   jobSession?(jobId: string): Promise<string | null>;
   /** Build jobs queued or held but not started yet: `capacity().free` does not count them. */
@@ -75,6 +78,10 @@ export interface DuetRunnerDeps {
   saveDocsSync?(signature: string): Promise<unknown>;
   /** Every ticket of the developer in the active sprint, with what each waits on; null when Jira cannot be read. */
   board?(): Promise<RunnerBoard | null>;
+  stopWork?(key: string, what: 'qa' | 'task'): Promise<{ ok: boolean; reason: string }>;
+  clearQaLabels?(key: string): Promise<{ ok: boolean; reason: string }>;
+  shell?(cmd: string): Promise<{ ok: boolean; text: string }>;
+  quota?(): Promise<QuotaWindow | null>;
   /** The labels Jira holds now for the ticket; throws when they cannot be read. */
   labels?(key: string): Promise<string[]>;
   /** The base branch of a pull request; null when GitHub cannot say. */
@@ -106,8 +113,10 @@ export const MAX_COMMENTS_PER_DAY = 5;
 export const MAX_POSTS_PER_HOUR = 3;
 export const MAX_REMINDERS = 10;
 export const MAX_GUESS_TRIES = 2;
+export const MAX_SHELL_PER_HOUR = 10;
+export const STOP_COOLDOWN_MS = 30 * 60_000;
 const LEAD_TTL_MS = 2 * 24 * 3600_000;
-const OWN_TICKET = new Set<DuetOp['type']>(['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess']);
+const OWN_TICKET = new Set<DuetOp['type']>(['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'stop', 'clear-qa-labels']);
 const LIVE_STATES = new Set(['queued', 'running', 'held', 'done']);
 const QA_RUNNING = new Set(['running', 'preparing', 'waiting']);
 export const MAX_WAIT_MS = 3 * 60_000;
@@ -121,7 +130,7 @@ const UAT_READY_KINDS = new Set(['qa.run-finished', 'github.merged', 'github.tea
 /** Events that may free a plan item waiting on that ticket. */
 const RELEASE_KINDS = new Set(['github.merged', 'github.teammate-pr', 'jira.status-changed', 'jira.moved']);
 const BUILD_SETTLED = /already has a run|is worked by hand|is already held|Held: needs fixes/;
-const REPORTED_OPS = new Set<DuetOp['type']>(['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping']);
+const REPORTED_OPS = new Set<DuetOp['type']>(['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'stop', 'clear-qa-labels']);
 const REPORT_COLUMNS = ['Tiket', 'Aksi', 'Hasil'];
 const REPORT_TITLE = 'Yang gw jalanin:';
 const REPORT_REPEAT_MS = 10 * 60_000;
@@ -553,6 +562,11 @@ export class DuetRunner {
         events = await this.deps.bus.unread(this.developer, MAX_EVENTS);
       }
       if (!events.some((event) => !isQuiet(event))) return false;
+      const waiting = await this.quotaWait(events.filter((event) => !isQuiet(event)), now);
+      if (waiting) {
+        await this.deps.bus.markRead(events.map((event) => event.id), 0);
+        return false;
+      }
       if (!(await this.takeTurn())) return false;
       const board = await this.readBoard();
       if (board) await this.coverPlan(board.tickets);
@@ -569,6 +583,18 @@ export class DuetRunner {
     } finally {
       this.waking = false;
     }
+  }
+
+  private quotaSaid: string | null = null;
+
+  private async quotaWait(events: StoredEvent[], now: Date): Promise<string | null> {
+    if (!this.deps.quota || (await this.deps.settings()).quotaPlanner === false) return null;
+    const why = quotaHold(await this.deps.quota().catch(() => null), now, events);
+    if (why && this.quotaSaid !== this.today()) {
+      this.quotaSaid = this.today();
+      await this.record('Quota planner', 'Held a routine wake', why);
+    }
+    return why;
   }
 
   /** A turn DOCK stopped for a tool Duet may not use: its reply is never applied. */
@@ -649,7 +675,9 @@ export class DuetRunner {
   private async settleRead(): Promise<void> {
     const pending = this.pendingRead;
     this.pendingRead = null;
-    if (pending) await this.deps.bus.markRead(pending.ids, pending.turn);
+    if (!pending) return;
+    for (const id of pending.ids) this.failedReads.delete(id);
+    await this.deps.bus.markRead(pending.ids, pending.turn);
   }
 
   async apply(reply: DuetReply): Promise<void> {
@@ -705,6 +733,8 @@ export class DuetRunner {
       switch (op.type) {
         case 'status': return `Pindah ${op.target}${op.target === 'UAT CHECK' ? ', hapus label QA-*' : ''}`;
         case 'qa': return 'QA lokal';
+        case 'stop': return op.what === 'qa' ? 'Stop QA' : 'Stop sesi Task';
+        case 'clear-qa-labels': return 'Hapus label QA-*';
         case 'task': return op.fix ? 'Sesi fix' : 'Sesi Task';
         case 'merge': return 'Merge lewat gate';
         case 'jira-comment': return 'Komentar Jira';
@@ -1005,8 +1035,42 @@ export class DuetRunner {
         if (op.fix && LIVE_STATES.has(state)) await this.moveTicketUp(op.ticketKey);
         return state;
       }
-      case 'qa':
-        return queue('qa', op.ticketKey, { prs: op.prs });
+      case 'qa': {
+        if (op.first && (await this.deps.settings()).qaPriority !== false && (await this.deps.conductor.prioritizeQa?.(op.ticketKey))) {
+          await this.record(saw, `Moved QA ${op.ticketKey} first`, 'queued', op.ticketKey);
+          return 'queued';
+        }
+        return queue('qa', op.ticketKey, { prs: op.prs, ...(op.first && (await this.deps.settings()).qaPriority !== false ? { first: true } : {}) });
+      }
+      case 'stop': {
+        if ((await this.deps.settings()).stopOps === false) return refuse('stop ops are off in Settings > Duet');
+        if (!this.deps.stopWork) return refuse('this DOCK cannot stop sessions');
+        if (counted(await this.recent(`Stopped ${op.what} ${op.ticketKey}`, new Date(now.getTime() - STOP_COOLDOWN_MS)))) return refuse(`${op.ticketKey} ${op.what} was stopped less than ${STOP_COOLDOWN_MS / 60_000} minutes ago`);
+        const stopped = await this.deps.stopWork(op.ticketKey, op.what);
+        if (!stopped.ok) return refuse(stopped.reason);
+        await this.record(saw, `Stopped ${op.what} ${op.ticketKey}`, stopped.reason, op.ticketKey);
+        return 'done';
+      }
+      case 'clear-qa-labels': {
+        if ((await this.deps.settings()).clearQaLabels === false) return refuse('clear-qa-labels is off in Settings > Duet');
+        if (!this.deps.clearQaLabels) return refuse('this DOCK cannot clear labels');
+        const cleared = await this.deps.clearQaLabels(op.ticketKey);
+        if (!cleared.ok) return refuse(cleared.reason);
+        await this.record(saw, `Cleared QA labels ${op.ticketKey}`, cleared.reason, op.ticketKey);
+        return 'done';
+      }
+      case 'shell': {
+        if (!(await this.deps.settings()).shellOps) return refuse('shell ops are off in Settings > Duet');
+        if (!this.deps.shell) return refuse('this DOCK has no shell ops');
+        if (counted(await this.recent('Shell attempt', new Date(now.getTime() - 3600_000))) >= MAX_SHELL_PER_HOUR) return refuse(`${MAX_SHELL_PER_HOUR} shell commands in the last hour already`);
+        await this.record(saw, 'Shell attempt', op.cmd.slice(0, 120));
+        const out = await this.deps.shell(op.cmd);
+        if (!out.ok) return refuse(maskSecrets(out.text).slice(0, 300));
+        const shown = maskSecrets(out.text).slice(0, 300);
+        await this.record(saw, 'Ran shell', `${op.cmd.slice(0, 120)}: ok ${shown}`);
+        await this.deps.bus.emit({ source: 'Duet', kind: 'duet.shell', summary: `shell ${op.cmd.slice(0, 120)}: ok ${shown}`, dedupKey: `shell:${this.deps.newId()}`, payload: { quiet: true } });
+        return 'done';
+      }
       case 'status': {
         if (op.target === 'UAT MERGED') {
           const labels = this.deps.labels ? await this.deps.labels(op.ticketKey).catch(() => null) : null;
@@ -1183,7 +1247,14 @@ export class DuetRunner {
     for (const bug of bugs) {
       const dedupKey = `fix:${bug.signal}`;
       if (await this.deps.bus.has(dedupKey) || await this.deps.bus.has(`fix-asked:${bug.signal}`)) continue;
-      const triage = await this.triage(bug);
+      let triage = await this.triage(bug);
+      const proofSignal = `proof-env:${bug.key}:${this.deps.finishedRuns?.(bug.key, 1)[0]?.commit ?? this.today()}`;
+      const proofUsed = triage.cause === 'environment' && await this.deps.bus.has(proofSignal);
+      if (proofUsed) {
+        triage = { cause: 'unknown', evidence: `${triage.evidence}; the proof run on this commit already ran` };
+        this.triaged.set(bug.signal, triage);
+        this.persist(bug.key.toUpperCase(), 'triage', bug.signal, JSON.stringify({ ...triage, evidence: triage.evidence.slice(0, 600) }));
+      }
       const op = { type: 'task' as const, ticketKey: bug.key, prompt: `${fixPrompt(bug)} Triage evidence: ${triage.evidence}`, fix: true };
       await this.record(bug.why, `Triaged ${bug.key}: ${triage.cause}`, triage.evidence, bug.key);
       if (triage.cause === 'unknown') {
@@ -1224,6 +1295,7 @@ export class DuetRunner {
         await this.record('Duet triage', `Queued proof ${bug.key}`, result.reason ? `${result.state}: ${result.reason}` : result.state, bug.key, result.jobId);
         if (!LIVE_STATES.has(result.state)) continue;
         await this.deps.bus.emit({ source: 'Duet', kind: 'duet.proof', ticketKey: bug.key, summary: `Proof run for ${bug.key}: ${triage.evidence}`, dedupKey, payload: { quiet: true } });
+        await this.deps.bus.emit({ source: 'Duet', kind: 'duet.proof', ticketKey: bug.key, summary: `Proof cap for ${bug.key}: one proof run per tested commit`, dedupKey: proofSignal, payload: { quiet: true } });
         rows.push([bug.key, 'lingkungan', triage.evidence, 'QA bukti ulang']);
         continue;
       }

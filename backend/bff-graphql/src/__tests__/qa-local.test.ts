@@ -695,3 +695,9 @@ test('B2: a pid is the runner only when its cmdline is this ticket\'s qa-local a
 test('B2: the QA prompt tells the session to report a preflight refusal and leave the worktree alone', () => {
   assert.match(qaPrompt('QRD-1286', [BE]), /Preflight refused.*jangan stash, commit, rebase/);
 });
+
+test('the QA prompt sets QA_AUTO_HEAL=0 only when auto-heal is off', () => {
+  assert.ok(!qaPrompt('QRD-1001', [], null, false, null, 2).includes('QA_AUTO_HEAL'));
+  assert.match(qaPrompt('QRD-1001', [], null, false, null, 2, false), /QA_SANDBOX_SLOT=2 QA_AUTO_HEAL=0 qonflo-qa-local QRD-1001/);
+  assert.match(qaPrompt('QRD-1001', [], null, false, null, null, false), /QA_AUTO_HEAL=0 qonflo-qa-local QRD-1001/);
+});

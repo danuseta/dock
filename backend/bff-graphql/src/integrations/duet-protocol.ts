@@ -1,7 +1,7 @@
 export const DUET_LEVELS = ['info', 'important', 'need-you'] as const;
 export type DuetLevel = typeof DUET_LEVELS[number];
 
-export const DUET_OP_TYPES = ['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'remind', 'ask', 'for-lead', 'docs-merge'] as const;
+export const DUET_OP_TYPES = ['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'remind', 'ask', 'for-lead', 'docs-merge', 'stop', 'clear-qa-labels', 'shell'] as const;
 export type DuetOpType = typeof DUET_OP_TYPES[number];
 
 export const STATUS_TARGETS = ['UAT MERGED', 'UAT CHECK', 'Ready for Production'] as const;
@@ -16,7 +16,7 @@ export interface GuessQuote { source: QuoteSource; ref: string; text: string }
 
 export type DuetOp =
   | { type: 'task'; ticketKey: string; prompt: string; fix: boolean }
-  | { type: 'qa'; ticketKey: string; prs: string[] }
+  | { type: 'qa'; ticketKey: string; prs: string[]; first?: boolean }
   | { type: 'merge'; ticketKey: string; prs: string[]; dependsOn: string[] }
   | { type: 'status'; ticketKey: string; target: StatusTarget }
   | { type: 'jira-comment'; ticketKey: string; text: string; evidence: string }
@@ -26,7 +26,10 @@ export type DuetOp =
   | { type: 'remind'; at: string; text: string; ticketKey: string | null }
   | { type: 'ask'; question: string; choices: string[]; ticketKey: string | null }
   | { type: 'for-lead'; ticketKey: string | null; url: string; text: string }
-  | { type: 'docs-merge'; prs: string[] };
+  | { type: 'docs-merge'; prs: string[] }
+  | { type: 'stop'; ticketKey: string; what: 'qa' | 'task' }
+  | { type: 'clear-qa-labels'; ticketKey: string }
+  | { type: 'shell'; cmd: string };
 
 /** `undoJob`: the Conductor job an Undo button stops. */
 export interface DuetSayAction { id: string; label: string; primary: boolean; href?: string; op?: DuetOp; ops?: DuetOp[]; decisionId?: string; done?: string; undoJob?: string }
@@ -72,7 +75,7 @@ export const TABLE_MAX_ROWS = 20;
 const MAX_COLUMN = 40;
 const MAX_CELL = 300;
 const CODE_REF = /^[\w./ -]+:\d+(?:-\d+)?$/;
-const CONFIRMED_BY_DOCK = new Set<DuetOpType>(['merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'task', 'qa', 'docs-merge']);
+const CONFIRMED_BY_DOCK = new Set<DuetOpType>(['merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'task', 'qa', 'docs-merge', 'stop', 'clear-qa-labels', 'shell']);
 
 export const isReservedActionId = (id: string) => id === 'merge' || id === 'merge-anyway' || id === 'later' || /^(choice|uat|docs)-/i.test(id) || /^undo:/i.test(id);
 
@@ -118,7 +121,7 @@ export function validateOp(input: unknown): OpCheck<DuetOp> {
       if (!ticketKey) return needKey();
       const prs = list(input.prs);
       if (prs.some((url) => !PULL.test(url))) return fail('qa prs must be GitHub pull request urls');
-      return { ok: true, value: { type: 'qa', ticketKey, prs } };
+      return { ok: true, value: { type: 'qa', ticketKey, prs, ...(input.first === true ? { first: true } : {}) } };
     }
     case 'merge': {
       if (!ticketKey) return needKey();
@@ -190,6 +193,18 @@ export function validateOp(input: unknown): OpCheck<DuetOp> {
       const prs = list(input.prs, 100);
       if (prs.length === 0 || prs.some((url) => !PULL.test(url))) return fail('docs-merge needs GitHub pull request urls');
       return { ok: true, value: { type: 'docs-merge', prs } };
+    }
+    case 'stop': {
+      if (!ticketKey) return needKey();
+      const what = input.what === 'qa' || input.what === 'task' ? input.what : null;
+      if (!what) return fail('stop what must be qa or task');
+      return { ok: true, value: { type: 'stop', ticketKey, what } };
+    }
+    case 'clear-qa-labels':
+      return ticketKey ? { ok: true, value: { type: 'clear-qa-labels', ticketKey } } : needKey();
+    case 'shell': {
+      const cmd = str(input.cmd, 1200);
+      return cmd ? { ok: true, value: { type: 'shell', cmd } } : fail('shell needs a cmd');
     }
   }
   return fail(`Refused op ${type}`);

@@ -97,12 +97,20 @@ export interface DuetSettings {
   mergeDocsSync: boolean;
   autoRfpAfterProof: boolean;
   retryBrake: boolean;
+  flakyQuarantine: boolean;
+  qaAutoHeal: boolean;
   duetMcp: boolean;
   fsm: boolean;
   reconcile: boolean;
   reconcileWeekends: boolean;
   reliableEvents: boolean;
   turnCap: number;
+  stopOps: boolean;
+  clearQaLabels: boolean;
+  qaPriority: boolean;
+  shellOps: boolean;
+  limitResume: boolean;
+  quotaPlanner: boolean;
   claimCritic: boolean;
   delegationCheck: boolean;
   handsOff?: string[];
@@ -168,6 +176,15 @@ export interface DuetDossier {
 }
 
 export interface DuetClaim { id: string; ticketKey: string | null; text: string; evidenceRef: string | null; verified: boolean; critic: string | null; at: string }
+
+export interface DuetQaControl {
+  active: { key: string; runId: string; done: number; total: number; startedAt: string | null } | null;
+  queue: Array<{ jobId: string; key: string; state: string; position: number; first: boolean; holdReason: string | null }>;
+  preflight: { key: string; runId: string; ok: boolean; at: string | null; checks: Array<{ id: string; state: string; detail: string }> } | null;
+  heals: Array<{ key: string; tc: string; service: string; at: string | null; ok: boolean }>;
+  quarantined: Array<{ key: string; tcs: string[] }>;
+  flakyQuarantine: boolean;
+}
 
 export interface DuetFeedItem { id: string; kind: string; ticketKey: string | null; result: string; at: string; undoable: boolean }
 

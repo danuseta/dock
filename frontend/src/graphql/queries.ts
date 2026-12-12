@@ -2196,7 +2196,7 @@ export const GET_DUET_AGENT = gql`
       gates { name detail }
       authority { may gate }
       instances { developer state detail }
-      settings { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap claimCritic delegationCheck handsOff }
+      settings { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake flakyQuarantine qaAutoHeal duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap stopOps clearQaLabels qaPriority shellOps limitResume quotaPlanner claimCritic delegationCheck handsOff }
       limits { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
       health { ok problems }
     }
@@ -2242,6 +2242,19 @@ export const GET_DUET_DOSSIER = gql`
 export const GET_DUET_CLAIMS = gql`
   query GetDuetClaims($key: String) {
     duetClaims(key: $key) { id ticketKey text evidenceRef verified critic at }
+  }
+`;
+
+export const GET_DUET_QA_CONTROL = gql`
+  query GetDuetQaControl {
+    duetQaControl {
+      active { key runId done total startedAt }
+      queue { jobId key state position first holdReason }
+      preflight { key runId ok at checks { id state detail } }
+      heals { key tc service at ok }
+      quarantined { key tcs }
+      flakyQuarantine
+    }
   }
 `;
 

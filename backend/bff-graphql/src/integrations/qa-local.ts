@@ -294,20 +294,20 @@ function priorLines(key: string, prior: QaTrigger['fixResult'] | null): string[]
   ];
 }
 
-const sandboxEnv = (sandbox: number | null) => (sandbox ? `QA_SANDBOX_SLOT=${sandbox} ` : '');
+const sandboxEnv = (sandbox: number | null, autoHeal = true) => `${sandbox ? `QA_SANDBOX_SLOT=${sandbox} ` : ''}${autoHeal ? '' : 'QA_AUTO_HEAL=0 '}`;
 
 /** The prompt of a QA session: the agent step that writes the tests, then the command, all inside the rules of `~/qa-local`. */
-export const qaPrompt = (key: string, prs: string[], lessons: string | null = null, rerun = false, prior: QaTrigger['fixResult'] | null = null, sandbox: number | null = null) => [
+export const qaPrompt = (key: string, prs: string[], lessons: string | null = null, rerun = false, prior: QaTrigger['fixResult'] | null = null, sandbox: number | null = null, autoHeal = true) => [
   `QA lokal ${key}${prs.length ? ` setelah PR ${prs.join(' ')}` : ''}${rerun ? ' (Run again dari owner)' : ''}.`,
   ...lessonsLines(lessons),
   ...priorLines(key, prior),
   '0. Sebelum run: di worktree BE dan FE yang dites jalankan git fetch origin develop, cek git merge-base --is-ancestor origin/develop HEAD, dan catat git rev-parse HEAD keduanya. Laporkan baris persis: QA-HEADS be=<sha> fe=<sha> develop-be=<ya|tidak> develop-fe=<ya|tidak>.',
   `1. Kalau ~/qa-local/tests/${key}/ belum ada atau ac.json-nya lebih tua dari tiket, jalankan "Agent step" v2 di ~/.claude/kit/qa-local/README.md: baca tiket lewat Atlassian MCP (hanya baca), tulis ac.json, TC.md dan *.spec.ts di folder itu saja.`,
   `1b. Test yang sudah ada mungkin ditulis untuk UI lama (develop bisa memindah halaman atau mengganti tombol). Bandingkan head worktree FE dan BE sekarang (git -C <worktree> rev-parse HEAD) dengan ~/qa-local/tests/${key}/written.json. ${rerun ? 'Karena ini Run again, cek setup selalu dijalankan.' : 'Kalau file itu tidak ada atau head-nya berbeda, cek setup dijalankan.'} Cek setup: naikkan stack, jalankan satu TC saja; kalau gagal sebelum assertion bagian Then (navigasi, tombol, form persiapan), lihat UI di head ini lalu perbarui helper dan langkah persiapan di spec dan cara_membuat di plan/plan.json, tanpa mengubah assertion Then, sampai TC itu lewat persiapan. Setelah itu tulis written.json berisi {"fe": "<sha>", "be": "<sha>", "at": "<waktu ISO>"}.`,
-  `2. Jalankan: ${sandboxEnv(sandbox)}qonflo-qa-local ${key} (worktree wt-<nomor>-be dan -fe dipilih otomatis; pakai --be dan --fe kalau ada lebih dari satu).`,
-  `2b. Run ini lama dan ikut mati kalau giliranmu selesai. Jalankan terlepas dari sesi: ${sandboxEnv(sandbox)}setsid nohup qonflo-qa-local ${key} ... > /tmp/qa-${key}.log 2>&1 &, lalu tunggu di foreground: ulangi Bash (timeout paling lama 600000 ms) yang membaca state di progress.json run terbaru (~/qa-local/runs/${key}/) sampai bukan running. Jangan memakai run_in_background atau Monitor lalu mengakhiri giliran sebelum run selesai.`,
+  `2. Jalankan: ${sandboxEnv(sandbox, autoHeal)}qonflo-qa-local ${key} (worktree wt-<nomor>-be dan -fe dipilih otomatis; pakai --be dan --fe kalau ada lebih dari satu).`,
+  `2b. Run ini lama dan ikut mati kalau giliranmu selesai. Jalankan terlepas dari sesi: ${sandboxEnv(sandbox, autoHeal)}setsid nohup qonflo-qa-local ${key} ... > /tmp/qa-${key}.log 2>&1 &, lalu tunggu di foreground: ulangi Bash (timeout paling lama 600000 ms) yang membaca state di progress.json run terbaru (~/qa-local/runs/${key}/) sampai bukan running. Jangan memakai run_in_background atau Monitor lalu mengakhiri giliran sebelum run selesai.`,
   `2c. Catat waktu sebelum menjalankan perintah, lalu pastikan folder run yang kamu baca dibuat setelah waktu itu; folder yang lebih tua adalah run lama, jangan laporkan hasilnya. Kalau perintah keluar dengan exit 5 (log /tmp/qa-${key}.log berisi "runs are active", "already active" atau "same worktree"), run tidak dimulai: tunggu 60 detik lalu jalankan lagi, sampai run benar-benar mulai.`,
-  `2d. Run percobaan saat spec masih ditulis (smoke, sebagian TC) wajib memakai ${sandboxEnv(sandbox)}qonflo-qa-local ${key} --smoke; hasilnya tidak dihitung sebagai verdict. Run tanpa --smoke hanya setelah semua TC di ac.json punya spec.`,
+  `2d. Run percobaan saat spec masih ditulis (smoke, sebagian TC) wajib memakai ${sandboxEnv(sandbox, autoHeal)}qonflo-qa-local ${key} --smoke; hasilnya tidak dihitung sebagai verdict. Run tanpa --smoke hanya setelah semua TC di ac.json punya spec.`,
   '2e. Kalau runner keluar dengan "Preflight refused", laporkan alasannya lalu berhenti; jangan stash, commit, rebase atau menyentuh worktree dengan cara apa pun.',
   '3. Setelah run, hapus data tes buatan spec dari MongoDB lokal (hanya dokumen yang dibuat run ini).',
   '4. Laporkan per TC: id, AC, PASS/FAIL/BLOCKED, path video, path summary.md, dan prediksi verdict beserta aturan judge.md yang dipakai.',
@@ -351,6 +351,7 @@ export interface QaAutoDeps {
   queuedKeys?(): Promise<string[]>;
   /** The QA sandbox the ticket's run uses (QA_SANDBOX_SLOT); null leaves the command as it was. */
   sandbox?(key: string): Promise<number | null>;
+  autoHeal?(): Promise<boolean>;
   /**
    * Hands the QA start to the Conductor's qa job while Duet is on: true when queued, false when it refused a duplicate,
    * null when it does not take it (Duet off) and the session opens here. The qa job starts it again with `direct`.
@@ -420,6 +421,10 @@ export class QaAuto {
 
   private sandboxOf(key: string): Promise<number | null> {
     return this.deps.sandbox ? this.deps.sandbox(key).catch(() => null) : Promise.resolve(null);
+  }
+
+  private healOf(): Promise<boolean> {
+    return this.deps.autoHeal ? this.deps.autoHeal().catch(() => true) : Promise.resolve(true);
   }
 
   private lessonsOf(key: string): Promise<string | null> {
@@ -581,7 +586,7 @@ export class QaAuto {
       try {
         const at = this.deps.now().toISOString();
         try {
-          const sessionId = await this.deps.open(key, qaPrompt(key, rest.prs, await this.lessonsOf(key), queued.rerun, queued.prior, await this.sandboxOf(key)));
+          const sessionId = await this.deps.open(key, qaPrompt(key, rest.prs, await this.lessonsOf(key), queued.rerun, queued.prior, await this.sandboxOf(key), await this.healOf()));
           await this.deps.save(key, { ...rest, at, sessionId, error: null });
         } catch (error) {
           await this.deps.save(key, { ...rest, at, sessionId: null, error: error instanceof Error ? error.message.slice(0, 300) : 'the session did not start' });
@@ -621,7 +626,7 @@ export class QaAuto {
         return true;
       }
       try {
-        const sessionId = await this.deps.open(key, qaPrompt(key, prs, await this.lessonsOf(key), rerun, prior, await this.sandboxOf(key)));
+        const sessionId = await this.deps.open(key, qaPrompt(key, prs, await this.lessonsOf(key), rerun, prior, await this.sandboxOf(key), await this.healOf()));
         await this.deps.save(key, { ...fresh, sessionId, error: null });
         return true;
       } catch (error) {

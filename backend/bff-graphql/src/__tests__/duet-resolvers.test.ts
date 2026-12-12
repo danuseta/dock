@@ -29,6 +29,15 @@ function fakeDuet(overrides: Partial<DuetFacade> = {}): DuetFacade & { calls: st
     claims: async () => [],
     feed: async () => [],
     health: record('health', { ok: true, problems: [] }),
+    qaControl: record('qaControl', { active: null, queue: [], preflight: null, heals: [], quarantined: [], flakyQuarantine: true }),
+    qaStop: async (key) => {
+      calls.push(`qaStop:${key}`);
+      return { ok: true, reason: 'QA runner' };
+    },
+    qaPrioritize: async (key) => {
+      calls.push(`qaPrioritize:${key}`);
+      return { ok: true, reason: 'queued' };
+    },
     activity: async (kind) => {
       calls.push(`activity:${kind}`);
       return true;
@@ -145,6 +154,20 @@ test('duet resolvers', async (t) => {
     await assert.rejects(() => build('laptop').Query.duetDossier(null, { key: 'QRD-1001' }), (error: unknown) => error instanceof GraphQLError);
     assert.deepStrictEqual(await build('laptop').Query.duetPipeline(), []);
     assert.deepStrictEqual(await build('laptop').Query.duetFeed(null, {}), []);
+  });
+
+  await t.test('duetQaControl reads the facade; stop and move-first work only on the owner tickets and the workspace', async () => {
+    const duet = fakeDuet();
+    const r = build('workspace', duet);
+    assert.deepStrictEqual(await r.Query.duetQaControl(), { active: null, queue: [], preflight: null, heals: [], quarantined: [], flakyQuarantine: true });
+    assert.deepStrictEqual(await r.Mutation.duetQaStop(null, { key: 'QRD-1001' }), { ok: true, reason: 'QA runner' });
+    assert.deepStrictEqual(await r.Mutation.duetQaPrioritize(null, { key: 'QRD-1001' }), { ok: true, reason: 'queued' });
+    for (const field of ['duetQaStop', 'duetQaPrioritize'] as const) {
+      await assert.rejects(() => r.Mutation[field](null, { key: 'QRD-2002' }), (error: unknown) => error instanceof GraphQLError && error.extensions.code === 'BAD_USER_INPUT');
+      await assert.rejects(() => build('laptop').Mutation[field](null, { key: 'QRD-1001' }), (error: unknown) => error instanceof GraphQLError);
+    }
+    assert.deepStrictEqual(duet.calls.filter((call) => call.startsWith('qa')), ['qaControl', 'qaStop:QRD-1001', 'qaPrioritize:QRD-1001']);
+    assert.deepStrictEqual(await build('laptop').Query.duetQaControl(), { active: null, queue: [], preflight: null, heals: [], quarantined: [], flakyQuarantine: true });
   });
 
   await t.test('the library gets exactly one lead entry, on the workspace DOCK only', () => {

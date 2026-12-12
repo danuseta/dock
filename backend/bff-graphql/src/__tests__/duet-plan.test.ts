@@ -210,6 +210,48 @@ describe('duet plan', () => {
     assert.match(stale.evidence, /rerun QA on current develop/);
   });
 
+  it('triage reads the run log, the commit gap, the touch map and flaky TCs, and returns its reasons', () => {
+    const failed = (id = 'TC001') => ({ run: { runId: 'r1', failed: 1, blocked: 0, tcs: [{ id, state: 'failed', ac: [1], note: 'Copy missing' }] }, acCount: 7 });
+    const fromLog = classifyRevision({ ...failed(), logSignals: ['playwright.log: connect ECONNREFUSED 127.0.0.1:5300'] });
+    assert.equal(fromLog.cause, 'environment');
+    assert.match(fromLog.evidence, /log shows playwright\.log/);
+    assert.ok(fromLog.reasons!.length >= 1);
+    const fromGap = classifyRevision({ ...failed(), logSignals: [], stale: 'tested FE 304e0b5 lacks #1349' });
+    assert.equal(fromGap.cause, 'stale');
+    assert.deepEqual(fromGap.reasons, ['tested FE 304e0b5 lacks #1349', 'the run did not test the latest merge']);
+    const fromTouch = classifyRevision({ ...failed(), logSignals: [], touch: { files: 5, hits: { TC001: 0 } } });
+    assert.equal(fromTouch.cause, 'spec-wrong');
+    assert.match(fromTouch.evidence, /TC001 touch none of the 5 files/);
+    assert.equal(classifyRevision({ ...failed(), logSignals: [], touch: { files: 4, hits: { TC001: 0 } } }).cause, 'code-bug', 'fewer than 5 changed files never means a wrong spec');
+    const code = classifyRevision({ ...failed(), logSignals: [], touch: { files: 5, hits: { TC001: 3 } }, flaky: ['TC009'] });
+    assert.equal(code.cause, 'code-bug');
+    assert.deepEqual(code.reasons, ['1 failed TC maps to AC of the ticket', 'a failed TC touches a changed file', 'no infrastructure line in the run log', 'no failed TC is flaky']);
+    assert.equal(classifyRevision({ ...failed(), touch: { files: 0, hits: {} } }).reasons!.length, 1);
+  });
+
+  it('the code-bug reasons say when some failed TCs are flaky', () => {
+    const tc = (id: string) => ({ id, state: 'failed', ac: [1], note: 'Copy missing' });
+    const mixed = classifyRevision({ run: { runId: 'r1', failed: 2, blocked: 0, tcs: [tc('TC001'), tc('TC002')] }, acCount: 7, flaky: ['TC001'] });
+    assert.equal(mixed.cause, 'code-bug');
+    assert.ok(mixed.reasons!.includes('not every failed TC is flaky (TC001 is)'));
+    assert.ok(!mixed.reasons!.includes('no failed TC is flaky'));
+  });
+
+  it('a failed TC that is flaky is quarantined, not a code bug; a mixed failure still is one', () => {
+    const tc = (id: string) => ({ id, state: 'failed', ac: [1], note: 'Copy missing' });
+    const run = (ids: string[]) => ({ run: { runId: 'r1', failed: ids.length, blocked: 0, tcs: ids.map(tc) }, acCount: 7 });
+    const quarantined = classifyRevision({ ...run(['TC001', 'TC002']), flaky: ['TC001', 'TC002'] });
+    assert.equal(quarantined.cause, 'environment');
+    assert.match(quarantined.evidence, /flaky, quarantined: TC001, TC002/);
+    assert.equal(classifyRevision({ ...run(['TC001', 'TC002']), flaky: ['TC001'] }).cause, 'code-bug');
+    assert.equal(classifyRevision({ ...run(['TC001']) }).cause, 'code-bug', 'quarantine off passes no flaky list');
+  });
+
+  it('a partial run is no REVISION bug, like a smoke run', () => {
+    const qa = { 'QRD-2': { runId: '20261203T091000Z', verdict: 'REVISION', state: 'done', smoke: false, failed: 2, partial: true }, 'QRD-3': { runId: '20261203T091100Z', verdict: 'REVISION', state: 'done', smoke: false, failed: 1, partial: false } };
+    assert.deepEqual(buggedTickets([], qa).map((bug) => bug.key), ['QRD-3']);
+  });
+
   it('a run started before the latest merge is stale; one after it is not', () => {
     const merge = new Date('2026-12-02T05:00:00.000Z');
     assert.match(staleRun({ runId: 'r1', startedAt: '2026-12-02T04:00:00.000Z' }, 'QRD-1001', merge, null)!, /started before the latest merge/);

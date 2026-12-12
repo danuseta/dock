@@ -674,6 +674,18 @@ export const START_DUET = gql`
   }
 `;
 
+export const DUET_QA_STOP = gql`
+  mutation DuetQaStop($key: String!) {
+    duetQaStop(key: $key) { ok reason }
+  }
+`;
+
+export const DUET_QA_PRIORITIZE = gql`
+  mutation DuetQaPrioritize($key: String!) {
+    duetQaPrioritize(key: $key) { ok reason }
+  }
+`;
+
 export const SET_DUET_PAUSED = gql`
   mutation SetDuetPaused($paused: Boolean!) {
     setDuetPaused(paused: $paused) { developer state sessionId paused since unseen needsYou promptVersion actionsToday }
@@ -682,7 +694,7 @@ export const SET_DUET_PAUSED = gql`
 
 export const SET_DUET_SETTINGS = gql`
   mutation SetDuetSettings($input: DuetSettingsInput!) {
-    setDuetSettings(input: $input) { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap claimCritic delegationCheck handsOff }
+    setDuetSettings(input: $input) { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake flakyQuarantine qaAutoHeal duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap stopOps clearQaLabels qaPriority shellOps limitResume quotaPlanner claimCritic delegationCheck handsOff }
   }
 `;
 

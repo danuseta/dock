@@ -180,3 +180,15 @@ test('a busy lean wake stays within 2900 characters and keeps every GUESS line',
   assert.ok(prompt.length <= 2900, `${prompt.length}`);
   assert.deepEqual(shownGuessLines(prompt), guesses);
 });
+
+test('the shell op is listed in the protocol only when shell ops are on', async () => {
+  const { bootPrompt } = await import('../integrations/duet-prompt');
+  const boot = (shell: boolean, mcp: boolean) => bootPrompt({ handoff: null, facts: { plan: [], shell, mcp }, decisions: [], memory: [], today: '2026-12-12' });
+  assert.doesNotMatch(boot(false, false), /shell \{ cmd \}/);
+  assert.doesNotMatch(boot(false, true), /shell \{ cmd \}/);
+  assert.match(boot(true, false), /shell \{ cmd \}/);
+  const lean = (shell: boolean) => wakePrompt({ lines: [], facts: { plan: [], mcp: true, shell }, conductor: null });
+  assert.doesNotMatch(lean(false), /clear-qa-labels, shell/);
+  assert.match(lean(true), /clear-qa-labels, shell/);
+  assert.ok(lean(true).length <= 2900);
+});

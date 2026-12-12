@@ -660,3 +660,120 @@ test('G2-1: a finished heavy or QA job reports the end and the free slot; a ligh
   ]);
   assert.deepStrictEqual(events.map((event) => event.payload?.quiet === true), [true, true, false, true, true, true]);
 });
+
+test('a session stopped on the usage limit is continued after the reset in the message, no 30 min window, at most 3 times', async () => {
+  const w = world();
+  const sent: string[] = [];
+  w.conductor.register('resume', async (job) => { sent.push(JSON.parse(job.payload).sessionId); return { ok: true, result: 'resumed' }; });
+  const limit = (at: Date) => session('t1', 'Task-QRD-1', { status: 'error', statusDetail: "You've hit your weekly limit · resets Dec 3, 8am (UTC)", updatedAt: at });
+  w.state.sessions = [limit(new Date(NOW.getTime() - 5 * 3600_000))];
+  await w.conductor.sweep();
+  assert.deepStrictEqual(sent, [], 'held until the reset');
+  assert.strictEqual(w.jobs.length, 1);
+  assert.strictEqual(w.jobs[0].state, 'held');
+  assert.match(w.jobs[0].holdReason ?? '', /usage limit to reset at 2026-12-03T08:01:00\.000Z/);
+  w.state.now = new Date('2026-12-03T08:02:00.000Z');
+  await w.conductor.sweep();
+  assert.deepStrictEqual(sent, ['t1']);
+  for (let n = 2; n <= 5; n += 1) {
+    w.state.now = new Date(`2026-12-0${n + 2}T09:00:00.000Z`);
+    w.state.sessions = [limit(new Date(w.state.now.getTime() - 60_000))];
+    await w.conductor.sweep();
+    w.state.now = new Date(w.state.now.getTime() + 24 * 3600_000);
+    await w.conductor.sweep();
+  }
+  assert.strictEqual(sent.filter((id) => id === 't1').length, 3, 'three attempts at most');
+});
+
+test('limitResume off leaves a usage-limit session alone', async () => {
+  const w = world({ sessions: [session('t1', 'Task-QRD-1', { status: 'error', statusDetail: 'Claude usage limit reached', updatedAt: NOW })] });
+  (w.conductor as unknown as { deps: { limitResume: () => Promise<boolean> } }).deps.limitResume = async () => false;
+  w.conductor.register('resume', async () => ({ ok: true, result: 'resumed' }));
+  await w.conductor.sweep();
+  assert.strictEqual(w.jobs.length, 0);
+});
+
+test('a job marked first goes ahead of an older queued job', async () => {
+  const w = world({ limits: { qaSandboxes: 1 } });
+  const ran: string[] = [];
+  w.conductor.register('qa', async (job) => { ran.push(job.ticketKey!); return { ok: true, result: 'ran' }; });
+  w.state.sample = { ...w.state.sample, mongoUp: false };
+  await w.conductor.enqueue({ kind: 'qa', ticketKey: 'QRD-1' });
+  await w.conductor.enqueue({ kind: 'qa', ticketKey: 'QRD-2', payload: { first: true } });
+  await w.conductor.enqueue({ kind: 'qa', ticketKey: 'QRD-3' });
+  assert.deepStrictEqual(ran, []);
+  w.state.sample = { ...w.state.sample, mongoUp: true };
+  await w.conductor.pump();
+  assert.deepStrictEqual(ran, ['QRD-2'], 'one sandbox: the first-flagged job takes it');
+  await w.conductor.pump();
+  assert.deepStrictEqual(ran, ['QRD-2', 'QRD-1']);
+});
+
+test('stopWork stops only QA- or Task- sessions that carry the ticket key, plus its QA job and runner', async () => {
+  const w = world({ sessions: [session('q1', 'QA-QRD-1'), session('t1', 'Task-QRD-1'), session('r1', 'Review-QRD-1'), session('q2', 'QA-QRD-2'), session('g1', 'Guild Master', { ticketKey: 'QRD-1' })] });
+  const none = await w.conductor.stopWork('QRD-9', 'task');
+  assert.strictEqual(none.ok, false);
+  assert.match(none.reason, /nothing Task runs for QRD-9/);
+  const task = await w.conductor.stopWork('qrd-1', 'task');
+  assert.deepStrictEqual([task.ok, w.state.stopped], [true, ['t1']]);
+  w.state.stopped.length = 0;
+  w.conductor.register('qa', async () => ({ ok: true, result: 'started', pending: true }));
+  w.state.sample = { ...w.state.sample, mongoUp: false };
+  await w.conductor.enqueue({ kind: 'qa', ticketKey: 'QRD-1' });
+  const qa = await w.conductor.stopWork('QRD-1', 'qa');
+  assert.strictEqual(qa.ok, true);
+  assert.deepStrictEqual(w.state.stopped, ['q1'], 'the Review and Guild Master sessions are left');
+  assert.deepStrictEqual(w.state.killed, ['QRD-1']);
+  assert.ok(w.jobs.some((job) => job.kind === 'qa' && job.state === 'dropped'));
+});
+
+test('stopWork leaves a manual-origin session alone and cancels the open resume and task jobs of the ticket', async () => {
+  const w = world({ sessions: [session('t1', 'Task-QRD-1', { status: 'error', statusDetail: 'Claude usage limit reached' }), session('m1', 'Task-QRD-1', { origin: 'manual' })] });
+  w.conductor.register('resume', async () => ({ ok: true, result: 'resumed' }));
+  w.conductor.register('task', async () => ({ ok: true, result: 'started', pending: true }));
+  await w.conductor.sweep();
+  assert.ok(w.jobs.some((job) => job.kind === 'resume' && job.state === 'held'));
+  w.state.sample = { ...w.state.sample, mongoUp: false };
+  await w.conductor.enqueue({ kind: 'task', ticketKey: 'QRD-1' });
+  const stopped = await w.conductor.stopWork('QRD-1', 'task');
+  assert.strictEqual(stopped.ok, true);
+  assert.deepStrictEqual(w.state.stopped, [], 'the manual session is untouched');
+  assert.ok(w.jobs.filter((job) => job.kind === 'resume' || job.kind === 'task').every((job) => job.state === 'dropped'));
+  const manual = world({ sessions: [session('m1', 'Task-QRD-1', { origin: 'manual' })] });
+  assert.strictEqual((await manual.conductor.stopWork('QRD-1', 'task')).ok, false);
+  assert.deepStrictEqual(manual.state.stopped, []);
+});
+
+test('a limit-stopped session older than 8 days or of manual origin is not resumed; the reset counts from the session time', async () => {
+  const detail = 'You hit your limit, resets in 2 hours';
+  const old = world({ sessions: [session('t1', 'Task-QRD-1', { status: 'error', statusDetail: detail, updatedAt: new Date(NOW.getTime() - 9 * 24 * 3600_000) })] });
+  await old.conductor.sweep();
+  assert.strictEqual(old.jobs.length, 0);
+  const manual = world({ sessions: [session('t1', 'Task-QRD-1', { status: 'error', statusDetail: detail, origin: 'manual' })] });
+  await manual.conductor.sweep();
+  assert.strictEqual(manual.jobs.length, 0);
+  const fresh = world({ sessions: [session('t1', 'Task-QRD-1', { status: 'error', statusDetail: detail, updatedAt: new Date(NOW.getTime() - 24 * 3600_000) })] });
+  await fresh.conductor.sweep();
+  assert.strictEqual(JSON.parse(fresh.jobs[0].payload).notBefore, new Date(NOW.getTime() - 24 * 3600_000 + 2 * 3600_000 + 60_000).toISOString());
+});
+
+test('prioritizeQa marks the queued job first in place, even while a QA session is live', async () => {
+  const w = world({ limits: { qaSandboxes: 1 }, sessions: [session('q9', 'QA-QRD-9')] });
+  await w.conductor.enqueue({ kind: 'qa', ticketKey: 'QRD-1' });
+  await w.conductor.enqueue({ kind: 'qa', ticketKey: 'QRD-2' });
+  const before = w.jobs.map((job) => job.id);
+  assert.strictEqual(await w.conductor.prioritizeQa('qrd-2'), true);
+  assert.strictEqual(await w.conductor.prioritizeQa('QRD-2'), false);
+  assert.strictEqual(await w.conductor.prioritizeQa('QRD-7'), false);
+  assert.deepStrictEqual(w.jobs.map((job) => job.id), before, 'no cancel or new job');
+  assert.strictEqual(JSON.parse(w.jobs.find((job) => job.ticketKey === 'QRD-2')!.payload).first, true);
+  assert.ok(w.jobs.every((job) => job.state !== 'dropped'));
+});
+
+test('stopWork with anyOrigin (the owner clicking Stop) also stops a manual-origin QA session', async () => {
+  const w = world({ sessions: [session('m1', 'QA-QRD-1', { origin: 'manual' })] });
+  await w.conductor.stopWork('QRD-1', 'qa');
+  assert.deepStrictEqual(w.state.stopped, []);
+  const owner = await w.conductor.stopWork('QRD-1', 'qa', { anyOrigin: true });
+  assert.deepStrictEqual([owner.ok, w.state.stopped], [true, ['m1']]);
+});

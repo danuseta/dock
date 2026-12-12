@@ -16,7 +16,7 @@ const run = (over: Partial<QaRun> = {}): QaRun => ({
   passed: 13, failed: 0, blocked: 0, error: null, startedAt: '2026-12-02T07:18:00.000Z', updatedAt: null, finishedAt: null, ...over,
 });
 
-function world(over: { runs?: Record<string, QaRun | null>; merge?: string | null; merged?: MergedPull[]; files?: Record<string, string[] | null>; status?: string; gap?: string | null; finished?: FinishedRun[]; brakeOff?: boolean } = {}) {
+function world(over: { runs?: Record<string, QaRun | null>; merge?: string | null; merged?: MergedPull[]; files?: Record<string, string[] | null>; status?: string; gap?: string | null; finished?: FinishedRun[]; brakeOff?: boolean; partial?: number } = {}) {
   const runs = over.runs ?? { 'QRD-1': run() };
   const files: Record<string, string[] | null> = { [OWN_BE]: ['src/tool/service.ts'], [OWN_FE]: ['src/tool/Editor.tsx'], [OTHER_FE]: ['src/other/Page.tsx'], ...over.files };
   const listed: string[] = [];
@@ -32,6 +32,7 @@ function world(over: { runs?: Record<string, QaRun | null>; merge?: string | nul
     },
     changedFiles: async (url) => (url in files ? files[url] : []),
     ...(over.finished ? { finishedRuns: () => over.finished! } : {}),
+    ...(over.partial !== undefined ? { partialRun: () => over.partial! } : {}),
     ...(over.brakeOff ? { retryBrake: async () => false } : {}),
   };
   return { ready: new UatReady(deps), listed };
@@ -40,6 +41,12 @@ function world(over: { runs?: Record<string, QaRun | null>; merge?: string | nul
 const otherFe = (mergedAt: string): MergedPull => ({ url: OTHER_FE, number: 1352, repo: 'ms-client-dashboard-frontend', mergedAt });
 
 describe('UatReady', () => {
+  it('a partial run is never ready or a rerun: it names the TCs without a spec', async () => {
+    const [row] = await world({ partial: 3 }).ready.report();
+    assert.deepEqual(row, { key: 'QRD-1', kind: 'not-ready', runId: '20261202T071800Z', why: 'partial run: 3 TC without a spec (QA run 02 Dec 14:18)' });
+    assert.equal((await world({ partial: 0 }).ready.report())[0].kind, 'ready');
+  });
+
   it('a LOLOS run after the last merge with nothing merged on it after is ready; other statuses are left out', async () => {
     const t = world({ merged: [otherFe('2026-12-02T09:00:00.000Z')] });
     assert.deepEqual(await t.ready.report(), [{ key: 'QRD-1', kind: 'ready', runId: '20261202T071800Z', why: 'QA LOLOS 13/13 02 Dec 14:18, nothing merged on it after' }]);

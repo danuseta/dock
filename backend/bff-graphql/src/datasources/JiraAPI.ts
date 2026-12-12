@@ -1,5 +1,6 @@
 import { StorageAPI } from './StorageAPI';
 import { JiraCredentials, JiraService } from '../integrations/jira';
+import { createJiraHttp, JiraSprintClient, labelAdditions } from '../integrations/jira-sprint';
 
 export class JiraTicketLookupError extends Error {
   constructor(public readonly statusCode?: number) {
@@ -100,6 +101,12 @@ export class JiraAPI {
     const { credentials } = await this.getConfiguration();
     if (!credentials.domain || !credentials.email || !credentials.apiToken) throw new Error('Jira is not configured in Settings');
     return (await this.jiraService.getTicketNow(credentials, key))?.labels ?? [];
+  }
+
+  async labelAddedTimes(key: string): Promise<Map<string, number>> {
+    const { credentials } = await this.getConfiguration();
+    if (!credentials.domain || !credentials.email || !credentials.apiToken) throw new Error('Jira is not configured in Settings');
+    return labelAdditions(await new JiraSprintClient(createJiraHttp(credentials)).changelog(key));
   }
 
   /** Throws with Jira's answer, so the caller can show why the labels stayed. */

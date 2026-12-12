@@ -15,7 +15,7 @@ import { blackboard } from './blackboard';
 import { STALE_TEXT, SILENT_TEXT, chatService } from './chat';
 import { TAKEN_HARD_TEXT } from './chat-interactions';
 import { parsePull, prSide } from './conductor-gates';
-import { cancelJob, conductor, conductorActive, conductorGates, mergeApprovalsNeeded, useMergeAsk, useMyKeys } from './conductor-live';
+import { cancelJob, clearQaLabels, conductor, conductorActive, conductorGates, mergeApprovalsNeeded, sentByDock, stopWork, useMergeAsk, useMyKeys } from './conductor-live';
 import { conductorStore } from './conductor-store';
 import type { JobInput } from './conductor';
 import { confluenceFrom } from './confluence';
@@ -60,7 +60,11 @@ import { approvalCount, type ReviewDecision } from './pr-signals';
 import { ticketGrader } from './ticket-grade-live';
 import { pushService } from './push';
 import { createJiraHttp, JiraSprintClient } from './jira-sprint';
-import { finishedQaRuns, latestQaRun, qaDir, qaEnabled, qaTestedHeads, qaTickets } from './qa-local-live';
+import { RUN_ID } from './qa-local';
+import { finishedQaRuns, latestQaRun, qaDir, qaEnabled, qaTestedHeads, qaTickets, stopQaRunner } from './qa-local-live';
+import { findBinary, isFile, runShell, shellEnv, type ShellDeps } from './duet-ops';
+import { prisma } from '../storage/client';
+import { logSignals, partialMissing, qaControlScan, quarantinedTcs, touchMap } from './qa-run-extras';
 import { deployGateFor } from './deploy-gate-live';
 import { worktrees } from './worktrees-live';
 import { CONTRACT_PARENT_KEY, contractTitle } from './sprint-contract';
@@ -184,10 +188,13 @@ const myKeys = async () => {
   return new Set((await myTickets()).map((ticket) => String(ticket.key).toUpperCase()).filter((key) => !handsOff.has(key)));
 };
 
+const QA_SCAN_TTL_MS = 30_000;
+let scanMemo: { at: number; value: ReturnType<typeof qaControlScan> } | null = null;
+
 function qaRunIds(key: string): string[] {
   if (!/^[A-Z][A-Z0-9_]{0,19}-\d{1,9}$/.test(key)) return [];
   try {
-    return fs.readdirSync(path.join(qaDir(), 'runs', key));
+    return fs.readdirSync(path.join(qaDir(), 'runs', key)).filter((name) => RUN_ID.test(name));
   } catch {
     return [];
   }
@@ -220,6 +227,13 @@ async function approvalsComplete(key: string, prs: Array<{ title: string; review
 }
 
 const pullFiles = new Map<string, string[]>();
+async function cachedPullFiles(url: string): Promise<string[] | null> {
+  const known = pullFiles.get(url);
+  if (known) return known;
+  const files = await pullChangedFiles(url);
+  if (files) pullFiles.set(url, files);
+  return files;
+}
 const uatReady = new UatReady({
   finishedRuns: finishedQaRuns,
   retryBrake: async () => (await readSettings()).retryBrake,
@@ -236,13 +250,7 @@ const uatReady = new UatReady({
       .filter((pull: any) => typeof pull?.merged_at === 'string' && parsePull(String(pull.html_url ?? '')))
       .map((pull: any) => ({ url: String(pull.html_url), number: Number(pull.number), repo, mergedAt: String(pull.merged_at) }));
   },
-  changedFiles: async (url) => {
-    const known = pullFiles.get(url);
-    if (known) return known;
-    const files = await pullChangedFiles(url);
-    if (files) pullFiles.set(url, files);
-    return files;
-  },
+  changedFiles: (url) => cachedPullFiles(url),
 });
 const UAT_READY_TTL_MS = 60_000;
 let uatReadyCache: { at: number; rows: UatReadyRow[] } | null = null;
@@ -377,7 +385,7 @@ async function facts(items: PlanRow[]): Promise<RunnerFacts> {
       });
     }
     const run = latestQaRun(ticket.key);
-    qa[ticket.key] = run ? { runId: run.runId, verdict: run.verdict, state: run.state, smoke: run.smoke, failed: run.failed } : null;
+    qa[ticket.key] = run ? { runId: run.runId, verdict: run.verdict, state: run.state, smoke: run.smoke, failed: run.failed, partial: partialMissing(ticket.key, run.runId) > 0 } : null;
   }
   const mine = new Set(rows.map((ticket) => ticket.key));
   const qaComments = (await duetSources.qaCommentSignals().catch(() => [])).filter((comment) => mine.has(comment.key));
@@ -411,6 +419,7 @@ async function facts(items: PlanRow[]): Promise<RunnerFacts> {
     memory: readMemory(await setting(DUET_MEMORY_KEY)),
     decisions: (await duetStore.openDecisions(developer()).catch(() => [])).map((item) => `${item.ticketKey ? `${item.ticketKey}: ` : ''}${item.question}`),
     mcp: mcpWired((await readSettings()).duetMcp),
+    shell: (await readSettings()).shellOps,
   };
 }
 
@@ -560,11 +569,18 @@ async function triageEvidence(bug: BugTicket): Promise<RevisionEvidence | null> 
     const ticket = (await myTickets()).find((row) => row.key === bug.key);
     const merged = await conductorGates.lastMergeAt(bug.key).catch(() => null);
     const stale = staleRun(run, bug.key, merged, merged ? await conductorGates.testedGap(bug.key, run).catch(() => null) : null);
+    const failed = run.tcs.filter((tc) => tc.state === 'failed').map((tc) => tc.id);
+    const flaky = (await readSettings()).flakyQuarantine ? quarantinedTcs(bug.key, run.runId) : undefined;
+    const prs = ((await github.cachedPullRequestsForTicket(bug.key).catch(() => null)) ?? []).filter((pr) => pr.status !== 'closed');
+    const files = (await Promise.all(prs.map((pr) => cachedPullFiles(pr.url).catch(() => null)))).flatMap((list) => list ?? []);
     return {
       run: { runId: run.runId, failed: run.failed, blocked: run.blocked, tcs: run.tcs.map((tc) => ({ id: tc.id, state: tc.state, ac: tc.ac, note: tc.note })) },
       acCount: acCount(ticket?.acceptanceCriteria),
       error: run.error,
       stale,
+      logSignals: logSignals(bug.key, run.runId),
+      flaky,
+      touch: touchMap(bug.key, failed, files),
     };
   }
   if (bug.signal.startsWith('qa-comment:') || bug.signal.startsWith('uat-bug:')) {
@@ -773,6 +789,15 @@ async function criticReply(message: { id: string | number; text: string }): Prom
   return outcome.text;
 }
 
+async function ownerTyped(sessionId: string): Promise<boolean> {
+  const users = (await storage.getChatMessages(sessionId, { afterId: 0 }, 500).catch(() => [])).filter((message) => message.role === 'user');
+  let last = 0;
+  users.forEach((message, index) => {
+    if (message.text.startsWith(DELEGATION_PROMPT_START) || sentByDock(sessionId, message.text)) last = index;
+  });
+  return users.length > last + 1;
+}
+
 const DELEGATION_RESENDS = 2;
 const delegationSent = new Map<string, number>();
 async function checkDelegation(turn: { sessionId: string; ticketKey: string | null }): Promise<void> {
@@ -781,7 +806,7 @@ async function checkDelegation(turn: { sessionId: string; ticketKey: string | nu
   if (!(await myKeys()).has(turn.ticketKey.toUpperCase())) return;
   const chat = await storage.getChatSession(turn.sessionId).catch(() => null);
   const driven = chat?.origin === 'cron' || (await storage.getNewestChatMessage(turn.sessionId, 'user'))?.text.startsWith(DELEGATION_PROMPT_START);
-  if (!driven) return;
+  if (!driven || (await ownerTyped(turn.sessionId))) return;
   const message = await storage.getNewestChatMessage(turn.sessionId, 'assistant');
   if (!message || !isDoneReport(message.text)) return;
   const sent = delegationSent.get(turn.sessionId) ?? 0;
@@ -792,6 +817,43 @@ async function checkDelegation(turn: { sessionId: string; ticketKey: string | nu
   await chatService.sendMessage(turn.sessionId, delegationPrompt(gaps), await orchestratorService.machines(), { cronSlot: false, mode: 'queue' });
   await duetBus.emit({ source: 'Session', kind: 'delegation.resent', ticketKey: turn.ticketKey, summary: `The Task session said done; DOCK sent it back: ${gaps.join('; ').slice(0, 300)}`, dedupKey: `delegation:${turn.sessionId}:${sent + 1}`, payload: { sessionId: turn.sessionId, quiet: true } });
 }
+
+const shellBinaries = new Map<string, string | null>();
+const shellBinary = (name: 'git' | 'gh') => {
+  if (!shellBinaries.has(name)) shellBinaries.set(name, findBinary(name, process.env.PATH ?? process.env.Path ?? '', process.platform, isFile));
+  return shellBinaries.get(name) ?? null;
+};
+let noHooksDir: string | null = null;
+const shellDeps: ShellDeps = {
+  worktrees: async () => {
+    const own = await myKeys();
+    return (await worktrees.list(true)).rows.filter((row) => row.ticketKey && own.has(row.ticketKey.toUpperCase())).map((row) => row.path);
+  },
+  repos: async () => String((await storageAPI.getSettings()).githubRepos || '').split(',').map((repo) => repo.trim()).filter((repo) => repo.includes('/')),
+  myKeys,
+  stopRunner: (key) => stopQaRunner(key),
+  exec: async (file, args) => {
+    const binary = shellBinary(file);
+    if (!binary) throw new Error(`${file} was not found on PATH`);
+    const token = file === 'gh' ? String((await storageAPI.getSettings()).githubToken || '') : '';
+    return (await runGit(binary, args, { timeout: 30_000, maxBuffer: 1 << 20, env: shellEnv(process.env, process.platform, token || undefined) })).stdout;
+  },
+  query: async (name, key) => (name === 'jobs'
+    ? prisma.conductorJob.findMany({ where: { ticketKey: key }, select: { id: true, kind: true, state: true, holdReason: true, createdAt: true }, orderBy: { createdAt: 'desc' }, take: 20 })
+    : prisma.duetEvent.findMany({ where: { developer: developer(), ticketKey: key }, select: { kind: true, summary: true, receivedAt: true }, orderBy: { receivedAt: 'desc' }, take: 20 })),
+  hooksDir: () => {
+    if (process.platform !== 'win32') return '/dev/null';
+    noHooksDir ??= fs.mkdtempSync(path.join(os.tmpdir(), 'dock-nohooks-'));
+    if (fs.readdirSync(noHooksDir).length) throw new Error('the empty hooks directory is not empty: the shell is refused');
+    return noHooksDir;
+  },
+  taskLive: async (worktree) => {
+    const wanted = worktree.replace(/\\/g, '/').replace(/\/+$/, '');
+    const row = (await worktrees.list(true)).rows.find((item) => item.path.replace(/\\/g, '/').replace(/\/+$/, '') === wanted);
+    if (!row?.ticketKey) return true;
+    return (await conductorStore.listJobs({ kind: 'task', ticketKey: row.ticketKey.toUpperCase(), states: ['queued', 'held', 'running'], limit: 1 })).length > 0;
+  },
+};
 
 export const duetRunner = new DuetRunner({
   finishedRuns: finishedQaRuns,
@@ -807,10 +869,18 @@ export const duetRunner = new DuetRunner({
     limits: () => conductor.limits(),
     capacity: () => conductor.capacity(),
     cancel: (jobId) => cancelJob(jobId),
+    prioritizeQa: (key) => conductor.prioritizeQa(key),
     jobSession: async (jobId) => (await conductorStore.getJob(jobId))?.sessionId ?? null,
     pendingBuilds: async () => (await conductorStore.listJobs({ kind: 'build', states: ['queued', 'held'] })).length,
     openJobs: async () => (await conductorStore.listJobs({ states: ['queued', 'held', 'running'] })).map((job) => ({ kind: job.kind, ticketKey: job.ticketKey, state: job.state })),
     openBuilds: async () => (await conductorStore.listJobs({ kind: 'build', states: ['queued', 'held', 'running'] })).map((job) => job.ticketKey).filter((key): key is string => !!key),
+  },
+  stopWork: (key, what) => stopWork(key, what),
+  clearQaLabels: (key) => clearQaLabels(key),
+  shell: (cmd) => runShell(cmd, shellDeps),
+  quota: async () => {
+    const window = chatService.statusSnapshot('workspace').limits?.sevenDay;
+    return window ? { usedPercentage: window.usedPercentage, resetsAt: window.resetsAt ? new Date(window.resetsAt) : null } : null;
   },
   conductorSummary: async () => {
     const view = await conductor.view();
@@ -825,7 +895,9 @@ export const duetRunner = new DuetRunner({
   facts,
   createSession: (title, options) => chatService.createSession({ title, machine: 'workspace', origin: 'cron', options }),
   sendMessage: async (sessionId, text, options) => {
-    const sent = mcpWired((await readSettings()).duetMcp) ? text.replace(DUET_PROTOCOL, duetProtocol(true)) : text;
+    const settings = await readSettings();
+    const mcp = mcpWired(settings.duetMcp);
+    const sent = mcp || settings.shellOps ? text.replace(DUET_PROTOCOL, duetProtocol(mcp, settings.shellOps)) : text;
     const result = await chatService.sendMessage(sessionId, sent, await orchestratorService.machines(), { cronSlot: false, options });
     await guessShows.count(shownGuessLines(text));
     return result;
@@ -1015,6 +1087,14 @@ export interface DuetMessageView { id: string; role: string; level: string; text
 export interface DuetProgressView { date: string; sprint: string | null; deadline: string | null; total: number; done: number; running: number; todo: number; waiting: number; percent: number; tickets: Array<{ key: string; title: string; status: string | null; bucket: string; next: string; waitsOn: string[] }> }
 export interface DuetHealthView { ok: boolean; problems: string[] }
 export interface DuetPipelineView { key: string; title: string | null; state: string; since: string; reason: string }
+export interface DuetQaControlView {
+  active: { key: string; runId: string; done: number; total: number; startedAt: string | null } | null;
+  queue: Array<{ jobId: string; key: string; state: string; position: number; first: boolean; holdReason: string | null }>;
+  preflight: { key: string; runId: string; ok: boolean; at: string | null; checks: Array<{ id: string; state: string; detail: string }> } | null;
+  heals: Array<{ key: string; tc: string; service: string; at: string | null; ok: boolean }>;
+  quarantined: Array<{ key: string; tcs: string[] }>;
+  flakyQuarantine: boolean;
+}
 export interface DuetClaimView { id: string; ticketKey: string | null; text: string; evidenceRef: string | null; verified: boolean; critic: string | null; at: string }
 export interface DuetFeedView { id: string; kind: string; ticketKey: string | null; result: string; at: string; undoable: boolean }
 export interface DuetActionView { id: string; at: string; source: string; saw: string; did: string; result: string; ticketKey: string | null }
@@ -1151,6 +1231,41 @@ export const duetService = {
     });
   },
 
+  async qaControl(): Promise<DuetQaControlView> {
+    const flakyQuarantine = dockMode() === 'workspace' ? (await readSettings()).flakyQuarantine : true;
+    if (dockMode() !== 'workspace') return { active: null, queue: [], preflight: null, heals: [], quarantined: [], flakyQuarantine };
+    if (!scanMemo || Date.now() - scanMemo.at > QA_SCAN_TTL_MS) scanMemo = { at: Date.now(), value: qaControlScan(qaDir()) };
+    const scan = scanMemo.value;
+    const jobs = await conductorStore.listJobs({ kind: 'qa', states: ['queued', 'held'], limit: 50 });
+    const queue = jobs.map((job) => ({ job, first: payloadOf(job.payload).first === true })).sort((a, b) => Number(b.first) - Number(a.first) || a.job.createdAt.getTime() - b.job.createdAt.getTime());
+    const shown = scan.active ?? scan.latest;
+    return {
+      active: scan.active ? { key: scan.active.key, runId: scan.active.runId, done: scan.active.tcs.filter((tc) => tc.state !== 'pending' && tc.state !== 'running').length, total: scan.active.tcs.length, startedAt: scan.active.startedAt } : null,
+      queue: queue.map(({ job, first }, index) => ({ jobId: job.id, key: job.ticketKey ?? '', state: job.state, position: index + 1, first, holdReason: job.holdReason })),
+      preflight: shown?.preflight ? { key: shown.key, runId: shown.runId, ...shown.preflight } : null,
+      heals: (shown?.heals ?? []).map((heal) => ({ key: shown!.key, ...heal })),
+      quarantined: flakyQuarantine ? scan.quarantined : [],
+      flakyQuarantine,
+    };
+  },
+
+  async qaStop(key: string): Promise<{ ok: boolean; reason: string }> {
+    requireWorkspace();
+    const stopped = await stopWork(key.toUpperCase(), 'qa', { anyOrigin: true });
+    if (!stopped.ok) throw new OrchestratorInputError(stopped.reason);
+    return stopped;
+  },
+
+  async qaPrioritize(key: string): Promise<{ ok: boolean; reason: string }> {
+    requireWorkspace();
+    const [job] = await conductorStore.listJobs({ kind: 'qa', ticketKey: key.toUpperCase(), states: ['queued', 'held'], limit: 1 });
+    if (!job) throw new OrchestratorInputError(`No QA job of ${key.toUpperCase()} waits in the queue`);
+    const payload = payloadOf(job.payload);
+    if (payload.first === true) throw new OrchestratorInputError('That QA job is already first');
+    if (!(await conductor.prioritizeQa(job.ticketKey ?? key))) throw new OrchestratorInputError('The QA job could not be moved');
+    return { ok: true, reason: 'moved first' };
+  },
+
   async ownsTicket(key: string): Promise<boolean> {
     if (dockMode() !== 'workspace') return false;
     return (await myTickets()).some((ticket) => String(ticket.key).toUpperCase() === key.toUpperCase());
@@ -1213,7 +1328,7 @@ export const duetService = {
     const fields = input && typeof input === 'object' ? input as Record<string, unknown> : {};
     const current = await readSettings();
     const settings = validateDuetSettings(input && typeof input === 'object'
-      ? { ...fields, idleMinutes: fields.idleMinutes ?? current.idleMinutes, handsOff: fields.handsOff ?? current.handsOff, autoRfpAfterProof: fields.autoRfpAfterProof ?? current.autoRfpAfterProof, retryBrake: fields.retryBrake ?? current.retryBrake, duetMcp: fields.duetMcp ?? current.duetMcp, claimCritic: fields.claimCritic ?? current.claimCritic, delegationCheck: fields.delegationCheck ?? current.delegationCheck, criticModel: fields.criticModel ?? current.criticModel, fsm: fields.fsm ?? current.fsm, reconcile: fields.reconcile ?? current.reconcile, reconcileWeekends: fields.reconcileWeekends ?? current.reconcileWeekends, reliableEvents: fields.reliableEvents ?? current.reliableEvents, turnCap: fields.turnCap ?? current.turnCap }
+      ? { ...fields, idleMinutes: fields.idleMinutes ?? current.idleMinutes, handsOff: fields.handsOff ?? current.handsOff, autoRfpAfterProof: fields.autoRfpAfterProof ?? current.autoRfpAfterProof, retryBrake: fields.retryBrake ?? current.retryBrake, flakyQuarantine: fields.flakyQuarantine ?? current.flakyQuarantine, duetMcp: fields.duetMcp ?? current.duetMcp, claimCritic: fields.claimCritic ?? current.claimCritic, delegationCheck: fields.delegationCheck ?? current.delegationCheck, criticModel: fields.criticModel ?? current.criticModel, fsm: fields.fsm ?? current.fsm, reconcile: fields.reconcile ?? current.reconcile, reconcileWeekends: fields.reconcileWeekends ?? current.reconcileWeekends, reliableEvents: fields.reliableEvents ?? current.reliableEvents, turnCap: fields.turnCap ?? current.turnCap, stopOps: fields.stopOps ?? current.stopOps, clearQaLabels: fields.clearQaLabels ?? current.clearQaLabels, qaPriority: fields.qaPriority ?? current.qaPriority, shellOps: fields.shellOps ?? current.shellOps, limitResume: fields.limitResume ?? current.limitResume, quotaPlanner: fields.quotaPlanner ?? current.quotaPlanner, qaAutoHeal: fields.qaAutoHeal ?? current.qaAutoHeal }
       : input);
     await storage.upsertSetting(DUET_SETTINGS_KEY, JSON.stringify(settings), 'Duet: model, effort, push and Discord DM');
     return settings;

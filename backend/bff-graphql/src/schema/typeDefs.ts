@@ -2397,6 +2397,64 @@ export const typeDefs = gql`
     quotaUsed: Int
   }
 
+  type DuetQaActive {
+    key: String!
+    runId: String!
+    done: Int!
+    total: Int!
+    startedAt: String
+  }
+
+  type DuetQaQueued {
+    jobId: String!
+    key: String!
+    state: String!
+    position: Int!
+    first: Boolean!
+    holdReason: String
+  }
+
+  type DuetQaCheck {
+    id: String!
+    state: String!
+    detail: String!
+  }
+
+  type DuetQaPreflight {
+    key: String!
+    runId: String!
+    ok: Boolean!
+    at: String
+    checks: [DuetQaCheck!]!
+  }
+
+  type DuetQaHeal {
+    key: String!
+    tc: String!
+    service: String!
+    at: String
+    ok: Boolean!
+  }
+
+  type DuetQaQuarantine {
+    key: String!
+    tcs: [String!]!
+  }
+
+  type DuetQaControl {
+    active: DuetQaActive
+    queue: [DuetQaQueued!]!
+    preflight: DuetQaPreflight
+    heals: [DuetQaHeal!]!
+    quarantined: [DuetQaQuarantine!]!
+    flakyQuarantine: Boolean!
+  }
+
+  type DuetQaResult {
+    ok: Boolean!
+    reason: String!
+  }
+
   type DuetPipelineTicket {
     key: String!
     title: String
@@ -2510,6 +2568,10 @@ export const typeDefs = gql`
     autoRfpAfterProof: Boolean!
     "No QA rerun when the last two runs gave the same verdict and counts on the same commit."
     retryBrake: Boolean!
+    "A failed TC that also passed on the same commit is quarantined as flaky: no code-bug triage, one proof rerun."
+    flakyQuarantine: Boolean!
+    "The local QA run restarts a dead service and reruns a TC that failed on infrastructure (QA_AUTO_HEAL)."
+    qaAutoHeal: Boolean!
     "Duet reads worktree, PR and QA state through the read-only dock-duet MCP and a lean prompt."
     duetMcp: Boolean!
     "A critic checks every claim in a Duet reply against the same read-only tool and strikes or flags what does not match."
@@ -2528,6 +2590,18 @@ export const typeDefs = gql`
     reliableEvents: Boolean!
     "Duet turns allowed per day."
     turnCap: Int!
+    "Duet may stop a running QA job or Task session of your own ticket (never a hands-off or a teammate ticket)."
+    stopOps: Boolean!
+    "Duet may remove the QA-* labels of one of your tickets that is in UAT CHECK, passes the status gate and is deployed, so UAT QA tests it again."
+    clearQaLabels: Boolean!
+    "A QA job Duet marks as first jumps ahead of the other queued jobs."
+    qaPriority: Boolean!
+    "Duet may run the fixed shell allowlist (git fetch and ff-only merge in your worktrees, read-only DOCK database SELECT, gh pr view, stop your own QA runner). Off by default until the security review passes."
+    shellOps: Boolean!
+    "A session that stopped on the Claude usage limit is continued after the reset time in the limit message, at most 3 times."
+    limitResume: Boolean!
+    "When under 20% of the weekly Claude quota is left, Duet skips wakes that carry only routine events."
+    quotaPlanner: Boolean!
     "Minutes without DOCK activity after which the work session ends and Duet writes the recap."
     idleMinutes: Int!
     "Ticket keys Duet never acts on: no op, no session, no GUESS."
@@ -2591,6 +2665,8 @@ export const typeDefs = gql`
     mergeDocsSync: Boolean
     autoRfpAfterProof: Boolean
     retryBrake: Boolean
+    flakyQuarantine: Boolean
+    qaAutoHeal: Boolean
     duetMcp: Boolean
     claimCritic: Boolean
     delegationCheck: Boolean
@@ -2600,6 +2676,12 @@ export const typeDefs = gql`
     reconcileWeekends: Boolean
     reliableEvents: Boolean
     turnCap: Int
+    stopOps: Boolean
+    clearQaLabels: Boolean
+    qaPriority: Boolean
+    shellOps: Boolean
+    limitResume: Boolean
+    quotaPlanner: Boolean
     idleMinutes: Int
     handsOff: [String!]
   }
@@ -3688,6 +3770,8 @@ export const typeDefs = gql`
     duetPipeline: [DuetPipelineTicket!]!
     "The dossier of an own ticket; any other ticket is refused."
     duetDossier(key: String!): DuetDossier!
+    "The local QA run, queue, preflight, auto-heals and quarantined flaky TCs; reads files and the job table only."
+    duetQaControl: DuetQaControl!
     duetClaims(key: String): [DuetClaim!]!
     "What Duet did on its own, newest first."
     duetFeed(limit: Int): [DuetFeedItem!]!
@@ -3942,5 +4026,9 @@ export const typeDefs = gql`
     setDuetDaily(input: DuetDailyInput!): DuetDaily!
     holdDuetStart(ticketKey: String!): DuetStartDecision
     askDuetStartAgain(ticketKey: String!): DuetStartDecision
+    "Stops the QA run and queued QA jobs of an own ticket."
+    duetQaStop(key: String!): DuetQaResult!
+    "Moves the queued QA job of an own ticket to the front of the QA queue."
+    duetQaPrioritize(key: String!): DuetQaResult!
   }
 `;

@@ -17,6 +17,9 @@ export interface DuetFacade {
   claims(key?: string | null): Promise<unknown[]>;
   feed(limit?: number | null): Promise<unknown[]>;
   health(): Promise<unknown>;
+  qaControl(): Promise<unknown>;
+  qaStop(key: string): Promise<unknown>;
+  qaPrioritize(key: string): Promise<unknown>;
   activity(kind: string): Promise<boolean>;
   start(): Promise<unknown>;
   setPaused(paused: boolean): Promise<unknown>;
@@ -99,6 +102,7 @@ export function createDuetResolvers(deps: DuetResolverDeps) {
       }),
       duetClaims: async (_: unknown, { key }: { key?: string | null }) => (workspace() ? deps.duet().claims(key ?? null).catch(inputError) : []),
       duetFeed: async (_: unknown, { limit }: { limit?: number | null }) => (workspace() ? deps.duet().feed(limit ?? null).catch(inputError) : []),
+      duetQaControl: async () => (workspace() ? deps.duet().qaControl().catch(inputError) : { active: null, queue: [], preflight: null, heals: [], quarantined: [], flakyQuarantine: true }),
       duetHealth: async () => (workspace() ? deps.duet().health().catch(inputError) : { ok: false, problems: [DUET_WORKSPACE_ONLY] }),
       conductorStatus: async () => run(() => deps.conductor().status()),
       duetDaily: async () => run(() => deps.duet().daily()),
@@ -121,6 +125,14 @@ export function createDuetResolvers(deps: DuetResolverDeps) {
       setPlanItemState: async (_: unknown, { id, state }: { id: string; state: string }) => run(() => deps.duet().setPlanItemState(id, state)),
       setConductorLimits: async (_: unknown, { input }: { input: unknown }) => run(() => deps.conductor().setLimits(input)),
       setDuetDaily: async (_: unknown, { input }: { input: unknown }) => run(() => deps.duet().setDaily(input)),
+      duetQaStop: async (_: unknown, { key }: { key: string }) => run(async () => {
+        if (!(await deps.duet().ownsTicket(key))) throw new OrchestratorInputError('Unknown ticket');
+        return deps.duet().qaStop(key);
+      }),
+      duetQaPrioritize: async (_: unknown, { key }: { key: string }) => run(async () => {
+        if (!(await deps.duet().ownsTicket(key))) throw new OrchestratorInputError('Unknown ticket');
+        return deps.duet().qaPrioritize(key);
+      }),
       holdDuetStart: async (_: unknown, { ticketKey }: { ticketKey: string }) => run(() => deps.duet().holdStart(ticketKey)),
       askDuetStartAgain: async (_: unknown, { ticketKey }: { ticketKey: string }) => run(() => deps.duet().askStartAgain(ticketKey)),
     },

@@ -18,6 +18,7 @@ const NEGATION = /\b(belum|tidak|bukan|gak|nggak|enggak|not|no|isn't)\b/i;
 const AFTER_MERGE = /\b(?:setelah|sesudah)\s+(?:di)?merge\b|\bafter (?:the )?merge\b/i;
 const MERGED_WORD = /\b(merged|sudah (?:di)?merge|udah (?:di)?merge)\b/i;
 const CI_GREEN = /\bci\b[^.\n]{0,12}\b(hijau|green|passing|lolos)\b|\b(hijau|green)\b[^.\n]{0,12}\bci\b/i;
+const WHOLE_LIST = /\b(all|semua|seluruh|both|keduanya)\b/i;
 const CI_RED = /\bci\b[^.\n]{0,12}\b(merah|red|failing|gagal)\b|\b(merah|red)\b[^.\n]{0,12}\bci\b/i;
 const UP_TO_DATE = /\b(sudah|udah|berisi|contains?|up to date|terbaru|latest)\b[^.\n]{0,30}\b(develop|merge|terbaru|latest)\b|\bsudah (?:di )?develop\b/i;
 const JOB_STATE: Array<[string, RegExp]> = [['running', /\b(running|berjalan)\b/i], ['queued', /\b(queued|antre|antri|diantre)\b/i], ['held', /\b(held|ditahan)\b/i], ['failed', /\b(failed|gagal)\b/i], ['done', /\b(done|selesai|beres)\b/i]];
@@ -167,8 +168,22 @@ function compareClause(tool: ClaimTool, claim: string, value: unknown): Check {
   }
 }
 
+const carrySide = (clauses: string[]): string[] => {
+  let tag = '';
+  return clauses.map((clause) => {
+    const named = [/\b(?:BE|FE)\b/.exec(clause)?.[0], /#\d+/.exec(clause)?.[0]].filter(Boolean);
+    if (named.length) {
+      tag = named.join(' ');
+      return clause;
+    }
+    const status = has(clause, MERGED_WORD) || has(clause, CI_GREEN) || has(clause, CI_RED);
+    return tag && status && !WHOLE_LIST.test(clause) ? `${tag} ${clause.trim()}` : clause;
+  });
+};
+
 export function compareClaim(tool: ClaimTool, claim: string, value: unknown): Check {
-  const checks = claim.split(/[,;]/).filter((clause) => clause.trim()).map((clause) => compareClause(tool, clause, value));
+  const clauses = claim.split(/[,;]/).filter((clause) => clause.trim());
+  const checks = (tool === 'dock_pr' ? carrySide(clauses) : clauses).map((clause) => compareClause(tool, clause, value));
   return checks.find((check) => check.status === 'mismatch') ?? checks.find((check) => check.status === 'match') ?? unknown;
 }
 

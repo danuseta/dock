@@ -92,7 +92,7 @@ export function mergeOrder(tickets: MergeTicket[]): MergeStep[] {
 }
 
 export interface BugTicket { key: string; why: string; kind: 'Fix UAT' | 'Fix'; signal: string }
-export interface QaLite { runId: string; verdict: string | null; state: string; smoke: boolean; failed: number }
+export interface QaLite { runId: string; verdict: string | null; state: string; smoke: boolean; failed: number; partial?: boolean }
 
 export function buggedTickets(tickets: Array<{ key: string; status: string | null }>, qa: Record<string, QaLite | null>, impactHits: Array<{ key: string; by: string }> = [], qaComments: Array<{ key: string; id: string }> = []): BugTicket[] {
   const out = new Map<string, BugTicket>();
@@ -103,7 +103,7 @@ export function buggedTickets(tickets: Array<{ key: string; status: string | nul
     if (!out.has(comment.key)) out.set(comment.key, { key: comment.key, why: 'QA comment on Jira', kind: 'Fix UAT', signal: `qa-comment:${comment.id}` });
   }
   for (const [key, run] of Object.entries(qa)) {
-    if (!run || run.smoke || run.state !== 'done' || out.has(key)) continue;
+    if (!run || run.smoke || run.partial || run.state !== 'done' || out.has(key)) continue;
     if (run.verdict === 'REVISION') out.set(key, { key, why: `local QA run ${run.runId} is REVISION (${run.failed} failed)`, kind: 'Fix', signal: `qa:${run.runId}` });
   }
   for (const hit of impactHits) {
@@ -323,6 +323,8 @@ export function lateWaits(board: BoardTicket[], now: Date, deadline: string | nu
   });
 }
 
+export const MIN_TOUCH_FILES = 5;
+
 export type RevisionCause = 'code-bug' | 'spec-wrong' | 'environment' | 'stale' | 'unknown';
 export interface RevisionEvidence {
   /** Local QA run counts and the failed or blocked TCs with their AC numbers and notes. */
@@ -333,8 +335,11 @@ export interface RevisionEvidence {
   comment?: string | null;
   error?: string | null;
   stale?: string | null;
+  logSignals?: string[];
+  flaky?: string[];
+  touch?: { files: number; hits: Record<string, number> } | null;
 }
-export interface Triage { cause: RevisionCause; evidence: string }
+export interface Triage { cause: RevisionCause; evidence: string; reasons?: string[] }
 
 export const QA_RESULT_START = /^\W{0,8}(@\S+\s+)?Hasil QA\b/i;
 
@@ -344,8 +349,13 @@ const ENV_TEXT = /ECONNREFUSED|ETIMEDOUT|timed? ?out|executor|\b50[234]\b|networ
 
 /** Sorts a REVISION into a code bug, a wrong spec or the environment, quoting the evidence; only a code bug opens a fix session. */
 export function classifyRevision(input: RevisionEvidence): Triage {
-  if (input.stale) return { cause: 'stale', evidence: `${input.stale}; rerun QA on current develop` };
-  if (input.error) return { cause: 'environment', evidence: `run ${input.run?.runId ?? ''} infrastructure error: ${input.error.slice(0, 160)}` };
+  const triage = classify(input);
+  return { ...triage, reasons: triage.reasons ?? [triage.evidence] };
+}
+
+function classify(input: RevisionEvidence): Triage {
+  if (input.stale) return { cause: 'stale', evidence: `${input.stale}; rerun QA on current develop`, reasons: [input.stale, 'the run did not test the latest merge'] };
+  if (input.error) return { cause: 'environment', evidence: `run ${input.run?.runId ?? ''} infrastructure error: ${input.error.slice(0, 160)}`, reasons: [`the run ended with an infrastructure error: ${input.error.slice(0, 160)}`] };
   if (input.comment !== undefined && input.comment !== null) {
     const text = input.comment.replace(/\s+/g, ' ').trim();
     if (text && !QA_RESULT_START.test(text)) return { cause: 'unknown', evidence: 'the comment is not a QA result' };
@@ -357,14 +367,21 @@ export function classifyRevision(input: RevisionEvidence): Triage {
   const bad = run.tcs.filter((tc) => tc.state === 'failed' || tc.state === 'blocked');
   const failed = bad.filter((tc) => tc.state === 'failed');
   const where = `run ${run.runId}`;
+  const quarantined = failed.length ? failed.filter((tc) => input.flaky?.includes(tc.id)) : [];
+  if (failed.length && quarantined.length === failed.length) return { cause: 'environment', evidence: `${where}: flaky, quarantined: ${quarantined.map((tc) => tc.id).join(', ')}`, reasons: [`every failed TC is flaky: ${quarantined.map((tc) => tc.id).join(', ')}`, 'one proof rerun decides it'] };
   if (run.failed === 0 && run.blocked > 0) return { cause: 'environment', evidence: `${where}: 0 failed, ${run.blocked} blocked (${bad.map((tc) => `${tc.id}${tc.note ? `: ${tc.note.slice(0, 60)}` : ''}`).join('; ').slice(0, 200)})` };
   if (failed.length && failed.every((tc) => ENV_TEXT.test(tc.note ?? ''))) return { cause: 'environment', evidence: `${where}: ${failed.map((tc) => `${tc.id}: ${(tc.note ?? '').slice(0, 60)}`).join('; ').slice(0, 200)}` };
+  const signals = input.logSignals ?? [];
+  if (failed.length && signals.length) return { cause: 'environment', evidence: `${where}: log shows ${signals[0]}`.slice(0, 220), reasons: [`the run log has infrastructure lines: ${signals.join(' | ')}`.slice(0, 300)] };
   const acCount = input.acCount ?? null;
   const outside = failed.filter((tc) => !tc.ac.length || (acCount !== null && tc.ac.every((n) => n < 1 || n > acCount)));
   if (failed.length && outside.length === failed.length) return { cause: 'spec-wrong', evidence: `${where}: ${outside.map((tc) => tc.id).join(', ')} test${outside.length === 1 ? 's' : ''} no AC of the ticket${acCount !== null ? ` (AC-1..AC-${acCount})` : ''}` };
+  const hits = input.touch?.hits ?? {};
+  const untouched = failed.filter((tc) => hits[tc.id] === 0);
+  if (input.touch && input.touch.files >= MIN_TOUCH_FILES && failed.length && untouched.length === failed.length) return { cause: 'spec-wrong', evidence: `${where}: ${untouched.map((tc) => tc.id).join(', ')} touch none of the ${input.touch.files} files the pull requests changed`, reasons: [`no word of ${untouched.map((tc) => tc.id).join(', ')} matches a changed file (${input.touch.files} files)`] };
   if (failed.length) {
     const inside = failed.filter((tc) => !outside.includes(tc));
-    return { cause: 'code-bug', evidence: `${where}: ${inside.map((tc) => `${tc.id} (AC-${tc.ac.join('/AC-')})${tc.note ? ` ${tc.note.slice(0, 60)}` : ''}`).join('; ').slice(0, 220)}` };
+    return { cause: 'code-bug', evidence: `${where}: ${inside.map((tc) => `${tc.id} (AC-${tc.ac.join('/AC-')})${tc.note ? ` ${tc.note.slice(0, 60)}` : ''}`).join('; ').slice(0, 220)}`, reasons: [`${inside.length} failed TC${inside.length === 1 ? ' maps' : 's map'} to AC of the ticket`, ...(input.touch && failed.some((tc) => (hits[tc.id] ?? 0) > 0) ? ['a failed TC touches a changed file'] : []), ...(input.logSignals ? ['no infrastructure line in the run log'] : []), ...(input.flaky ? [failed.some((tc) => input.flaky?.includes(tc.id)) ? `not every failed TC is flaky (${failed.filter((tc) => input.flaky?.includes(tc.id)).map((tc) => tc.id).join(', ')} is)` : 'no failed TC is flaky'] : [])] };
   }
   return { cause: 'unknown', evidence: `${where}: ${run.failed} failed but no failed TC in the run summary` };
 }

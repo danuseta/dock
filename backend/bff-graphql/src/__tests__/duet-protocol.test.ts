@@ -6,9 +6,10 @@ const block = (data: unknown) => `Thinking done.\n\n\`\`\`duet\n${JSON.stringify
 const PR = 'https://github.com/o/ms-admin-cf-backend/pull/1348';
 
 describe('duet protocol', () => {
-  it('has no settings, review or shell op', () => {
-    for (const type of DUET_OP_TYPES) assert.doesNotMatch(type, /setting|review|shell|bash|exec/);
-    for (const type of ['settings', 'set-settings', 'review', 'shell', 'bash']) {
+  it('has no settings, review, bash or exec op; shell is an op that runs only with the shellOps setting on', () => {
+    for (const type of DUET_OP_TYPES) assert.doesNotMatch(type, /setting|review|bash|exec/);
+    assert.ok(DUET_OP_TYPES.includes('shell'));
+    for (const type of ['settings', 'set-settings', 'review', 'bash']) {
       const checked = validateOp({ type, ticketKey: 'QRD-1' });
       assert.equal(checked.ok, false);
       assert.equal(!checked.ok && checked.error, `Refused op ${type}`);

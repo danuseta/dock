@@ -10,6 +10,8 @@ import { orchestratorService } from './orchestrator';
 import { orchestratorCron } from './orchestrator-cron-live';
 import { chatService } from './chat';
 import { QA_PASS } from './conductor-gates';
+import { partialMissing } from './qa-run-extras';
+import { DUET_SETTINGS_KEY, readDuetSettings } from './duet-settings';
 import { conductor, conductorActive, useQaRuns } from './conductor-live';
 import { RETENTION_DEFAULTS, retentionPlan } from './qa-video-retention';
 import { workspaceResources } from './workspace-resources-live';
@@ -103,7 +105,7 @@ export function finishedQaRuns(key: string, count: number): Array<{ run: QaRun; 
   const out: Array<{ run: QaRun; commit: string | null }> = [];
   for (const runId of names) {
     const run = readRun(dir, runId);
-    if (!run || run.state !== 'done' || run.smoke) continue;
+    if (!run || run.state !== 'done' || run.smoke || partialMissing(key, runId) > 0) continue;
     const heads = qaTestedHeads(key, runId);
     out.push({ run, commit: heads.be || heads.fe ? `${heads.be ?? '-'}:${heads.fe ?? '-'}` : null });
     if (out.length >= count) break;
@@ -261,7 +263,7 @@ async function pruneOldRunVideos(keys: string[]): Promise<number> {
     try {
       return fs.readdirSync(dir).filter((name) => RUN_ID.test(name)).map((runId) => {
         const run = readRun(dir, runId);
-        return { key, runId, pass: !!run && run.state === 'done' && !run.smoke && run.verdict === QA_PASS };
+        return { key, runId, pass: !!run && run.state === 'done' && !run.smoke && run.verdict === QA_PASS && partialMissing(key, runId) === 0 };
       });
     } catch { return []; }
   });
@@ -317,6 +319,7 @@ export const qaAuto = new QaAuto({
     if (slot !== null && slot > 1) void qaPruneVideos().catch(() => 0);
     return slot;
   },
+  autoHeal: async () => readDuetSettings((await storage.getSettingValues([DUET_SETTINGS_KEY])).find((row) => row.key === DUET_SETTINGS_KEY)?.value ?? null).qaAutoHeal,
   queuedKeys: async () => (await storage.listCache(CACHE).catch(() => []))
     .map((entry) => ({ key: entry.key, trigger: readTrigger(entry.value) }))
     .filter((item) => isTicketKey(item.key) && item.trigger?.queued && !item.trigger.sessionId)

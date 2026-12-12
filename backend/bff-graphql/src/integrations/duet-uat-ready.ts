@@ -2,6 +2,7 @@ import { parsePull, passesForUatCheck, wibStamp } from './conductor-gates';
 import type { DuetSayAction } from './duet-protocol';
 import { samePath } from './impact-check';
 import type { QaRun } from './qa-local';
+import { partialMissing } from './qa-run-extras';
 
 export interface MergedPull { url: string; number: number; repo: string; mergedAt: string }
 
@@ -22,6 +23,7 @@ export interface UatReadyDeps {
   changedFiles(url: string): Promise<string[] | null>;
   finishedRuns?(key: string, count: number): FinishedRun[];
   retryBrake?(): Promise<boolean>;
+  partialRun?(key: string, runId: string): number;
 }
 
 export interface FinishedRun { run: QaRun; commit: string | null }
@@ -78,6 +80,8 @@ export class UatReady {
     if (RUNNING.has(run.state)) return notReady(`QA run ${when} is still running`);
     if (run.state === 'failed') return notReady(`QA run ${when} was cut off: ${run.error ?? 'no status line'}`);
     if (run.smoke) return notReady(`QA run ${when} is a smoke run`);
+    const missing = (this.deps.partialRun ?? partialMissing)(key, run.runId);
+    if (missing) return notReady(`partial run: ${missing} TC without a spec (QA run ${when})`);
     if (!run.verdict) return notReady(`QA run ${when} was cut off: no status line`);
     if (run.verdict === 'REVISION') return notReady(`REVISION ${run.failed}/${total(run)} failed (QA run ${when})`);
     if (!passesForUatCheck(run)) return notReady(`${run.verdict}: ${reasonOf(run)} (QA run ${when})`);

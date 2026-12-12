@@ -5,9 +5,10 @@ import { dockMode } from '../mode';
 import { StorageService } from '../storage/service';
 import { chatService } from './chat';
 import { Conductor, type ConductorCapacity, type MachineSample, type SessionLite, type StoredJob, cpuGate, machineSample, resumePrompt, serviceEvent, staleApproval } from './conductor';
-import { ConductorGates, pastUatMerged, qaResultLabels } from './conductor-gates';
+import { ConductorGates, labelsToClear, pastUatMerged, qaResultLabels } from './conductor-gates';
 import { LIMITS_KEY, readLimits, type ConductorLimits } from './conductor-limits';
 import { conductorStore, duetActive } from './conductor-store';
+import { DUET_SETTINGS_KEY, readDuetSettings } from './duet-settings';
 import { deployGateFor } from './deploy-gate-live';
 import { isUatFixPost } from './broadcast';
 import { threadService } from './discord-threads';
@@ -221,6 +222,7 @@ export const conductor = new Conductor({
   },
   stopSession: (sessionId) => chatService.stopTurn(sessionId),
   stopQaRunner: (key, since) => stopRunner(key, since),
+  limitResume: async () => readDuetSettings((await storage.getSettingValues([DUET_SETTINGS_KEY]))[0]?.value).limitResume,
   liveQaRunners: () => liveRunners(),
   store: conductorStore,
   gates: conductorGates,
@@ -233,6 +235,24 @@ orchestratorCron.duetActive = conductorActive;
 export const capacity = (): Promise<ConductorCapacity> => conductor.capacity();
 /** For Duet's Undo: drops a queued or held job, or stops the session a started job opened. */
 export const cancelJob = (jobId: string): Promise<boolean> => conductor.cancel(jobId);
+export const stopWork = (key: string, what: 'qa' | 'task', options?: { anyOrigin?: boolean }) => conductor.stopWork(key, what, options);
+const clearedRuns = new Set<string>();
+export async function clearQaLabels(key: string): Promise<{ ok: boolean; reason: string }> {
+  const gate = await conductorGates.statusGate(key, 'UAT CHECK', true);
+  if (!gate.ok) return { ok: false, reason: gate.reason ?? 'the status gate does not pass' };
+  const run = qaRuns(key);
+  const started = Date.parse(run?.startedAt ?? '');
+  if (!run || !Number.isFinite(started)) return { ok: false, reason: `${key} has no QA run with a start time` };
+  const once = `${key}:${run.runId}`;
+  if (clearedRuns.has(once)) return { ok: false, reason: `the QA labels of ${key} were already cleared for run ${run.runId}` };
+  const addedAt = await jira.labelAddedTimes(key);
+  const labels = labelsToClear(await jira.labelsNow(key), addedAt, started);
+  if (!labels.length) return { ok: false, reason: `${key} has no QA-* label from before run ${run.runId}` };
+  await jira.removeLabels(key, labels);
+  clearedRuns.add(once);
+  await orchestratorService.recordEvent(key, 'JIRA', `Removed ${labels.join(', ')} so UAT QA tests it again`).catch(() => undefined);
+  return { ok: true, reason: `removed ${labels.join(', ')}` };
+}
 
 const payloadOf = (job: StoredJob): Record<string, unknown> => {
   try {
@@ -242,12 +262,22 @@ const payloadOf = (job: StoredJob): Record<string, unknown> => {
     return {};
   }
 };
+const DOCK_PROMPTS_MAX = 200;
+const dockPrompts = new Map<string, string[]>();
+const rememberDockPrompt = (sessionId: string, text: string) => {
+  const list = [...(dockPrompts.get(sessionId) ?? []), text.trim()].slice(-5);
+  dockPrompts.delete(sessionId);
+  dockPrompts.set(sessionId, list);
+  if (dockPrompts.size > DOCK_PROMPTS_MAX) dockPrompts.delete(dockPrompts.keys().next().value as string);
+};
+export const sentByDock = (sessionId: string, text: string) => (dockPrompts.get(sessionId) ?? []).includes(text.trim());
 const strings = (value: unknown) => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []);
 
 conductor.register('task', async (job) => {
   const prompt = payloadOf(job).prompt;
   if (!job.ticketKey || typeof prompt !== 'string' || !prompt.trim()) return { ok: false, result: 'a task needs a ticket and a prompt' };
   const sent = await orchestratorCron.taskMessage(job.ticketKey, prompt);
+  rememberDockPrompt(sent.sessionId, prompt);
   return { ok: true, result: sent.opened ? 'opened a Task session' : 'sent to the Task session', sessionId: sent.sessionId };
 });
 
@@ -265,6 +295,7 @@ conductor.register('resume', async (job) => {
   if (!sessionId) return { ok: false, result: 'no session to resume' };
   if (typeof payload.title === 'string' && /^Task-/.test(payload.title) && job.ticketKey) {
     const sent = await orchestratorCron.taskMessage(job.ticketKey, prompt);
+    rememberDockPrompt(sent.sessionId, prompt);
     return { ok: true, result: 'resumed the Task session', sessionId: sent.sessionId };
   }
   await chatService.sendMessage(sessionId, prompt, await orchestratorService.machines(), { cronSlot: false, mode: 'queue' });

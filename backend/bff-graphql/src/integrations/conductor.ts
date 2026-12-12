@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DEFAULT_LIMITS, limitsText, validateLimits, type ConductorLimits } from './conductor-limits';
 import type { ConductorGates } from './conductor-gates';
+import { MAX_LIMIT_RESUMES, isUsageLimit, limitResetAt } from './duet-budget';
 
 export type JobKind = 'task' | 'build' | 'qa' | 'resume' | 'merge' | 'status' | 'jira-comment' | 'discord-post' | 'guess' | 'notify' | 'docs-merge';
 export type JobWeight = 'heavy' | 'qa' | 'light';
@@ -28,7 +29,7 @@ export interface StoredJob {
   finishedAt: Date | null;
 }
 
-export type JobPatch = Partial<Pick<StoredJob, 'state' | 'holdReason' | 'slot' | 'sessionId' | 'attempts' | 'result' | 'startedAt' | 'finishedAt' | 'dedupKey'>>;
+export type JobPatch = Partial<Pick<StoredJob, 'state' | 'holdReason' | 'slot' | 'sessionId' | 'attempts' | 'result' | 'startedAt' | 'finishedAt' | 'dedupKey' | 'payload'>>;
 
 export interface JobQuery { states?: string[]; weights?: string[]; kind?: string; ticketKey?: string; sessionId?: string; dedupKey?: string; since?: Date; limit?: number; newestFirst?: boolean }
 
@@ -95,6 +96,7 @@ export interface ConductorDeps {
   /** Stops a session's turn the way the stop action does; cancel uses it for a job whose session already started. */
   stopSession?(sessionId: string): Promise<unknown>;
   stopQaRunner?(key: string, since?: Date): Promise<boolean> | boolean;
+  limitResume?(): Promise<boolean>;
   liveQaRunners?(): string[];
   store: ConductorStore;
   gates: ConductorGates | null;
@@ -120,6 +122,26 @@ const held = (session: SessionLite) => session.status === 'queued' && (session.s
 /** A QA session that holds a sandbox: running, or queued and not itself held by the Conductor. */
 const holdsSandbox = (session: SessionLite) => LIVE(session.status) && !held(session);
 const RESUME_MAX_AGE_MS = 30 * 60 * 1000;
+const LIMIT_RESUME_MAX_AGE_MS = 8 * 24 * 3600_000;
+const relativeReset = (detail: string, from: Date): Date | null => {
+  const match = /\bin (\d{1,3})\s*(hour|hr|h|minute|min|m)s?\b/i.exec(detail);
+  if (!match) return null;
+  const unit = /^h/i.test(match[2]) ? 3600_000 : 60_000;
+  return new Date(from.getTime() + Number(match[1]) * unit + 60_000);
+};
+const payloadOf = (job: Pick<StoredJob, 'payload'>): Record<string, unknown> => {
+  try {
+    const value = JSON.parse(job.payload || '{}');
+    return value && typeof value === 'object' ? value as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
+};
+const jobPriority = (job: StoredJob) => (payloadOf(job).first === true ? 0 : 1);
+const notBefore = (job: StoredJob): Date | null => {
+  const at = typeof payloadOf(job).notBefore === 'string' ? Date.parse(payloadOf(job).notBefore as string) : Number.NaN;
+  return Number.isNaN(at) ? null : new Date(at);
+};
 const WAKE_GAP_MS = 10 * 60 * 1000;
 export const HELD_RETRY_BASE_MS = 60 * 1000;
 const HELD_RETRY_MAX_MS = 30 * 60 * 1000;
@@ -320,12 +342,18 @@ export class Conductor {
       this.deps.store.listJobs({ states: ['queued'], limit: 200 }),
       this.deps.store.listJobs({ states: ['held'], weights: ['heavy', 'qa'], limit: 200 }),
     ]);
-    const jobs = [...queued, ...held].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+    const jobs = [...queued, ...held].sort((a, b) => jobPriority(a) - jobPriority(b) || a.createdAt.getTime() - b.createdAt.getTime());
     const started: Record<'heavy' | 'qa', number> = { heavy: 0, qa: 0 };
     const now = this.deps.now().getTime();
     for (const job of jobs) {
       if (job.state === 'held' && job.weight === 'light') continue;
       if (job.state === 'held' && job.startedAt && now - job.startedAt.getTime() < heldWait(job.attempts)) continue;
+      const wait = notBefore(job);
+      if (wait && wait.getTime() > now) {
+        const waiting = `waiting for the Claude usage limit to reset at ${wait.toISOString()}`;
+        if (job.state !== 'held' || job.holdReason !== waiting) await this.deps.store.updateJob(job.id, { state: 'held', holdReason: waiting });
+        continue;
+      }
       const run = this.executors.get(job.kind);
       if (!run) {
         const reason = `no ${job.kind} runner on this DOCK yet`;
@@ -698,11 +726,14 @@ export class Conductor {
 
   /** Queues one resume for a Task or QA session whose turn DOCK closed in the last 30 min, at most twice per session per WIB day, unless its ticket is closed. */
   async resume(session: SessionLite): Promise<JobResult | null> {
+    if (session.origin !== 'cron') return null;
     const detail = session.statusDetail ?? '';
-    if (session.status !== 'error' || !RESUME_TEXTS.has(detail)) return null;
+    const limited = session.status === 'error' && isUsageLimit(detail) && (!this.deps.limitResume || await this.deps.limitResume().catch(() => true));
+    if (session.status !== 'error' || (!limited && !RESUME_TEXTS.has(detail))) return null;
     const isTask = /^Task-/.test(session.title);
     if (!isTask && !QA_TITLE.test(session.title)) return null;
     if (isTask && !session.ticketKey) return null;
+    if (limited) return this.resumeAfterLimit(session, detail, isTask);
     if (!session.updatedAt || this.deps.now().getTime() - session.updatedAt.getTime() > RESUME_MAX_AGE_MS) return null;
     const today = await this.deps.store.listJobs({ kind: 'resume', sessionId: session.id, since: wibDayStart(this.deps.now()), limit: 10 });
     const closedAt = session.updatedAt ? session.updatedAt.getTime() : 0;
@@ -717,6 +748,60 @@ export class Conductor {
       dedupKey: `resume:${session.id}:${day}:${today.length + 1}`,
       reason: `${session.title}: ${detail}`,
     });
+  }
+
+  private async resumeAfterLimit(session: SessionLite, detail: string, isTask: boolean): Promise<JobResult | null> {
+    const earlier = (await this.deps.store.listJobs({ kind: 'resume', sessionId: session.id, limit: 50 })).filter((job) => payloadOf(job).limit === true);
+    const closedAt = session.updatedAt ? session.updatedAt.getTime() : 0;
+    if (earlier.length >= MAX_LIMIT_RESUMES || earlier.some((job) => job.createdAt.getTime() >= closedAt)) return null;
+    if (session.ticketKey && this.deps.ticketClosed && (await this.deps.ticketClosed(session.ticketKey).catch(() => false))) return null;
+    if (!session.updatedAt || this.deps.now().getTime() - session.updatedAt.getTime() > LIMIT_RESUME_MAX_AGE_MS) return null;
+    const resetAt = relativeReset(detail, session.updatedAt) ?? limitResetAt(detail, session.updatedAt);
+    return this.enqueue({
+      kind: 'resume',
+      ticketKey: session.ticketKey,
+      payload: { sessionId: session.id, title: session.title, detail: 'the Claude usage limit stopped it and has reset', weight: isTask ? 'heavy' : 'qa', limit: true, notBefore: resetAt.toISOString() },
+      dedupKey: `resume:${session.id}:limit:${earlier.length + 1}`,
+      reason: `${session.title}: usage limit, resumes at ${resetAt.toISOString()}`,
+    });
+  }
+
+  async stopWork(key: string, what: 'qa' | 'task', options: { anyOrigin?: boolean } = {}): Promise<{ ok: boolean; reason: string }> {
+    const upper = key.toUpperCase();
+    const stopped: string[] = [];
+    const prefix = what === 'qa' ? QA_TITLE : /^Task-/;
+    const own = (await this.deps.sessions()).filter((session) => (options.anyOrigin === true || session.origin === 'cron') && session.ticketKey?.toUpperCase() === upper && prefix.test(session.title));
+    for (const session of own) {
+      if (!LIVE(session.status) || !this.deps.stopSession) continue;
+      await this.deps.stopSession(session.id);
+      stopped.push(session.title);
+    }
+    const ids = new Set(own.map((session) => session.id));
+    for (const job of await this.deps.store.listJobs({ kind: 'resume', ticketKey: upper, states: ['queued', 'held'], limit: 50 })) {
+      if (ids.has(String(payloadOf(job).sessionId)) && await this.cancel(job.id)) stopped.push(`resume job ${job.id}`);
+    }
+    if (what === 'task') {
+      for (const job of await this.deps.store.listJobs({ kind: 'task', ticketKey: upper, states: ['queued', 'held', 'running'], limit: 20 })) {
+        if (await this.cancel(job.id)) stopped.push(`Task job ${job.id}`);
+      }
+    }
+    if (what === 'qa') {
+      for (const job of await this.deps.store.listJobs({ kind: 'qa', ticketKey: upper, states: ['queued', 'held', 'running'], limit: 20 })) {
+        if (await this.cancel(job.id)) stopped.push(`QA job ${job.id}`);
+      }
+      if (this.deps.stopQaRunner && (await this.deps.stopQaRunner(upper))) stopped.push('QA runner');
+    }
+    if (!stopped.length) return { ok: false, reason: `nothing ${what === 'qa' ? 'QA' : 'Task'} runs for ${upper}` };
+    await this.note({ source: 'Duet', saw: `stop ${what} ${upper}`, did: `Stopped ${what} ${upper}`, result: stopped.join(', '), ticketKey: upper });
+    return { ok: true, reason: stopped.join(', ') };
+  }
+
+  async prioritizeQa(key: string): Promise<boolean> {
+    const [job] = await this.deps.store.listJobs({ kind: 'qa', ticketKey: key.toUpperCase(), states: ['queued', 'held'], limit: 1 });
+    if (!job || payloadOf(job).first === true) return false;
+    await this.deps.store.updateJob(job.id, { payload: JSON.stringify({ ...payloadOf(job), first: true }) });
+    await this.pump();
+    return true;
   }
 
   private async buildView(active: boolean): Promise<ConductorView> {

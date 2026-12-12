@@ -1560,7 +1560,7 @@ export const protectedQueries = [
   'planningSprints', 'sprintDraft', 'sprintDraftVisuals', 'planningChatPrompt', 'sprintPlanSignal', 'planningFlow', 'planningSplitPage', 'previewSprintDraftPublish', 'sprintDrift', 'acIncoming', 'ticketSummary', 'ticketReadiness', 'ticketGrade',
   'checkpoints', 'sousFlow', 'ticketSousFlow', 'mergeGate', 'lightRunStats', 'sousFlowPrompt', 'opsRules', 'sprintStart', 'workspaceResources', 'qaQueue', 'qaQueuePosition', 'worktrees',
   'judgeDays', 'judgeDay', 'judgeWaiting', 'judgeSettings', 'lessons',
-  'duetStatus', 'duetPlan', 'duetMessages', 'duetActions', 'duetEvents', 'duetAgent', 'duetProgress', 'duetScore', 'duetPipeline', 'duetDossier', 'duetClaims', 'duetFeed', 'duetHealth', 'conductorStatus',
+  'duetStatus', 'duetPlan', 'duetMessages', 'duetActions', 'duetEvents', 'duetAgent', 'duetProgress', 'duetScore', 'duetPipeline', 'duetDossier', 'duetClaims', 'duetFeed', 'duetQaControl', 'duetHealth', 'conductorStatus',
   'duetDaily', 'duetAgenda', 'previewDuetAgenda', 'duetStartDecision',
 ] as const;
 export const protectedMutations = [
@@ -1725,6 +1725,8 @@ export const protectedMutations = [
   'setDuetDaily',
   'holdDuetStart',
   'askDuetStartAgain',
+  'duetQaStop',
+  'duetQaPrioritize',
 ] as const;
 
 for (const field of protectedQueries) {

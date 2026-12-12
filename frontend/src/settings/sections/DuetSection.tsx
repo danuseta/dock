@@ -34,11 +34,11 @@ export const DuetSection = () => {
       .catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'The setting was not saved'));
   };
   const settings = agentQuery.data?.duetAgent.settings;
-  const storeSettings = (patch: Partial<Pick<DuetSettings, 'autoRfpAfterProof' | 'retryBrake' | 'duetMcp' | 'fsm' | 'reconcile' | 'reconcileWeekends' | 'reliableEvents' | 'turnCap' | 'claimCritic' | 'delegationCheck'>>) => {
+  const storeSettings = (patch: Partial<Pick<DuetSettings, 'autoRfpAfterProof' | 'retryBrake' | 'flakyQuarantine' | 'qaAutoHeal' | 'duetMcp' | 'fsm' | 'reconcile' | 'reconcileWeekends' | 'reliableEvents' | 'turnCap' | 'stopOps' | 'clearQaLabels' | 'qaPriority' | 'shellOps' | 'limitResume' | 'quotaPlanner' | 'claimCritic' | 'delegationCheck'>>) => {
     if (!settings) return;
     setError(null);
-    const { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, duetMcp, fsm, reconcile, reconcileWeekends, reliableEvents, turnCap, claimCritic, delegationCheck, handsOff } = settings;
-    saveSettings({ variables: { input: { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, duetMcp, fsm, reconcile, reconcileWeekends, reliableEvents, turnCap, claimCritic, delegationCheck, handsOff, ...patch } } })
+    const { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, flakyQuarantine, qaAutoHeal, duetMcp, fsm, reconcile, reconcileWeekends, reliableEvents, turnCap, stopOps, clearQaLabels, qaPriority, shellOps, limitResume, quotaPlanner, claimCritic, delegationCheck, handsOff } = settings;
+    saveSettings({ variables: { input: { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, flakyQuarantine, qaAutoHeal, duetMcp, fsm, reconcile, reconcileWeekends, reliableEvents, turnCap, stopOps, clearQaLabels, qaPriority, shellOps, limitResume, quotaPlanner, claimCritic, delegationCheck, handsOff, ...patch } } })
       .catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'The setting was not saved'));
   };
   const toggleDay = (day: number, on: boolean) => {
@@ -82,6 +82,12 @@ export const DuetSection = () => {
         <SettingRow label="Retry brake" help="On by default. Stops a QA rerun when the last two runs gave the same result on the same commit.">
           <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.retryBrake ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ retryBrake: event.target.checked })} />Do not rerun QA that already gave the same result twice</label>
         </SettingRow>
+        <SettingRow label="Flaky quarantine" help="On by default. A failed TC that also passed on the same commit is flaky: no code-bug triage, Duet reruns QA once as proof and lists the TC as quarantined.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.flakyQuarantine ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ flakyQuarantine: event.target.checked })} />Do not triage flaky TCs as code bugs</label>
+        </SettingRow>
+        <SettingRow label="QA auto-heal" help="On by default. When a local QA run fails on infrastructure (a dead dev server, backend or Redis), the run restarts that service and reruns the TC, at most twice. Off keeps the first failure.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.qaAutoHeal ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ qaAutoHeal: event.target.checked })} />Restart a dead service and rerun the TC</label>
+        </SettingRow>
         <SettingRow label="Read-only MCP" help="On by default. Duet checks worktree, PR and QA state with read-only tools and gets a short prompt once the kit has connected to the tools. Until then, or when off, it keeps the long prompt and no tools.">
           <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.duetMcp ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ duetMcp: event.target.checked })} />Let Duet read DOCK state through MCP tools</label>
         </SettingRow>
@@ -99,6 +105,24 @@ export const DuetSection = () => {
         </SettingRow>
         <SettingRow label="Daily turn limit" help="Duet stops for the day after this many turns (10 to 1000, default 150).">
           <Select aria-label="Daily turn limit" value={String(settings?.turnCap ?? 150)} disabled={!settings || settingsState.loading} onValueChange={(value) => storeSettings({ turnCap: Number(value) })} options={turnCapOptions(settings?.turnCap)} />
+        </SettingRow>
+        <SettingRow label="Stop ops" help="On by default. Duet may stop a running QA job or Task session of your own ticket (never a hands-off or a teammate ticket).">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.stopOps ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ stopOps: event.target.checked })} />Let Duet stop a running QA job or Task session of your own tickets</label>
+        </SettingRow>
+        <SettingRow label="Clear QA labels" help="On by default. Duet may remove the QA-* labels of one of your tickets that is in UAT CHECK, passes the status gate and is deployed, so UAT QA tests it again.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.clearQaLabels ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ clearQaLabels: event.target.checked })} />Let Duet remove QA-* labels from a deployed ticket in UAT CHECK</label>
+        </SettingRow>
+        <SettingRow label="QA priority" help="On by default. A QA job Duet marks as first jumps ahead of the other queued jobs.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.qaPriority ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ qaPriority: event.target.checked })} />Let a first-flagged QA job go ahead of the queue</label>
+        </SettingRow>
+        <SettingRow label="Shell ops" help="Off by default until the security review passes. Duet may run the fixed shell allowlist (git fetch and ff-only merge to the upstream in your worktrees, named job and event queries of your tickets, gh pr view, stop your own QA runner).">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.shellOps ?? false} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ shellOps: event.target.checked })} />Let Duet run the fixed shell allowlist</label>
+        </SettingRow>
+        <SettingRow label="Resume after usage limit" help="On by default. A session that stopped on the Claude usage limit is continued after the reset time in the limit message, at most 3 times.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.limitResume ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ limitResume: event.target.checked })} />Continue a session that hit the Claude limit after the reset</label>
+        </SettingRow>
+        <SettingRow label="Quota planner" help="On by default. When under 20% of the weekly Claude quota is left, Duet skips wakes that carry only routine events.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.quotaPlanner ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ quotaPlanner: event.target.checked })} />Skip routine wakes when under 20% of the weekly quota is left</label>
         </SettingRow>
         <SettingRow label="Claim critic" help="On by default. Every claim in a Duet reply is checked against the same read-only tool: a wrong claim is struck and replaced with the tool's fact, a claim without evidence is marked as not confirmed.">
           <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.claimCritic ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ claimCritic: event.target.checked })} />Check what Duet claims before it is shown</label>
