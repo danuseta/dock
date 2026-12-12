@@ -98,6 +98,13 @@ export interface DuetSettings {
   autoRfpAfterProof: boolean;
   retryBrake: boolean;
   duetMcp: boolean;
+  fsm: boolean;
+  reconcile: boolean;
+  reconcileWeekends: boolean;
+  reliableEvents: boolean;
+  turnCap: number;
+  claimCritic: boolean;
+  delegationCheck: boolean;
   handsOff?: string[];
 }
 
@@ -146,6 +153,23 @@ export interface DuetScoreDay {
   leadTimes: DuetScoreLead[];
   quotaUsed: number | null;
 }
+
+export interface DuetPipelineTicket { key: string; title: string | null; state: string; since: string; reason: string }
+
+export interface DuetDossier {
+  ticketKey: string;
+  triage: { cause: string; evidence: string; at: string } | null;
+  decisions: Array<{ text: string; at: string }>;
+  attempts: Array<{ what: string; at: string; result: string }>;
+  qaRunId: string | null;
+  qaVerdict: string | null;
+  testedHeadBe: string | null;
+  testedHeadFe: string | null;
+}
+
+export interface DuetClaim { id: string; ticketKey: string | null; text: string; evidenceRef: string | null; verified: boolean; critic: string | null; at: string }
+
+export interface DuetFeedItem { id: string; kind: string; ticketKey: string | null; result: string; at: string; undoable: boolean }
 
 export interface DuetAgentInfo {
   slug: string;

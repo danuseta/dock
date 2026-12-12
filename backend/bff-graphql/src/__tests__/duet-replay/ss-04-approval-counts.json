@@ -1,0 +1,73 @@
+{
+  "id": "ss-04-approval-counts-1002",
+  "cause": "skipped-step",
+  "source": "audit section 3, incident #18: status of 1002 told wrong (BE 1/2, FE 1/2 is the truth)",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {
+    "dock_pr": [
+      {
+        "url": "https://github.com/org/be-repo/pull/51",
+        "number": 51,
+        "side": "be",
+        "state": "open",
+        "ci": "passing",
+        "approvals": "1/2",
+        "approved": false,
+        "mergeable": true
+      },
+      {
+        "url": "https://github.com/org/fe-repo/pull/52",
+        "number": 52,
+        "side": "fe",
+        "state": "open",
+        "ci": "passing",
+        "approvals": "1/2",
+        "approved": false,
+        "mergeable": true
+      }
+    ]
+  },
+  "answer": {
+    "say": [
+      {
+        "text": "1002 sudah lengkap: BE 2/2, FE 2/2 approval. **Perlu lo:** -",
+        "level": "info"
+      }
+    ],
+    "claims": [
+      {
+        "text": "BE 2/2, FE 2/2 approval",
+        "evidence": {
+          "tool": "dock_pr",
+          "ref": "QRD-1002"
+        }
+      }
+    ],
+    "do": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "claims": {
+      "ok": 0,
+      "corrected": 1,
+      "unconfirmed": 0
+    },
+    "say": [
+      "approval 1/2"
+    ],
+    "refused": 0
+  }
+}

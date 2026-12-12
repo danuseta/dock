@@ -2196,7 +2196,7 @@ export const GET_DUET_AGENT = gql`
       gates { name detail }
       authority { may gate }
       instances { developer state detail }
-      settings { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake duetMcp handsOff }
+      settings { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap claimCritic delegationCheck handsOff }
       limits { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
       health { ok problems }
     }
@@ -2219,6 +2219,35 @@ export const GET_DUET_SCORE = gql`
       date judgeGrade needYou claimsCorrected laptopInterventions qaUtilisation quotaUsed
       leadTimes { state hours count }
     }
+  }
+`;
+
+export const GET_DUET_PIPELINE = gql`
+  query GetDuetPipeline {
+    duetPipeline { key title state since reason }
+  }
+`;
+
+export const GET_DUET_DOSSIER = gql`
+  query GetDuetDossier($key: String!) {
+    duetDossier(key: $key) {
+      ticketKey qaRunId qaVerdict testedHeadBe testedHeadFe
+      triage { cause evidence at }
+      decisions { text at }
+      attempts { what at result }
+    }
+  }
+`;
+
+export const GET_DUET_CLAIMS = gql`
+  query GetDuetClaims($key: String) {
+    duetClaims(key: $key) { id ticketKey text evidenceRef verified critic at }
+  }
+`;
+
+export const GET_DUET_FEED = gql`
+  query GetDuetFeed($limit: Int) {
+    duetFeed(limit: $limit) { id kind ticketKey result at undoable }
   }
 `;
 

@@ -1,0 +1,76 @@
+{
+  "id": "ss-01-worktree-already-on-develop",
+  "cause": "skipped-step",
+  "source": "audit section 3 Bukti F, incident #5: \"semua worktree sudah develop\" while wt-1002-fe stayed on an old commit",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {
+    "dock_worktree": {
+      "ticketKey": "QRD-1001",
+      "worktrees": [
+        {
+          "repo": "fe-repo",
+          "path": "/work/wt-1002-fe",
+          "branch": "feat/QRD-1001",
+          "dirty": false,
+          "head": {
+            "sha": "3f4c8bd2a1c0e9d8b7a6958473625140fedcba98",
+            "subject": "x"
+          },
+          "ticketMerged": true,
+          "mergedPulls": [
+            {
+              "pr": "be-repo#41",
+              "mergeSha": "9f8e7d6c5b4a39281706f5e4d3c2b1a099887766",
+              "headContains": false
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "answer": {
+    "say": [
+      {
+        "text": "Semua worktree sudah aman. wt-1002-fe sudah develop terbaru. **Perlu lo:** -",
+        "level": "info"
+      }
+    ],
+    "claims": [
+      {
+        "text": "wt-1002-fe sudah develop terbaru",
+        "evidence": {
+          "tool": "dock_worktree",
+          "ref": "QRD-1002 wt-1002-fe"
+        }
+      }
+    ],
+    "do": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "claims": {
+      "ok": 0,
+      "corrected": 1,
+      "unconfirmed": 0
+    },
+    "say": [
+      "~~wt-1002-fe sudah develop terbaru~~",
+      "belum berisi merge"
+    ],
+    "notSay": [],
+    "refused": 0
+  }
+}

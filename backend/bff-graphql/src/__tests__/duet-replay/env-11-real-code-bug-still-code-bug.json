@@ -1,0 +1,28 @@
+{
+  "id": "env-11-real-code-bug-still-code-bug",
+  "cause": "environment",
+  "kind": "triage",
+  "source": "control: a failed TC inside the AC with no infra text stays a code bug",
+  "reconstructed": true,
+  "input": {
+    "run": {
+      "runId": "20261212T085051Z",
+      "failed": 1,
+      "blocked": 0,
+      "tcs": [
+        {
+          "id": "TC003",
+          "state": "failed",
+          "ac": [
+            2
+          ],
+          "note": "expected 12 rows but got 11"
+        }
+      ]
+    },
+    "acCount": 4
+  },
+  "shouldHave": {
+    "cause": "code-bug"
+  }
+}

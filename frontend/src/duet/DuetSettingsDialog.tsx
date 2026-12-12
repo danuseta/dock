@@ -57,7 +57,7 @@ export const DuetSettingsDialog: React.FC<{ open: boolean; agent: DuetAgentInfo 
     setError(null);
     try {
       await saveLimits({ variables: { input: { heavy: Number(draft.heavy), qaSandboxes: Number(draft.qaSandboxes), maxLoad, minFreeRamGb, askBeforeMerge: draft.askBeforeMerge, mergeMethod: agent.limits.mergeMethod } } });
-      await saveSettings({ variables: { input: { model: draft.model, effort: draft.effort, pushNotify: draft.pushNotify, discordDm: draft.discordDm, discordUserId: draft.discordUserId.trim() || null, mergeDocsSync: draft.mergeDocsSync, autoRfpAfterProof: agent.settings.autoRfpAfterProof, retryBrake: agent.settings.retryBrake, duetMcp: agent.settings.duetMcp, handsOff: ticketKeys(draft.handsOff) } }, refetchQueries: [{ query: GET_DUET_AGENT }], awaitRefetchQueries: true });
+      await saveSettings({ variables: { input: { model: draft.model, effort: draft.effort, pushNotify: draft.pushNotify, discordDm: draft.discordDm, discordUserId: draft.discordUserId.trim() || null, mergeDocsSync: draft.mergeDocsSync, autoRfpAfterProof: agent.settings.autoRfpAfterProof, retryBrake: agent.settings.retryBrake, duetMcp: agent.settings.duetMcp, fsm: agent.settings.fsm, reconcile: agent.settings.reconcile, reconcileWeekends: agent.settings.reconcileWeekends, reliableEvents: agent.settings.reliableEvents, turnCap: agent.settings.turnCap, claimCritic: agent.settings.claimCritic, delegationCheck: agent.settings.delegationCheck, handsOff: ticketKeys(draft.handsOff) } }, refetchQueries: [{ query: GET_DUET_AGENT }], awaitRefetchQueries: true });
       onSaved();
       onClose();
     } catch (failure) {

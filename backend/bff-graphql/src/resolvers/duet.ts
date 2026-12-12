@@ -11,6 +11,11 @@ export interface DuetFacade {
   agentInfo(): Promise<unknown>;
   progress(): Promise<unknown>;
   score(days?: number | null): Promise<unknown[]>;
+  pipeline(): Promise<unknown[]>;
+  ownsTicket(key: string): Promise<boolean>;
+  dossier(key: string): Promise<unknown>;
+  claims(key?: string | null): Promise<unknown[]>;
+  feed(limit?: number | null): Promise<unknown[]>;
   health(): Promise<unknown>;
   activity(kind: string): Promise<boolean>;
   start(): Promise<unknown>;
@@ -87,6 +92,13 @@ export function createDuetResolvers(deps: DuetResolverDeps) {
         ? deps.duet().progress().catch(inputError)
         : { date: today(), sprint: null, deadline: null, total: 0, done: 0, running: 0, todo: 0, waiting: 0, percent: 0, tickets: [] }),
       duetScore: async (_: unknown, { days }: { days?: number | null }) => (workspace() ? deps.duet().score(days ?? null).catch(inputError) : []),
+      duetPipeline: async () => (workspace() ? deps.duet().pipeline().catch(inputError) : []),
+      duetDossier: async (_: unknown, { key }: { key: string }) => run(async () => {
+        if (!(await deps.duet().ownsTicket(key))) throw new OrchestratorInputError('Unknown ticket');
+        return deps.duet().dossier(key);
+      }),
+      duetClaims: async (_: unknown, { key }: { key?: string | null }) => (workspace() ? deps.duet().claims(key ?? null).catch(inputError) : []),
+      duetFeed: async (_: unknown, { limit }: { limit?: number | null }) => (workspace() ? deps.duet().feed(limit ?? null).catch(inputError) : []),
       duetHealth: async () => (workspace() ? deps.duet().health().catch(inputError) : { ok: false, problems: [DUET_WORKSPACE_ONLY] }),
       conductorStatus: async () => run(() => deps.conductor().status()),
       duetDaily: async () => run(() => deps.duet().daily()),

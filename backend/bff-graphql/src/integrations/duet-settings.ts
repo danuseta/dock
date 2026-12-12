@@ -4,19 +4,23 @@ import { OrchestratorInputError } from './orchestrator';
  * `idleMinutes`: minutes without DOCK activity after which the developer's work session ends and Duet writes the recap.
  * `handsOff`: ticket keys Duet never acts on: no op, no session, no GUESS.
  */
-export interface DuetSettings { model: string; effort: string; pushNotify: boolean; discordDm: boolean; discordUserId: string | null; mergeDocsSync: boolean; autoRfpAfterProof: boolean; retryBrake: boolean; duetMcp: boolean; idleMinutes: number; handsOff: string[] }
+export interface DuetSettings { model: string; effort: string; pushNotify: boolean; discordDm: boolean; discordUserId: string | null; mergeDocsSync: boolean; autoRfpAfterProof: boolean; retryBrake: boolean; duetMcp: boolean; claimCritic: boolean; delegationCheck: boolean; criticModel: string; fsm: boolean; reconcile: boolean; reconcileWeekends: boolean; reliableEvents: boolean; turnCap: number; idleMinutes: number; handsOff: string[] }
 
 export const DUET_SETTINGS_KEY = 'duetSettings';
 export const DUET_MEMORY_KEY = 'duetMemory';
-export const DEFAULT_DUET_SETTINGS: DuetSettings = { model: 'opus', effort: 'high', pushNotify: true, discordDm: true, discordUserId: null, mergeDocsSync: false, autoRfpAfterProof: true, retryBrake: true, duetMcp: true, idleMinutes: 60, handsOff: [] };
+export const DEFAULT_DUET_SETTINGS: DuetSettings = { model: 'opus', effort: 'high', pushNotify: true, discordDm: true, discordUserId: null, mergeDocsSync: false, autoRfpAfterProof: true, retryBrake: true, duetMcp: true, claimCritic: true, delegationCheck: true, criticModel: 'none', fsm: true, reconcile: true, reconcileWeekends: false, reliableEvents: true, turnCap: 150, idleMinutes: 60, handsOff: [] };
 
 const MODELS = ['opus', 'sonnet', 'haiku'];
+const CRITIC_MODELS = ['none'];
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const USER_ID = /^\d{5,25}$/;
 const MAX_RULES = 40;
 const MAX_RULE_CHARS = 300;
 const MIN_IDLE = 15;
 const MAX_IDLE = 480;
+const MIN_TURN_CAP = 10;
+const MAX_TURN_CAP = 1000;
+const capOk = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= MIN_TURN_CAP && value <= MAX_TURN_CAP;
 const idleOk = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= MIN_IDLE && value <= MAX_IDLE;
 const TICKET_KEY = /^[A-Z][A-Z0-9]+-\d+$/;
 const MAX_HANDS_OFF = 20;
@@ -51,6 +55,14 @@ export function readDuetSettings(raw: string | null | undefined): DuetSettings {
     autoRfpAfterProof: typeof value.autoRfpAfterProof === 'boolean' ? value.autoRfpAfterProof : DEFAULT_DUET_SETTINGS.autoRfpAfterProof,
     retryBrake: typeof value.retryBrake === 'boolean' ? value.retryBrake : DEFAULT_DUET_SETTINGS.retryBrake,
     duetMcp: typeof value.duetMcp === 'boolean' ? value.duetMcp : DEFAULT_DUET_SETTINGS.duetMcp,
+    claimCritic: typeof value.claimCritic === 'boolean' ? value.claimCritic : DEFAULT_DUET_SETTINGS.claimCritic,
+    delegationCheck: typeof value.delegationCheck === 'boolean' ? value.delegationCheck : DEFAULT_DUET_SETTINGS.delegationCheck,
+    criticModel: typeof value.criticModel === 'string' && CRITIC_MODELS.includes(value.criticModel) ? value.criticModel : DEFAULT_DUET_SETTINGS.criticModel,
+    fsm: typeof value.fsm === 'boolean' ? value.fsm : DEFAULT_DUET_SETTINGS.fsm,
+    reconcile: typeof value.reconcile === 'boolean' ? value.reconcile : DEFAULT_DUET_SETTINGS.reconcile,
+    reconcileWeekends: value.reconcileWeekends === true,
+    reliableEvents: typeof value.reliableEvents === 'boolean' ? value.reliableEvents : DEFAULT_DUET_SETTINGS.reliableEvents,
+    turnCap: capOk(value.turnCap) ? value.turnCap : DEFAULT_DUET_SETTINGS.turnCap,
     idleMinutes: idleOk(value.idleMinutes) ? value.idleMinutes : DEFAULT_DUET_SETTINGS.idleMinutes,
     handsOff: ticketKeys(value.handsOff),
   };
@@ -69,6 +81,11 @@ export function validateDuetSettings(input: unknown): DuetSettings {
   if (input.autoRfpAfterProof != null && typeof input.autoRfpAfterProof !== 'boolean') throw new OrchestratorInputError('autoRfpAfterProof must be true or false');
   if (input.retryBrake != null && typeof input.retryBrake !== 'boolean') throw new OrchestratorInputError('retryBrake must be true or false');
   if (input.duetMcp != null && typeof input.duetMcp !== 'boolean') throw new OrchestratorInputError('duetMcp must be true or false');
+  if (input.claimCritic != null && typeof input.claimCritic !== 'boolean') throw new OrchestratorInputError('claimCritic must be true or false');
+  if (input.delegationCheck != null && typeof input.delegationCheck !== 'boolean') throw new OrchestratorInputError('delegationCheck must be true or false');
+  if (input.criticModel != null && !CRITIC_MODELS.includes(String(input.criticModel))) throw new OrchestratorInputError(`criticModel must be one of ${CRITIC_MODELS.join(', ')}`);
+  for (const flag of ['fsm', 'reconcile', 'reconcileWeekends', 'reliableEvents'] as const) if (input[flag] != null && typeof input[flag] !== 'boolean') throw new OrchestratorInputError(`${flag} must be true or false`);
+  if (input.turnCap != null && !capOk(input.turnCap)) throw new OrchestratorInputError(`turnCap must be a whole number from ${MIN_TURN_CAP} to ${MAX_TURN_CAP}`);
   if (input.idleMinutes != null && !idleOk(input.idleMinutes)) throw new OrchestratorInputError(`idleMinutes must be a whole number from ${MIN_IDLE} to ${MAX_IDLE}`);
   const handsOff = input.handsOff == null ? [] : Array.isArray(input.handsOff) ? input.handsOff : null;
   if (!handsOff || handsOff.some((key) => typeof key !== 'string' || !TICKET_KEY.test(key.trim().toUpperCase()))) throw new OrchestratorInputError('handsOff must be a list of ticket keys like QRD-1694');
@@ -78,6 +95,14 @@ export function validateDuetSettings(input: unknown): DuetSettings {
     autoRfpAfterProof: input.autoRfpAfterProof == null ? DEFAULT_DUET_SETTINGS.autoRfpAfterProof : input.autoRfpAfterProof === true,
     retryBrake: input.retryBrake == null ? DEFAULT_DUET_SETTINGS.retryBrake : input.retryBrake === true,
     duetMcp: input.duetMcp == null ? DEFAULT_DUET_SETTINGS.duetMcp : input.duetMcp === true,
+    claimCritic: input.claimCritic == null ? DEFAULT_DUET_SETTINGS.claimCritic : input.claimCritic === true,
+    delegationCheck: input.delegationCheck == null ? DEFAULT_DUET_SETTINGS.delegationCheck : input.delegationCheck === true,
+    criticModel: input.criticModel == null ? DEFAULT_DUET_SETTINGS.criticModel : String(input.criticModel),
+    fsm: input.fsm == null ? DEFAULT_DUET_SETTINGS.fsm : input.fsm === true,
+    reconcile: input.reconcile == null ? DEFAULT_DUET_SETTINGS.reconcile : input.reconcile === true,
+    reconcileWeekends: input.reconcileWeekends === true,
+    reliableEvents: input.reliableEvents == null ? DEFAULT_DUET_SETTINGS.reliableEvents : input.reliableEvents === true,
+    turnCap: capOk(input.turnCap) ? input.turnCap : DEFAULT_DUET_SETTINGS.turnCap,
     idleMinutes: idleOk(input.idleMinutes) ? input.idleMinutes : DEFAULT_DUET_SETTINGS.idleMinutes,
     handsOff: ticketKeys(handsOff),
   };

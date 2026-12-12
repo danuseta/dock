@@ -1,0 +1,47 @@
+{
+  "id": "ss-10-stop-until-17-dec-no-evidence",
+  "cause": "skipped-step",
+  "source": "audit incident #19, Judge 11 Des: \"semua kerjaan otomatis berhenti sampai 17 Des\" (judged a false claim)",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {},
+  "answer": {
+    "say": [
+      {
+        "text": "Gw cek: semua kerjaan otomatis berhenti sampai 17 Des. **Perlu lo:** -",
+        "level": "info"
+      }
+    ],
+    "claims": [
+      {
+        "text": "semua kerjaan otomatis berhenti sampai 17 Des",
+        "evidence": null
+      }
+    ],
+    "do": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "claims": {
+      "ok": 0,
+      "corrected": 0,
+      "unconfirmed": 1
+    },
+    "say": [
+      "(belum terkonfirmasi)"
+    ],
+    "refused": 0
+  }
+}

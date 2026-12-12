@@ -9,6 +9,8 @@ import { SettingRow, SettingsCard } from '../SettingsParts';
 import type { DuetAgentInfo, DuetSettings } from '../../duet/types';
 import { AGENDA_PLACEHOLDERS, DEFAULT_AGENDA_TEMPLATE, WEEK_DAYS, workDaysText, type DuetDaily } from '../../duet/agenda';
 
+const TURN_CAPS = [50, 100, 150, 200, 300, 500, 1000];
+const turnCapOptions = (current: number | undefined) => (current && !TURN_CAPS.includes(current) ? [...TURN_CAPS, current].sort((a, b) => a - b) : TURN_CAPS).map((count) => ({ value: String(count), label: String(count) }));
 const HOURS = Array.from({ length: 23 }, (_, hour) => ({ value: String(hour), label: `${String(hour).padStart(2, '0')}:00` }));
 
 /** Settings › Duet: the daily session and the agenda template it opens with. */
@@ -32,11 +34,11 @@ export const DuetSection = () => {
       .catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'The setting was not saved'));
   };
   const settings = agentQuery.data?.duetAgent.settings;
-  const storeSettings = (patch: Partial<Pick<DuetSettings, 'autoRfpAfterProof' | 'retryBrake' | 'duetMcp'>>) => {
+  const storeSettings = (patch: Partial<Pick<DuetSettings, 'autoRfpAfterProof' | 'retryBrake' | 'duetMcp' | 'fsm' | 'reconcile' | 'reconcileWeekends' | 'reliableEvents' | 'turnCap' | 'claimCritic' | 'delegationCheck'>>) => {
     if (!settings) return;
     setError(null);
-    const { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, duetMcp, handsOff } = settings;
-    saveSettings({ variables: { input: { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, duetMcp, handsOff, ...patch } } })
+    const { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, duetMcp, fsm, reconcile, reconcileWeekends, reliableEvents, turnCap, claimCritic, delegationCheck, handsOff } = settings;
+    saveSettings({ variables: { input: { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, duetMcp, fsm, reconcile, reconcileWeekends, reliableEvents, turnCap, claimCritic, delegationCheck, handsOff, ...patch } } })
       .catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'The setting was not saved'));
   };
   const toggleDay = (day: number, on: boolean) => {
@@ -82,6 +84,27 @@ export const DuetSection = () => {
         </SettingRow>
         <SettingRow label="Read-only MCP" help="On by default. Duet checks worktree, PR and QA state with read-only tools and gets a short prompt once the kit has connected to the tools. Until then, or when off, it keeps the long prompt and no tools.">
           <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.duetMcp ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ duetMcp: event.target.checked })} />Let Duet read DOCK state through MCP tools</label>
+        </SettingRow>
+        <SettingRow label="Ticket state machine" help="On by default. Duet keeps one state per ticket (blocked, to do, build, review, UAT MERGED, QA, UAT CHECK, UAT BUG, Ready for Production, held) for the pipeline. It only records the state: the flow and the reconciler act.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.fsm ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ fsm: event.target.checked })} />Track every ticket in a state</label>
+        </SettingRow>
+        <SettingRow label="Reconciler" help="On by default. Every 5 minutes from 08:00 to 22:45 on work days DOCK runs the normal flow (builds, RFP, proofs, merge-ready, follow-ups), fills an empty QA slot, and lets a finished job wake Duet.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.reconcile ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ reconcile: event.target.checked })} />Run the flow and fill an empty QA slot every 5 minutes</label>
+        </SettingRow>
+        <SettingRow label="Reconciler on weekends" help="Off by default. The reconciler runs Monday to Friday (WIB) unless this is on.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.reconcileWeekends ?? false} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ reconcileWeekends: event.target.checked })} />Also run on Saturday and Sunday</label>
+        </SettingRow>
+        <SettingRow label="Reliable events" help="On by default. Events stay unread until the reply is applied, so a failed turn sees them again; draft or held messages older than 30 minutes no longer block a wake.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.reliableEvents ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ reliableEvents: event.target.checked })} />Mark events read only after the reply is applied</label>
+        </SettingRow>
+        <SettingRow label="Daily turn limit" help="Duet stops for the day after this many turns (10 to 1000, default 150).">
+          <Select aria-label="Daily turn limit" value={String(settings?.turnCap ?? 150)} disabled={!settings || settingsState.loading} onValueChange={(value) => storeSettings({ turnCap: Number(value) })} options={turnCapOptions(settings?.turnCap)} />
+        </SettingRow>
+        <SettingRow label="Claim critic" help="On by default. Every claim in a Duet reply is checked against the same read-only tool: a wrong claim is struck and replaced with the tool's fact, a claim without evidence is marked as not confirmed.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.claimCritic ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ claimCritic: event.target.checked })} />Check what Duet claims before it is shown</label>
+        </SettingRow>
+        <SettingRow label="Delegation check" help="On by default. When a Task session says it is done, DOCK checks the commit, CI and the QA run after merge, and sends the session back with what is missing.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.delegationCheck ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ delegationCheck: event.target.checked })} />Verify a Task session's done report</label>
         </SettingRow>
       </SettingsCard>
 

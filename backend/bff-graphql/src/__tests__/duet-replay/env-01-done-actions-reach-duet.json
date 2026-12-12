@@ -1,0 +1,38 @@
+{
+  "id": "env-01-done-actions-reach-duet",
+  "cause": "environment",
+  "source": "audit incident #15, section 5: DOCK ran 1002 to RFP for Duet and Duet denied it (\"bukan gw\")",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true,
+      "done": [
+        "15:02 WIB QRD-1002 Moved to Ready for Production: QA LOLOS after the merge"
+      ]
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {},
+  "answer": {
+    "say": [],
+    "plan": [],
+    "do": [],
+    "claims": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "prompt": [
+      "Done for you since your last turn",
+      "QRD-1002 Moved to Ready for Production"
+    ],
+    "promptMax": 2900,
+    "refused": 0
+  }
+}

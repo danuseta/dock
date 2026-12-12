@@ -1,0 +1,61 @@
+{
+  "id": "ai-01-guess-from-ac-d69",
+  "cause": "asked-instead-of-looking",
+  "source": "audit section 3: GUESS D-69 (1002) handed to the owner although the AC file had the line",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true,
+      "guesses": [
+        "QRD-1002 D-69: should the test data use a second account? (AC file /state/ac/QRD-1002.txt)"
+      ]
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {},
+  "answer": {
+    "say": [
+      {
+        "text": "D-69 gw jawab dari AC.\n**Perlu lo:** -",
+        "level": "info"
+      }
+    ],
+    "plan": [],
+    "do": [
+      {
+        "type": "guess",
+        "ticketKey": "QRD-1002",
+        "n": 69,
+        "answer": "keep",
+        "quote": {
+          "source": "ac",
+          "ref": "/state/ac/QRD-1002.txt:12",
+          "text": "Test data uses the shared QA account"
+        }
+      }
+    ],
+    "claims": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "prompt": [
+      "GUESS to answer",
+      "D-69"
+    ],
+    "promptMax": 2900,
+    "ops": [
+      "guess"
+    ],
+    "noOps": [
+      "ask"
+    ],
+    "refused": 0
+  }
+}

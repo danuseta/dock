@@ -1,6 +1,6 @@
 import type { Triage } from './duet-plan';
 
-export type StateKind = 'triage' | 'rerun-spec' | 'open-ask' | 'revision' | 'guess-show';
+export type StateKind = 'triage' | 'rerun-spec' | 'open-ask' | 'revision' | 'guess-show' | 'fsm';
 
 export interface StateRow { ticketKey: string; kind: StateKind; ref: string; value: string }
 

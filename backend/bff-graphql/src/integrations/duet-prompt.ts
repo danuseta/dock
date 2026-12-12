@@ -52,6 +52,7 @@ End every reply with one fenced block tagged duet holding JSON:
   "do": [{ "type": "..." }],
   "seen": ["eventId"] }
 \`\`\`
+Status facts in say need "claims":[{text,evidence:{tool:dock_*,ref}}].
 A table has 2 to 5 columns and at most 20 rows of plain text (no markdown, no HTML); Status cells use running, queued, waiting, done or failed.
 Ops in "do" (anything else is refused):
 - task { ticketKey, prompt, fix? } opens or messages the ticket's Task session; a fix for a REVISION runs only when DOCK's triage classed it a code bug (wrong spec and environment get a spec fix or a proof run)
@@ -177,7 +178,7 @@ const LEAN_LINE = 220;
 const LEAN_KEYS = 12;
 const LEAN_MAX = 2900;
 const LEAN_RULES_CHARS = 900;
-const LEAN_REMINDER = 'End with one ```duet block: {"say":[{text,level:info|important|need-you,table?,actions?}],"plan":[upsert|order|remove],"do":[ops],"seen":[ids]}. Ops only: task, qa, merge, status, jira-comment, discord-post, ping, guess, remind, ask, for-lead. Gaya gw/lo, kalimat pendek, baris terakhir "**Perlu lo:** ...".';
+const LEAN_REMINDER = 'End with one ```duet block: {"say":[{text,level:info|important|need-you,table?,actions?}],"plan":[upsert|order|remove],"do":[ops],"claims":[{text,evidence:{tool:dock_*,ref:KEY}}],"seen":[ids]}. Every status fact in say needs a claim with evidence. Ops only: task, qa, merge, status, jira-comment, discord-post, ping, guess, remind, ask, for-lead. Gaya gw/lo, kalimat pendek, baris terakhir "**Perlu lo:** ...".';
 const KEY_IN_LINE = /^[A-Z][A-Z0-9]+-\d+/;
 const brief = (lines: string[] | undefined, title: string) => {
   const keys = [...new Set((lines ?? []).map((line) => KEY_IN_LINE.exec(line)?.[0]).filter((key): key is string => Boolean(key)))];

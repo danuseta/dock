@@ -1,10 +1,11 @@
 import React from 'react';
-import { AlertTriangle, Check } from 'lucide-react';
+import { AlertTriangle, Check, HelpCircle, ShieldCheck } from 'lucide-react';
 import { Button } from '../components/ui';
 import { MessageShell, MessageTime } from '../chat/activity/TranscriptParts';
 import { Markdown } from '../chat/Markdown';
 import { cn } from '../lib/cn';
-import { PILL_CLASS, isStatusColumn, statusPill, type DuetMessage, type DuetTable, type MessageAction } from './types';
+import { claimChip, type ClaimChip } from './pipeline';
+import { PILL_CLASS, isStatusColumn, statusPill, type DuetClaim, type DuetMessage, type DuetTable, type MessageAction } from './types';
 
 const cellClass = 'border-b border-border px-2.5 py-1.5 text-left align-top';
 
@@ -37,7 +38,18 @@ export const DuetTableView: React.FC<{ table: DuetTable }> = ({ table }) => (
   </div>
 );
 
-export const DuetMessageItem: React.FC<{ message: DuetMessage; onAct: (message: DuetMessage, action: MessageAction) => void }> = ({ message, onAct }) => {
+const CHIP: Record<ClaimChip, { label: string; className: string; icon: typeof Check }> = {
+  verified: { label: 'Verified', className: 'bg-status-merged-bg text-status-merged', icon: ShieldCheck },
+  corrected: { label: 'Corrected', className: 'bg-status-warn-bg text-status-warn', icon: AlertTriangle },
+  unconfirmed: { label: 'Unconfirmed', className: 'bg-surface-2 text-secondary-foreground', icon: HelpCircle },
+};
+
+export const ClaimChipView: React.FC<{ claim: DuetClaim }> = ({ claim }) => {
+  const chip = CHIP[claimChip(claim)];
+  return <span className={cn('inline-flex items-center gap-1 whitespace-nowrap rounded-xs px-2 py-0.5 text-xs font-semibold', chip.className)} data-chip={claimChip(claim)} title={claim.evidenceRef ?? claim.text}><chip.icon size={12} aria-hidden="true" />{chip.label}</span>;
+};
+
+export const DuetMessageItem: React.FC<{ message: DuetMessage; onAct: (message: DuetMessage, action: MessageAction) => void; claims?: DuetClaim[] }> = ({ message, onAct, claims = [] }) => {
   if (message.role === 'user') {
     return (
       <li className="flex min-w-0 max-w-[80%] flex-col items-end gap-1 self-end">
@@ -49,6 +61,7 @@ export const DuetMessageItem: React.FC<{ message: DuetMessage; onAct: (message: 
   return (
     <MessageShell name="duet" title="Duet" at={message.at} className="max-w-full">
       <div className="min-w-0 break-words text-[0.95rem] leading-relaxed text-foreground [overflow-wrap:anywhere]"><Markdown text={keepLineBreaks(message.text)} /></div>
+      {claims.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Evidence">{claims.map((claim) => <ClaimChipView key={claim.id} claim={claim} />)}</div>}
       {message.table && message.table.columns.length > 0 && <DuetTableView table={message.table} />}
       {message.actions.length > 0 && !message.resolved && (
         <div className="mt-3 flex flex-wrap gap-2">

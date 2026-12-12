@@ -14,6 +14,7 @@ import type { DuetSettings } from './duet-settings';
 import type { NotifyInput } from './duet-notify';
 import type { DuetMessageRow, RunnerStore } from './duet-store';
 import { retryBrakeReason, uatReadySignature, type FinishedRun, type UatReadyRow } from './duet-uat-ready';
+import { FSM_KIND, readFsm, step, writeFsm, type FsmFacts, type FsmRecord } from './duet-fsm';
 import { dailyDue, type Agenda, type DuetDaily } from './duet-agenda';
 import type { StartDecision } from './duet-start';
 
@@ -31,6 +32,7 @@ export interface RunnerConductor {
   /** Build jobs queued or held but not started yet: `capacity().free` does not count them. */
   pendingBuilds?(): Promise<number>;
   openBuilds?(): Promise<string[]>;
+  openJobs?(): Promise<Array<{ kind: string; ticketKey: string | null; state: string }>>;
 }
 export interface RunnerFacts extends PromptFacts { bugs: BugTicket[] }
 export interface RunnerBoard { tickets: BoardTicket[]; sprint: string | null; deadline: string | null }
@@ -98,6 +100,7 @@ export interface TurnOptions { model: string; effort: string; permissionMode: st
 
 export const DEBOUNCE_MS = 45_000;
 export const MAX_TURNS_PER_DAY = 150;
+export const STALE_MESSAGE_MS = 30 * 60_000;
 export const TASK_COOLDOWN_MS = 10 * 60_000;
 export const MAX_COMMENTS_PER_DAY = 5;
 export const MAX_POSTS_PER_HOUR = 3;
@@ -106,6 +109,7 @@ export const MAX_GUESS_TRIES = 2;
 const LEAD_TTL_MS = 2 * 24 * 3600_000;
 const OWN_TICKET = new Set<DuetOp['type']>(['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess']);
 const LIVE_STATES = new Set(['queued', 'running', 'held', 'done']);
+const QA_RUNNING = new Set(['running', 'preparing', 'waiting']);
 export const MAX_WAIT_MS = 3 * 60_000;
 export const YOU_MS = 5_000;
 const LATER_MS = 2 * 3600_000;
@@ -123,6 +127,7 @@ const REPORT_TITLE = 'Yang gw jalanin:';
 const REPORT_REPEAT_MS = 10 * 60_000;
 const RESULT_WORD: Record<string, string> = { queued: 'antre', held: 'ditahan', running: 'jalan', done: 'beres', failed: 'gagal', asked: 'ditanya ke lo', refused: 'ditolak', dropped: 'dibatalin' };
 const resultWord = (state: string) => RESULT_WORD[state] ?? state;
+const MAX_FAILED_TURNS = 2;
 const PROOF_TTL_MS = 3 * 24 * 3600_000;
 const short = (key: string | null) => key ?? '-';
 const statusDid = (key: string, target: string) => `Queued status ${key} to ${target}`;
@@ -146,6 +151,12 @@ export function nonCodeBlocks(run: RunnerQaRun): string[] | null {
   if (run.failed > 0 || !blocked.length || blocked.length !== run.blocked) return null;
   if (!blocked.every((tc) => NON_CODE_BLOCK.test(tc.note ?? ''))) return null;
   return blocked.map((tc) => `${tc.id.replace(/^[A-Z]+-\d+-/, '')}: ${(tc.note ?? '').replace(/^skipped:\s*/i, '').slice(0, 160)}`);
+}
+
+export async function sessionBusy(count: (states: string[], since?: Date) => Promise<number>, now: Date, reliable: boolean): Promise<boolean> {
+  if (!reliable) return (await count(['draft', 'queued', 'held', 'steer', 'taken'])) > 0;
+  if ((await count(['queued', 'steer', 'taken'])) > 0) return true;
+  return (await count(['draft', 'held'], new Date(now.getTime() - STALE_MESSAGE_MS))) > 0;
 }
 
 /** An ask not tied to one ticket whose choices name more than one ticket: it asks which work goes first. */
@@ -194,6 +205,9 @@ export class DuetRunner {
   private readonly rerunAfterSpec = new Map<string, string>();
   private readonly openAsks = new Map<string, string>();
   private readonly latestRevision = new Map<string, string>();
+  private readonly fsm = new Map<string, FsmRecord>();
+  private pendingRead: { ids: string[]; turn: number } | null = null;
+  private readonly failedReads = new Map<string, number>();
   ready: Promise<void> = Promise.resolve();
 
   constructor(private readonly deps: DuetRunnerDeps) {}
@@ -215,6 +229,10 @@ export class DuetRunner {
       } else if (row.kind === 'rerun-spec') { if (!this.rerunAfterSpec.has(row.ref)) this.rerunAfterSpec.set(row.ref, row.value); }
       else if (row.kind === 'open-ask') { if (!this.openAsks.has(row.ref)) this.openAsks.set(row.ref, row.value); }
       else if (row.kind === 'revision') { if (!this.latestRevision.has(row.ref)) this.latestRevision.set(row.ref, row.value); }
+      else if (row.kind === FSM_KIND) {
+        const record = readFsm(row.value);
+        if (record && !this.fsm.has(row.ref)) this.fsm.set(row.ref, record);
+      }
     }
   }
 
@@ -235,10 +253,11 @@ export class DuetRunner {
     const day = this.today();
     const session = await this.deps.store.session(this.developer);
     const used = session?.turnsDay === day ? session.turns ?? 0 : 0;
-    if (used >= MAX_TURNS_PER_DAY) {
+    const cap = (await this.deps.settings()).turnCap ?? MAX_TURNS_PER_DAY;
+    if (used >= cap) {
       if (this.capSaid !== day) {
         this.capSaid = day;
-        await this.say(`Duet berhenti sampai besok: jatah ${MAX_TURNS_PER_DAY} turn hari ini habis.`, 'info');
+        await this.say(`Duet berhenti sampai besok: jatah ${cap} turn hari ini habis.`, 'info');
       }
       return false;
     }
@@ -541,7 +560,8 @@ export class DuetRunner {
       const facts = this.withBoard(await this.deps.facts(items), board);
       const prompt = wakePrompt({ lines: this.deps.bus.coalesce(events), facts, conductor: await this.deps.conductorSummary().catch(() => null) });
       const sent = await this.deps.sendMessage(session.chatSessionId, prompt, await this.options());
-      await this.deps.bus.markRead(events.map((event) => event.id), sent.id);
+      if ((await this.deps.settings()).reliableEvents === false) await this.deps.bus.markRead(events.map((event) => event.id), sent.id);
+      else this.pendingRead = { ids: events.map((event) => event.id), turn: sent.id };
       await this.deps.store.upsertSession(this.developer, { lastWakeAt: now });
       await this.handleBugs(facts.bugs);
       await this.runFlow(board).catch((error) => console.warn('[Duet] flow failed:', error instanceof Error ? error.message : 'unknown error'));
@@ -569,11 +589,16 @@ export class DuetRunner {
     const discarded = this.discarded.delete(turn.sessionId);
     const refused = this.refusedTurns.delete(turn.sessionId);
     const session = await this.deps.store.session(this.developer);
-    if (!session || session.paused || session.chatSessionId !== turn.sessionId || discarded) return;
+    if (!session || session.paused || session.chatSessionId !== turn.sessionId || discarded) {
+      if (discarded) await this.settleRead();
+      else this.pendingRead = null;
+      return;
+    }
     const options = await this.options();
     if (turn.failed) {
       if (refused) {
         this.failRetries = 0;
+        await this.settleRead();
         await this.record('Duet session', 'The turn ended after DOCK refused a request', 'not counted as a failure; the next event wakes Duet');
         return;
       }
@@ -584,6 +609,7 @@ export class DuetRunner {
         return;
       }
       this.failRetries = 0;
+      await this.failRead();
       await this.say(`Duet stopped: ${detail}`, 'need-you');
       return;
     }
@@ -597,6 +623,7 @@ export class DuetRunner {
         return;
       }
       this.parseRetries = 0;
+      await this.failRead();
       await this.say(`Duet's reply could not be read (${parsed.error}). Open the Duet session to see it.`, 'need-you');
       return;
     }
@@ -605,27 +632,62 @@ export class DuetRunner {
     this.schedule(YOU_MS);
   }
 
+  private async failRead(): Promise<void> {
+    const pending = this.pendingRead;
+    this.pendingRead = null;
+    if (!pending) return;
+    const poisoned = pending.ids.filter((id) => {
+      const count = (this.failedReads.get(id) ?? 0) + 1;
+      this.failedReads.set(id, count);
+      return count >= MAX_FAILED_TURNS;
+    });
+    if (!poisoned.length) return;
+    for (const id of poisoned) this.failedReads.delete(id);
+    await this.deps.bus.markRead(poisoned, pending.turn);
+  }
+
+  private async settleRead(): Promise<void> {
+    const pending = this.pendingRead;
+    this.pendingRead = null;
+    if (pending) await this.deps.bus.markRead(pending.ids, pending.turn);
+  }
+
   async apply(reply: DuetReply): Promise<void> {
-    for (const refused of reply.refused) await this.record('Duet reply', refused.startsWith('Refused') ? refused : `Refused: ${refused}`, 'not run');
+    const attempt = async (what: string, run: () => Promise<unknown>) => {
+      try {
+        await run();
+      } catch (error) {
+        await this.record('Duet reply', `Failed: ${what}`, `failed: ${error instanceof Error ? error.message.slice(0, 200) : 'unknown error'}`).catch(() => undefined);
+        return false;
+      }
+      return true;
+    };
+    for (const refused of reply.refused) await attempt('refused note', () => this.record('Duet reply', refused.startsWith('Refused') ? refused : `Refused: ${refused}`, 'not run'));
     for (const item of reply.say) {
-      await this.say(item.text, item.level, item.actions);
-      if (/^day summary:/i.test(item.text)) await this.deps.store.upsertSession(this.developer, { handoff: item.text, handoffAt: this.deps.now() });
+      await attempt('say', async () => {
+        await this.say(item.text, item.level, item.actions);
+        if (/^day summary:/i.test(item.text)) await this.deps.store.upsertSession(this.developer, { handoff: item.text, handoffAt: this.deps.now() });
+      });
     }
     if (reply.plan.length) {
-      const today = this.today();
-      const applied = applyPlanOps(await this.deps.store.planItems(this.developer, today), reply.plan, 'duet', () => this.deps.newId());
-      await this.deps.store.savePlan(this.developer, today, applied.items);
-      for (const refused of applied.refused) await this.record('Duet plan', `Refused: ${refused}`, 'locked items keep their place');
+      await attempt('plan', async () => {
+        const today = this.today();
+        const applied = applyPlanOps(await this.deps.store.planItems(this.developer, today), reply.plan, 'duet', () => this.deps.newId());
+        await this.deps.store.savePlan(this.developer, today, applied.items);
+        for (const refused of applied.refused) await this.record('Duet plan', `Refused: ${refused}`, 'locked items keep their place');
+      });
     }
     const ran: Array<{ op: DuetOp; state: string; jobId: string | null; why?: string | null }> = [];
     for (const op of reply.do) {
       this.lastJobId = null;
       this.lastRefusal = null;
-      const state = await this.runOp(op, 'duet');
+      let state = 'failed';
+      await attempt(`${op.type}${'ticketKey' in op && op.ticketKey ? ` ${op.ticketKey}` : ''}`, async () => { state = await this.runOp(op, 'duet'); });
       ran.push({ op, state, jobId: this.lastJobId, why: state === 'refused' ? this.lastRefusal : null });
     }
-    await this.report(ran);
-    if (reply.seen.length) await this.deps.bus.markRead(reply.seen, 0);
+    await attempt('report', () => this.report(ran));
+    if (reply.seen.length) await attempt('seen', () => this.deps.bus.markRead(reply.seen, 0));
+    await this.settleRead();
   }
 
   private undoFor(op: DuetOp, state: string, jobId: string | null, index: number): DuetSayAction | null {
@@ -717,9 +779,41 @@ export class DuetRunner {
       await this.proveEscalated(read.tickets, rows);
       await this.followUpReviews(read.tickets, rows);
       await this.mergeReady(read.tickets, rows);
+      await this.syncFsm(read.tickets);
       if (rows.length) await this.sayReport(rows.slice(0, 20), []);
     } finally {
       this.flowing = false;
+    }
+  }
+
+  fsmStates(): Map<string, FsmRecord> {
+    return new Map(this.fsm);
+  }
+
+  async boardNow(): Promise<RunnerBoard | null> {
+    return this.readBoard();
+  }
+
+  private async syncFsm(tickets: BoardTicket[]): Promise<void> {
+    const settings = await this.deps.settings();
+    if (settings.fsm === false) return;
+    await this.ready;
+    const handsOff = new Set(settings.handsOff ?? []);
+    const jobs = await this.deps.conductor.openJobs?.().catch(() => []) ?? [];
+    const qaOpen = new Set(jobs.filter((job) => job.kind === 'qa' && job.ticketKey).map((job) => job.ticketKey!.toUpperCase()));
+    const at = this.deps.now().toISOString();
+    for (const ticket of tickets) {
+      const key = ticket.key.toUpperCase();
+      const facts: FsmFacts = {
+        status: ticket.status, labels: ticket.labels, waitsOn: ticket.waitsOn, inReview: !!ticket.reviewWait?.prs.length, mergeReady: !!ticket.mergeReady?.length,
+        handsOff: handsOff.has(key), qaActive: qaOpen.has(key) || QA_RUNNING.has(this.deps.latestRun?.(ticket.key)?.state ?? ''),
+      };
+      const before = this.fsm.get(key) ?? null;
+      const next = step(before?.state ?? null, facts);
+      if (!next.changed) continue;
+      const record: FsmRecord = { state: next.state, since: at, from: before?.state ?? null };
+      this.fsm.set(key, record);
+      this.persist(key, FSM_KIND, key, writeFsm(record));
     }
   }
 
@@ -777,7 +871,10 @@ export class DuetRunner {
   private async moveRfp(tickets: BoardTicket[], rows: string[][]): Promise<void> {
     for (const ticket of tickets.filter(uatPassed)) {
       if (await this.ranToday(statusDid(ticket.key, 'Ready for Production'))) continue;
+      const signal = `rfp:${ticket.key}:${this.today()}`;
+      if (await this.deps.bus.has(signal)) continue;
       const state = await this.runOp({ type: 'status', ticketKey: ticket.key, target: 'Ready for Production' }, 'duet');
+      await this.deps.bus.emit({ source: 'Duet', kind: 'duet.rfp', ticketKey: ticket.key, summary: `${ticket.key}: tried Ready for Production (${state})`, dedupKey: signal, payload: { quiet: true } });
       rows.push([ticket.key, 'Pindah Ready for Production (QA UAT pass)', state]);
     }
   }

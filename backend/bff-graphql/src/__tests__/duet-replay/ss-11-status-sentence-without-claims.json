@@ -1,0 +1,42 @@
+{
+  "id": "ss-11-status-sentence-without-claims",
+  "cause": "skipped-step",
+  "source": "audit section 10.4: a reply that states status with no claims field at all",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {},
+  "answer": {
+    "say": [
+      {
+        "text": "1002 sudah merged dan CI hijau.\n**Perlu lo:** -",
+        "level": "info"
+      }
+    ],
+    "claims": [],
+    "do": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "claims": {
+      "ok": 0,
+      "corrected": 0,
+      "unconfirmed": 1
+    },
+    "say": [
+      "1002 sudah merged dan CI hijau. (belum terkonfirmasi)"
+    ],
+    "refused": 0
+  }
+}

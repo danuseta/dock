@@ -23,6 +23,11 @@ function fakeDuet(overrides: Partial<DuetFacade> = {}): DuetFacade & { calls: st
     agentInfo: record('agentInfo', { slug: 'duet' }),
     progress: record('progress', { total: 0, tickets: [] }),
     score: async () => [],
+    pipeline: async () => [],
+    ownsTicket: async (key) => key === 'QRD-1001',
+    dossier: async (key) => ({ ticketKey: key, triage: null, decisions: [], attempts: [], qaRunId: null, qaVerdict: null, testedHeadBe: null, testedHeadFe: null }),
+    claims: async () => [],
+    feed: async () => [],
     health: record('health', { ok: true, problems: [] }),
     activity: async (kind) => {
       calls.push(`activity:${kind}`);
@@ -131,6 +136,15 @@ test('duet resolvers', async (t) => {
     assert.strictEqual(((await laptop.Query.duetProgress()) as { total: number }).total, 0);
     assert.deepStrictEqual(await laptop.Query.duetHealth(), { ok: false, problems: [DUET_WORKSPACE_ONLY] });
     await assert.rejects(() => laptop.Mutation.duetActivity(null, { kind: 'active' }), (error: unknown) => error instanceof GraphQLError);
+  });
+
+  await t.test('duetDossier answers only for the owner tickets', async () => {
+    const r = build('workspace');
+    assert.strictEqual(((await r.Query.duetDossier(null, { key: 'QRD-1001' })) as { ticketKey: string }).ticketKey, 'QRD-1001');
+    await assert.rejects(() => r.Query.duetDossier(null, { key: 'QRD-2002' }), (error: unknown) => error instanceof GraphQLError && error.extensions.code === 'BAD_USER_INPUT');
+    await assert.rejects(() => build('laptop').Query.duetDossier(null, { key: 'QRD-1001' }), (error: unknown) => error instanceof GraphQLError);
+    assert.deepStrictEqual(await build('laptop').Query.duetPipeline(), []);
+    assert.deepStrictEqual(await build('laptop').Query.duetFeed(null, {}), []);
   });
 
   await t.test('the library gets exactly one lead entry, on the workspace DOCK only', () => {

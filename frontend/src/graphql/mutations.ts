@@ -682,7 +682,7 @@ export const SET_DUET_PAUSED = gql`
 
 export const SET_DUET_SETTINGS = gql`
   mutation SetDuetSettings($input: DuetSettingsInput!) {
-    setDuetSettings(input: $input) { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake duetMcp handsOff }
+    setDuetSettings(input: $input) { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap claimCritic delegationCheck handsOff }
   }
 `;
 

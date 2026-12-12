@@ -2397,6 +2397,61 @@ export const typeDefs = gql`
     quotaUsed: Int
   }
 
+  type DuetPipelineTicket {
+    key: String!
+    title: String
+    state: String!
+    since: String!
+    reason: String!
+  }
+
+  type DuetDossierTriage {
+    cause: String!
+    evidence: String!
+    at: String!
+  }
+
+  type DuetDossierDecision {
+    text: String!
+    at: String!
+  }
+
+  type DuetDossierAttempt {
+    what: String!
+    at: String!
+    result: String!
+  }
+
+  type DuetDossier {
+    ticketKey: String!
+    triage: DuetDossierTriage
+    decisions: [DuetDossierDecision!]!
+    attempts: [DuetDossierAttempt!]!
+    qaRunId: String
+    qaVerdict: String
+    testedHeadBe: String
+    testedHeadFe: String
+  }
+
+  type DuetClaim {
+    id: ID!
+    ticketKey: String
+    text: String!
+    evidenceRef: String
+    verified: Boolean!
+    critic: String
+    at: String!
+  }
+
+  type DuetFeedItem {
+    id: ID!
+    kind: String!
+    ticketKey: String
+    result: String!
+    at: String!
+    undoable: Boolean!
+  }
+
   type DuetProgress {
     date: String!
     sprint: String
@@ -2457,6 +2512,22 @@ export const typeDefs = gql`
     retryBrake: Boolean!
     "Duet reads worktree, PR and QA state through the read-only dock-duet MCP and a lean prompt."
     duetMcp: Boolean!
+    "A critic checks every claim in a Duet reply against the same read-only tool and strikes or flags what does not match."
+    claimCritic: Boolean!
+    "When a Task session reports done, DOCK checks commit, CI and the QA run after merge and sends the session back with what is missing."
+    delegationCheck: Boolean!
+    "Only none: the deterministic critic."
+    criticModel: String!
+    "DOCK records one state per ticket (blocked, todo, build, review, UAT MERGED, QA, UAT CHECK, UAT BUG, RFP, held) for the pipeline. The state is a record: the runner and the reconciler act."
+    fsm: Boolean!
+    "Every five minutes in work hours DOCK runs the normal flow (builds, RFP, proofs, merge-ready, follow-ups), fills an empty QA slot and lets a finished Conductor job wake Duet."
+    reconcile: Boolean!
+    "The reconciler also runs on Saturday and Sunday (WIB). Off by default."
+    reconcileWeekends: Boolean!
+    "Events stay unread until the reply is applied, and stale draft or held messages no longer block a wake."
+    reliableEvents: Boolean!
+    "Duet turns allowed per day."
+    turnCap: Int!
     "Minutes without DOCK activity after which the work session ends and Duet writes the recap."
     idleMinutes: Int!
     "Ticket keys Duet never acts on: no op, no session, no GUESS."
@@ -2521,6 +2592,14 @@ export const typeDefs = gql`
     autoRfpAfterProof: Boolean
     retryBrake: Boolean
     duetMcp: Boolean
+    claimCritic: Boolean
+    delegationCheck: Boolean
+    criticModel: String
+    fsm: Boolean
+    reconcile: Boolean
+    reconcileWeekends: Boolean
+    reliableEvents: Boolean
+    turnCap: Int
     idleMinutes: Int
     handsOff: [String!]
   }
@@ -3605,6 +3684,13 @@ export const typeDefs = gql`
     duetProgress: DuetProgress!
     "The Duet scorecard of the last days (newest first); a metric the data cannot tell is null."
     duetScore(days: Int): [DuetScoreDay!]!
+    "One entry per own ticket with its state machine state."
+    duetPipeline: [DuetPipelineTicket!]!
+    "The dossier of an own ticket; any other ticket is refused."
+    duetDossier(key: String!): DuetDossier!
+    duetClaims(key: String): [DuetClaim!]!
+    "What Duet did on its own, newest first."
+    duetFeed(limit: Int): [DuetFeedItem!]!
     duetHealth: DuetHealth!
     conductorStatus: ConductorStatus!
     duetDaily: DuetDaily!

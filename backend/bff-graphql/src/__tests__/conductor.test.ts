@@ -642,3 +642,21 @@ test('G0-3: qaFull counts a run whose runner is still alive after its session is
   const withSession = world({ limits: { qaSandboxes: 2 }, sessions: [session('q', 'QA-QRD-1 (1)')], runners: ['QRD-1'] });
   assert.strictEqual(await withSession.conductor.qaFull('QRD-2'), false, 'the runner of a live session is counted once');
 });
+
+test('G2-1: a finished heavy or QA job reports the end and the free slot; a light job does not; only a QA or failed job wakes, once per 10 minutes', async () => {
+  const w = world();
+  w.conductor.register('build', async () => ({ ok: true, result: 'built' }));
+  w.conductor.register('qa', async () => ({ ok: false, result: 'preflight refused' }));
+  w.conductor.register('status', async () => ({ ok: true, result: 'moved' }));
+  await w.conductor.enqueue({ kind: 'build', ticketKey: 'QRD-1001', payload: {} });
+  await w.conductor.enqueue({ kind: 'qa', ticketKey: 'QRD-1002', payload: {} });
+  await w.conductor.enqueue({ kind: 'qa', ticketKey: 'QRD-1004', payload: {} });
+  await w.conductor.enqueue({ kind: 'status', ticketKey: 'QRD-1003', payload: { target: 'UAT CHECK' } });
+  const events = w.state.events as Array<{ kind: string; summary: string; payload?: { quiet?: boolean } }>;
+  assert.deepStrictEqual(events.map((event) => [event.kind, event.summary]), [
+    ['conductor.job-finished', 'build QRD-1001 done'], ['conductor.slot-free', 'A heavy slot is free'],
+    ['conductor.job-finished', 'qa QRD-1002 failed'], ['conductor.slot-free', 'The QA slot is free'],
+    ['conductor.job-finished', 'qa QRD-1004 failed'], ['conductor.slot-free', 'The QA slot is free'],
+  ]);
+  assert.deepStrictEqual(events.map((event) => event.payload?.quiet === true), [true, true, false, true, true, true]);
+});

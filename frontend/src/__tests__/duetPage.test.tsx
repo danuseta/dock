@@ -32,6 +32,15 @@ test('a done button of an open message shows its done mark while the other butto
   assert.match(markup, />Move QRD-2 to UAT CHECK<\/button>/);
 });
 
+test('a message shows an evidence chip for each claim it quotes', () => {
+  const claim = (id: string, over: Record<string, unknown>) => ({ id, ticketKey: 'QRD-1001', text: 'FE is green', evidenceRef: null, verified: false, critic: null, at: '2026-12-03T12:00:00+07:00', ...over });
+  const markup = renderToStaticMarkup(<DuetMessageItem message={message()} onAct={() => undefined} claims={[claim('c1', { verified: true, critic: 'ok' }), claim('c2', { critic: 'corrected' }), claim('c3', {})]} />);
+  assert.match(markup, /data-chip="verified"/);
+  assert.match(markup, /data-chip="corrected"/);
+  assert.match(markup, /data-chip="unconfirmed"/);
+  assert.doesNotMatch(renderToStaticMarkup(<DuetMessageItem message={message()} onAct={() => undefined} />), /data-chip/);
+});
+
 test('your own message sits on the right and carries no buttons', () => {
   const mine = renderToStaticMarkup(<DuetMessageItem message={message({ role: 'user', text: 'Hold FE #1254', actions: [] })} onAct={() => undefined} />);
   assert.match(mine, /Hold FE #1254/);

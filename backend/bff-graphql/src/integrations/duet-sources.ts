@@ -32,6 +32,7 @@ export interface DuetSourcesDeps {
   /** The ticket's QA REVISION comments (the QA account's "Hasil QA <KEY>: REVISION"), oldest first. */
   qaComments(key: string): Promise<SourceQaComment[]>;
   closedTexts: string[];
+  delegation?(turn: { sessionId: string; ticketKey: string | null }): Promise<void>;
   now(): Date;
 }
 
@@ -69,6 +70,7 @@ export class DuetSources {
     const kind = !turn.failed ? 'session.turn-done' : closed ? 'session.closed' : 'session.failed';
     const summary = !turn.failed ? `${session.title} finished a turn` : `${session.title} ${closed ? 'was closed' : 'failed'}: ${short(detail || 'no detail')}`;
     await this.deps.emit({ source: 'Session', kind, ticketKey: turn.ticketKey ?? session.ticketKey, summary, dedupKey: `turn:${turn.sessionId}:${at}`, payload: { sessionId: turn.sessionId, ...(QUIET_TITLE.test(session.title) ? { quiet: true } : {}) } });
+    if (!turn.failed && /^Task-/.test(session.title)) await this.deps.delegation?.({ sessionId: turn.sessionId, ticketKey: turn.ticketKey ?? session.ticketKey }).catch(() => undefined);
   }
 
   async ledger(run: SourceLedger): Promise<void> {

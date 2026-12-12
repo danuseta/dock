@@ -1,0 +1,36 @@
+{
+  "id": "env-06-connection-refused-is-environment",
+  "cause": "environment",
+  "kind": "triage",
+  "source": "audit incident #7: net::ERR_CONNECTION_REFUSED was read as a code bug",
+  "reconstructed": true,
+  "input": {
+    "run": {
+      "runId": "20261212T085051Z",
+      "failed": 2,
+      "blocked": 0,
+      "tcs": [
+        {
+          "id": "TC001",
+          "state": "failed",
+          "ac": [
+            1
+          ],
+          "note": "net::ERR_CONNECTION_REFUSED at http://localhost:5173"
+        },
+        {
+          "id": "TC002",
+          "state": "failed",
+          "ac": [
+            1
+          ],
+          "note": "net::ERR_CONNECTION_REFUSED"
+        }
+      ]
+    },
+    "acCount": 4
+  },
+  "shouldHave": {
+    "cause": "environment"
+  }
+}

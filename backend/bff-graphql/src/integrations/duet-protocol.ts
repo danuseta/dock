@@ -50,7 +50,11 @@ export interface PlanUpsertOp {
 }
 export type PlanOp = PlanUpsertOp | { op: 'order'; ids: string[] } | { op: 'remove'; id: string };
 
-export interface DuetReply { say: DuetSay[]; plan: PlanOp[]; do: DuetOp[]; seen: string[]; refused: string[] }
+export const CLAIM_TOOLS = ['dock_jobs', 'dock_qa_run', 'dock_worktree', 'dock_pr', 'dock_jira_comments', 'dock_deploy', 'dock_dossier', 'dock_policy'] as const;
+export type ClaimTool = typeof CLAIM_TOOLS[number];
+export interface DuetClaim { text: string; evidence: { tool: ClaimTool; ref: string } | null }
+
+export interface DuetReply { say: DuetSay[]; plan: PlanOp[]; do: DuetOp[]; seen: string[]; refused: string[]; claims?: DuetClaim[]; level?: string; policy?: string }
 
 export type OpCheck<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -81,6 +85,21 @@ const key = (value: unknown) => {
 };
 const list = (value: unknown, max = 20) => (Array.isArray(value) ? value.map((item) => str(item, 500)).filter(Boolean).slice(0, max) : []);
 const fail = <T>(error: string): OpCheck<T> => ({ ok: false, error });
+const MAX_CLAIMS = 20;
+
+export function parseClaims(input: unknown): DuetClaim[] {
+  const claims: DuetClaim[] = [];
+  for (const raw of (Array.isArray(input) ? input : []).slice(0, MAX_CLAIMS)) {
+    if (!isRecord(raw)) continue;
+    const text = str(raw.text, 500);
+    if (!text) continue;
+    const evidence = isRecord(raw.evidence) ? raw.evidence : null;
+    const tool = evidence ? (CLAIM_TOOLS as readonly string[]).find((name) => name === str(evidence.tool, 40)) as ClaimTool | undefined : undefined;
+    const ref = evidence ? str(evidence.ref, 200) : '';
+    claims.push({ text, evidence: tool && ref ? { tool, ref } : null });
+  }
+  return claims;
+}
 
 export function validateOp(input: unknown): OpCheck<DuetOp> {
   if (!isRecord(input)) return fail('an op must be an object');
@@ -265,6 +284,13 @@ function sayItem(input: unknown, refused: string[]): DuetSay | null {
   return table ? { text, level, actions, table } : { text, level, actions };
 }
 
+export function lastDuetBlock(text: string): { from: number; to: number; body: string } | null {
+  const last = [...text.matchAll(BLOCK)].pop();
+  if (!last || last.index === undefined) return null;
+  const bodyFrom = last.index + last[0].indexOf(last[1]);
+  return { from: bodyFrom, to: bodyFrom + last[1].length, body: last[1] };
+}
+
 export function parseDuetReply(text: string | null | undefined): { ok: true; reply: DuetReply } | { ok: false; error: string } {
   const blocks = [...String(text ?? '').matchAll(BLOCK)];
   if (blocks.length === 0) return { ok: false, error: 'no ```duet block' };
@@ -292,5 +318,8 @@ export function parseDuetReply(text: string | null | undefined): { ok: true; rep
     if (checked.ok) ops.push(checked.value);
     else refused.push(checked.error);
   }
-  return { ok: true, reply: { say, plan, do: ops, seen: list(data.seen, 200), refused } };
+  const claims = parseClaims(data.claims);
+  const level = str(data.level, 20);
+  const policy = str(data.policy, 100);
+  return { ok: true, reply: { say, plan, do: ops, seen: list(data.seen, 200), refused, ...(claims.length ? { claims } : {}), ...(level ? { level } : {}), ...(policy ? { policy } : {}) } };
 }

@@ -1,0 +1,38 @@
+{
+  "id": "env-02-triage-cause-in-bug-line",
+  "cause": "environment",
+  "source": "audit incident #16: triage flipped between wakes because the bug line carried no cause",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true,
+      "bugged": [
+        "QRD-1002: REVISION; triage: environment (run 20261212T085051Z infrastructure error: net::ERR_CONNECTION_REFUSED); QA comment text: /state/duet-qa/QRD-1002.txt"
+      ]
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {},
+  "answer": {
+    "say": [],
+    "plan": [],
+    "do": [],
+    "claims": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "prompt": [
+      "triage: environment",
+      "QRD-1002.txt"
+    ],
+    "promptMax": 2900,
+    "refused": 0
+  }
+}

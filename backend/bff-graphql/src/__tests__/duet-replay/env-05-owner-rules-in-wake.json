@@ -1,0 +1,40 @@
+{
+  "id": "env-05-owner-rules-in-wake",
+  "cause": "environment",
+  "source": "audit gap #22: Duet broke an owner rule that lived only in memory",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true,
+      "memory": [
+        "Never merge FE before BE",
+        "Post to Discord only after CI is green"
+      ]
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {},
+  "answer": {
+    "say": [],
+    "plan": [],
+    "do": [],
+    "claims": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "prompt": [
+      "Owner rules",
+      "Never merge FE before BE",
+      "Post to Discord only after CI is green"
+    ],
+    "promptMax": 2900,
+    "refused": 0
+  }
+}

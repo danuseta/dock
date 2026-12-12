@@ -120,6 +120,7 @@ const held = (session: SessionLite) => session.status === 'queued' && (session.s
 /** A QA session that holds a sandbox: running, or queued and not itself held by the Conductor. */
 const holdsSandbox = (session: SessionLite) => LIVE(session.status) && !held(session);
 const RESUME_MAX_AGE_MS = 30 * 60 * 1000;
+const WAKE_GAP_MS = 10 * 60 * 1000;
 export const HELD_RETRY_BASE_MS = 60 * 1000;
 const HELD_RETRY_MAX_MS = 30 * 60 * 1000;
 export const HELD_MAX_ATTEMPTS = 8;
@@ -212,6 +213,7 @@ export class Conductor {
   private emit: (event: EventInput) => Promise<unknown> = async () => undefined;
   private pumping: Promise<void> | null = null;
   private again = false;
+  private lastWakeAt = 0;
   private readonly qaSlots = new Map<string, { slot: number; at: number }>();
   private readonly runningIds = new Set<string>();
   private readonly pendingIds = new Set<string>();
@@ -366,7 +368,18 @@ export class Conductor {
       }
       await this.deps.store.updateJob(job.id, { state: out.ok ? 'done' : 'failed', result: out.result, sessionId: out.sessionId ?? running.sessionId, finishedAt: this.deps.now(), ...(out.ok ? {} : { dedupKey: null }) });
       await this.note({ source: 'Duet', saw, did: out.ok ? `Ran ${job.kind}` : `${job.kind} failed`, result: out.result, ticketKey: job.ticketKey, jobId: job.id });
+      await this.freed(job, out.ok ? 'done' : 'failed');
     }
+  }
+
+  private async freed(job: StoredJob, state: 'done' | 'failed'): Promise<void> {
+    if (job.weight !== 'heavy' && job.weight !== 'qa') return;
+    const saw = `${job.kind}${job.ticketKey ? ` ${job.ticketKey}` : ''}`;
+    const at = this.deps.now().getTime();
+    const wakes = (job.kind === 'qa' || state === 'failed') && at - this.lastWakeAt >= WAKE_GAP_MS;
+    if (wakes) this.lastWakeAt = at;
+    await this.emitEvent({ source: 'Machine', kind: 'conductor.job-finished', ticketKey: job.ticketKey, summary: `${saw} ${state}`, dedupKey: `job-finished:${job.id}`, payload: { jobId: job.id, state, ...(wakes ? {} : { quiet: true }) } });
+    await this.emitEvent({ source: 'Machine', kind: 'conductor.slot-free', summary: `${job.weight === 'qa' ? 'The QA slot' : 'A heavy slot'} is free`, dedupKey: `slot-free:${job.id}`, payload: { jobId: job.id, weight: job.weight, quiet: true } });
   }
 
   /**
@@ -507,8 +520,10 @@ export class Conductor {
       if (run) await this.finishQa(job, run);
       else if (this.deps.now().getTime() - (job.startedAt ?? job.createdAt).getTime() > PENDING_MAX_MS) {
         await this.deps.store.updateJob(job.id, { state: 'failed', slot: null, result: 'the QA run did not finish within 6 h', finishedAt: this.deps.now(), dedupKey: null });
+        await this.freed(job, 'failed');
       } else if (await this.qaGone(job)) {
         await this.deps.store.updateJob(job.id, { state: 'failed', slot: null, result: 'QA session ended without a run', finishedAt: this.deps.now(), dedupKey: null });
+        await this.freed(job, 'failed');
       } else continue;
       this.pendingIds.delete(id);
     }
@@ -523,10 +538,12 @@ export class Conductor {
   private async finishQa(job: StoredJob, run: { runId: string; be: string | null; fe: string | null; refused?: string | null }): Promise<void> {
     if (run.refused) {
       await this.deps.store.updateJob(job.id, { state: 'failed', slot: null, result: run.refused, finishedAt: this.deps.now(), dedupKey: null });
+      await this.freed(job, 'failed');
       return;
     }
     const line = `run ${run.runId} finished; tested BE ${run.be ?? 'unknown'} FE ${run.fe ?? 'unknown'}`;
     await this.deps.store.updateJob(job.id, { state: 'done', slot: null, result: job.result ? `${job.result}; ${line}` : line, finishedAt: this.deps.now() });
+    await this.freed(job, 'done');
   }
 
   /** A finished QA job gets the run and the BE and FE commits it tested on its result, once the run is done. */

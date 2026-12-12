@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DuetBus, type StoredEvent } from '../integrations/duet-bus';
 import type { BoardTicket, BugTicket, PlanRow, RevisionEvidence } from '../integrations/duet-plan';
-import { DuetRunner, MAX_TURNS_PER_DAY, asksWorkOrder, nonCodeBlocks, type RunnerBoard, type RunnerCapacity, type RunnerJob, type RunnerQaRun } from '../integrations/duet-runner';
-import { DEFAULT_DUET_SETTINGS } from '../integrations/duet-settings';
+import { DuetRunner, MAX_TURNS_PER_DAY, STALE_MESSAGE_MS, asksWorkOrder, nonCodeBlocks, sessionBusy, type RunnerBoard, type RunnerCapacity, type RunnerJob, type RunnerQaRun } from '../integrations/duet-runner';
+import { DEFAULT_DUET_SETTINGS, type DuetSettings } from '../integrations/duet-settings';
 import type { DuetMessageRow, DuetSessionRow, RunnerStore } from '../integrations/duet-store';
 import type { FinishedRun, UatReadyRow } from '../integrations/duet-uat-ready';
 import { DEFAULT_DUET_DAILY, type Agenda, type DuetDaily } from '../integrations/duet-agenda';
@@ -14,7 +14,7 @@ const PR = 'https://github.com/o/ms-admin-cf-backend/pull/1568';
 const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 const block = (data: unknown) => `Done.\n\`\`\`duet\n${JSON.stringify(data)}\n\`\`\``;
 
-function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; qaAutoFix?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean; handsOff?: string[]; board?: () => RunnerBoard | null; capacity?: RunnerCapacity | null; pendingBuilds?: number; openBuilds?: string[]; autoRfpAfterProof?: boolean; retryBrake?: boolean; finishedRuns?: (key: string, count: number) => FinishedRun[]; labels?: (key: string) => string[]; prBase?: (url: string) => string | null; evidence?: (bug: BugTicket) => RevisionEvidence | null; latestRun?: (key: string) => RunnerQaRun | null; health?: () => string[]; cancel?: (jobId: string) => boolean; jobSession?: (jobId: string) => string | null; daily?: DuetDaily; agenda?: (template: string) => Agenda; decisions?: Map<string, StartDecision>; state?: TicketStateStore } = {}) {
+function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; qaAutoFix?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean; handsOff?: string[]; board?: () => RunnerBoard | null; capacity?: RunnerCapacity | null; pendingBuilds?: number; openBuilds?: string[]; autoRfpAfterProof?: boolean; retryBrake?: boolean; finishedRuns?: (key: string, count: number) => FinishedRun[]; labels?: (key: string) => string[]; prBase?: (url: string) => string | null; evidence?: (bug: BugTicket) => RevisionEvidence | null; latestRun?: (key: string) => RunnerQaRun | null; health?: () => string[]; cancel?: (jobId: string) => boolean; jobSession?: (jobId: string) => string | null; daily?: DuetDaily; agenda?: (template: string) => Agenda; decisions?: Map<string, StartDecision>; state?: TicketStateStore; settings?: Partial<DuetSettings>; openJobs?: () => Array<{ kind: string; ticketKey: string | null; state: string }> } = {}) {
   let clock = options.now ?? new Date('2026-12-03T02:00:00Z');
   let ids = 0;
   const sessions = new Map<string, DuetSessionRow>();
@@ -103,11 +103,12 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
       },
       limits: async () => ({ askBeforeMerge: options.askBeforeMerge ?? true }),
       ...(options.capacity !== undefined ? { capacity: async () => options.capacity ?? null, pendingBuilds: async () => options.pendingBuilds ?? 0, ...(options.openBuilds ? { openBuilds: async () => options.openBuilds! } : {}) } : {}),
+      ...(options.openJobs ? { openJobs: async () => options.openJobs!() } : {}),
       ...(options.cancel ? { cancel: async (jobId: string) => options.cancel!(jobId) } : {}),
       ...(options.jobSession ? { jobSession: async (jobId: string) => options.jobSession!(jobId) } : {}),
     },
     conductorSummary: async () => 'Taking new work',
-    settings: async () => ({ ...DEFAULT_DUET_SETTINGS, mergeDocsSync: options.mergeDocsSync === true, handsOff: options.handsOff ?? [], ...(options.autoRfpAfterProof === undefined ? {} : { autoRfpAfterProof: options.autoRfpAfterProof }), ...(options.retryBrake === undefined ? {} : { retryBrake: options.retryBrake }) }),
+    settings: async () => ({ ...DEFAULT_DUET_SETTINGS, ...options.settings, mergeDocsSync: options.mergeDocsSync === true, handsOff: options.handsOff ?? [], ...(options.autoRfpAfterProof === undefined ? {} : { autoRfpAfterProof: options.autoRfpAfterProof }), ...(options.retryBrake === undefined ? {} : { retryBrake: options.retryBrake }) }),
     memory: async () => [],
     facts: async (items) => ({ plan: items.map((item) => item.title), bugs: [] }),
     createSession: async (title, turn) => { created.push(`${title}:${turn.permissionMode}`); return { id: `chat-${created.length}` }; },
@@ -235,6 +236,8 @@ describe('DuetRunner', () => {
     assert.equal(await t.runner.wake(), true);
     assert.match(t.sent[0].text, /CI green on BE #1568 \(x2\)/);
     assert.doesNotMatch(t.sent[0].text, /teammate PR 999/);
+    t.replies['chat-x'] = block({});
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
     assert.equal(t.events.filter((event) => !event.forLead && !event.readAt).length, 0);
     assert.equal(await t.runner.wake(), false);
   });
@@ -1240,5 +1243,132 @@ describe('DuetRunner docs-sync PRs', () => {
     assert.equal(await t.runner.runOp({ type: 'docs-merge', prs: [DOCS_A] }, 'duet'), 'refused');
     assert.equal(t.jobs.length, 0);
     assert.ok(t.actions.some((row) => row.did === 'Refused docs-merge'));
+  });
+
+  it('G2-4: a failed turn leaves its events unread and they come back in the next wake', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' } });
+    await t.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red on BE #1568', dedupKey: 'c1' });
+    assert.equal(await t.runner.wake(), true);
+    assert.equal(t.events.filter((event) => !event.readAt).length, 1, 'still unread while the turn runs');
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: true });
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: true });
+    assert.equal(t.events.filter((event) => !event.readAt).length, 1, 'still unread after the turn failed');
+    await t.bus.emit({ source: 'GitHub', kind: 'github.review', ticketKey: 'QRD-1647', summary: 'Approved BE #1568', dedupKey: 'c2' });
+    assert.equal(await t.runner.wake(), true);
+    assert.match(t.sent.at(-1)!.text, /CI red on BE #1568/);
+    assert.match(t.sent.at(-1)!.text, /Approved BE #1568/);
+  });
+
+  it('G2-4: an unreadable reply leaves the events unread, an applied reply marks them read', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' } });
+    await t.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red', dedupKey: 'c1' });
+    await t.runner.wake();
+    t.replies['chat-x'] = 'no block';
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+    assert.equal(t.events.filter((event) => !event.readAt).length, 1);
+    assert.equal(await t.runner.wake(), true);
+    t.replies['chat-x'] = block({});
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+    assert.equal(t.events.filter((event) => !event.readAt).length, 0);
+  });
+
+  it('G2-4: an event whose turns failed twice is marked read; a refused or discarded turn marks it read at once', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' } });
+    await t.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red', dedupKey: 'c1' });
+    for (let wake = 1; wake <= 2; wake += 1) {
+      assert.equal(await t.runner.wake(), true);
+      await t.runner.afterTurn({ sessionId: 'chat-x', failed: true });
+      await t.runner.afterTurn({ sessionId: 'chat-x', failed: true });
+      assert.equal(t.events.filter((event) => !event.readAt).length, wake === 1 ? 1 : 0, `after failed wake ${wake}`);
+    }
+    const refused = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' } });
+    await refused.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red', dedupKey: 'c1' });
+    await refused.runner.wake();
+    await refused.runner.refuseRequest('chat-x', 'a permission');
+    await refused.runner.afterTurn({ sessionId: 'chat-x', failed: true });
+    assert.equal(refused.events.filter((event) => !event.readAt).length, 0);
+    const discarded = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' } });
+    await discarded.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red', dedupKey: 'c1' });
+    await discarded.runner.wake();
+    await discarded.runner.discardTurn('chat-x', 'Bash');
+    await discarded.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+    assert.equal(discarded.events.filter((event) => !event.readAt).length, 0);
+  });
+
+  it('G2-4: one op that throws does not stop the reply: the next op runs, the failure is logged and the events are read', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, enqueue: (job) => { if (job.ticketKey === 'QRD-1647') throw new Error('store down'); return { state: 'queued', reason: null }; } });
+    await t.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red', dedupKey: 'c1' });
+    await t.runner.wake();
+    t.replies['chat-x'] = block({ do: [{ type: 'status', ticketKey: 'QRD-1647', target: 'UAT CHECK' }, { type: 'status', ticketKey: 'QRD-1653', target: 'UAT CHECK' }] });
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+    assert.deepEqual(t.jobs.map((job) => job.ticketKey), ['QRD-1647', 'QRD-1653']);
+    assert.ok(t.actions.some((row) => row.did === 'Failed: status QRD-1647' && /^failed: store down/.test(row.result)));
+    assert.equal(t.events.filter((event) => !event.readAt).length, 0);
+  });
+
+  it('D2: a Ready for Production move that failed is not retried on the next flow of the same day', async () => {
+    const t = setup({ board: () => boardOf([ticket('QRD-1647', 'UAT TESTED', { labels: ['QA-DONE-PASSED'] })]), enqueue: () => ({ state: 'failed', reason: 'jira down' }) });
+    await t.runner.runFlow();
+    await t.runner.runFlow();
+    assert.equal(t.jobs.length, 1);
+    assert.equal(t.events.filter((event) => event.dedupKey?.startsWith('rfp:QRD-1647:')).length, 1);
+  });
+
+  it('G2-4: with reliableEvents off the events are read as soon as the turn is sent', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, settings: { reliableEvents: false } });
+    await t.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red', dedupKey: 'c1' });
+    await t.runner.wake();
+    assert.equal(t.events.filter((event) => !event.readAt).length, 0);
+  });
+
+  it('G2-4: busy ignores draft and held messages older than 30 minutes, never a queued or taken one', async () => {
+    const now = new Date('2026-12-03T03:00:00Z');
+    const rows = (list: Array<{ state: string; ageMin: number }>) => async (states: string[], since?: Date) => list.filter((row) => states.includes(row.state) && (!since || now.getTime() - row.ageMin * 60_000 >= since.getTime())).length;
+    assert.equal(STALE_MESSAGE_MS, 30 * 60_000);
+    assert.equal(await sessionBusy(rows([{ state: 'draft', ageMin: 90 }, { state: 'held', ageMin: 45 }]), now, true), false);
+    assert.equal(await sessionBusy(rows([{ state: 'draft', ageMin: 5 }]), now, true), true);
+    assert.equal(await sessionBusy(rows([{ state: 'held', ageMin: 10 }]), now, true), true);
+    assert.equal(await sessionBusy(rows([{ state: 'queued', ageMin: 300 }]), now, true), true);
+    assert.equal(await sessionBusy(rows([{ state: 'taken', ageMin: 300 }]), now, true), true);
+    assert.equal(await sessionBusy(rows([{ state: 'draft', ageMin: 90 }]), now, false), true, 'toggle off keeps the old rule');
+  });
+
+  it('G2-4: the daily turn cap is a setting', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03', turnsDay: '2026-12-03', turns: 12 }, settings: { turnCap: 12 } });
+    await t.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red', dedupKey: 'c1' });
+    assert.equal(await t.runner.wake(), false);
+    assert.match(t.messages[0].text, /jatah 12 turn hari ini habis/);
+    const roomy = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03', turnsDay: '2026-12-03', turns: 12 }, settings: { turnCap: 13 } });
+    await roomy.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red', dedupKey: 'c1' });
+    assert.equal(await roomy.runner.wake(), true);
+  });
+
+  it('G2-1: runFlow keeps one state per ticket in the store, with the previous state, and restore reads it back', async () => {
+    const state = new MemoryTicketState();
+    const tickets = [ticket('QRD-1647', 'To Do'), ticket('QRD-1653', 'UAT MERGED'), ticket('QRD-1654', 'UAT CHECK')];
+    let current = tickets;
+    const t = setup({ state, board: () => boardOf(current), openJobs: () => [{ kind: 'qa', ticketKey: 'QRD-1653', state: 'running' }] });
+    await t.runner.runFlow();
+    await settle();
+    const rows = (await state.loadState('Danu')).filter((row) => row.kind === 'fsm');
+    assert.deepEqual(rows.map((row) => [row.ref, JSON.parse(row.value).state]).sort(), [['QRD-1647', 'todo'], ['QRD-1653', 'qa'], ['QRD-1654', 'uat-check']]);
+    current = [ticket('QRD-1647', 'In Progress'), ticket('QRD-1653', 'UAT MERGED'), ticket('QRD-1654', 'UAT CHECK')];
+    await t.runner.runFlow();
+    await settle();
+    const moved = JSON.parse((await state.loadState('Danu')).find((row) => row.kind === 'fsm' && row.ref === 'QRD-1647')!.value);
+    assert.equal(moved.state, 'build');
+    assert.equal(moved.from, 'todo');
+    const after = setup({ state });
+    await after.runner.restore();
+    assert.equal(after.runner.fsmStates().get('QRD-1647')?.state, 'build');
+  });
+
+  it('G2-1: with fsm off runFlow stores no state', async () => {
+    const state = new MemoryTicketState();
+    const t = setup({ state, settings: { fsm: false }, board: () => boardOf([ticket('QRD-1647', 'To Do')]) });
+    await t.runner.runFlow();
+    await settle();
+    assert.equal((await state.loadState('Danu')).filter((row) => row.kind === 'fsm').length, 0);
   });
 });
