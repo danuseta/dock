@@ -2606,6 +2606,33 @@ export const typeDefs = gql`
     at: String!
   }
 
+  type DuetRetroWeek {
+    from: String!
+    to: String!
+    needYou: Int!
+    claimsCorrected: Int!
+    ownerMessages: Int!
+    qaUtilisation: Float
+    judgeGrade: String
+    turns: Int!
+    held: Int!
+    failed: Int!
+    undone: Int!
+  }
+
+  type DuetRetroReason {
+    reason: String!
+    count: Int!
+  }
+
+  type DuetRetro {
+    weekStart: String!
+    current: DuetRetroWeek!
+    previous: DuetRetroWeek!
+    holdReasons: [DuetRetroReason!]!
+    changes: [String!]!
+  }
+
   type DuetFeedItem {
     id: ID!
     kind: String!
@@ -2689,6 +2716,17 @@ export const typeDefs = gql`
     teamNudge: Boolean!
     uatLiaison: Boolean!
     uatLiaisonReply: Boolean!
+    "Duet only records what it would do and changes nothing."
+    dryRun: Boolean!
+    undo: Boolean!
+    proposeFix: Boolean!
+    retro: Boolean!
+    "Routine events (job finished, slot free, reconcile diff) are handled by DOCK and do not wake the Duet model."
+    roleSplit: Boolean!
+    "default keeps the model setting; otherwise the model of the Duet planner session."
+    plannerModel: String!
+    "off, or rules: merge, Ready for Production and the owner override are re-checked against fresh tool facts right before they run."
+    crossCheck: String!
     "Only none: the deterministic critic."
     criticModel: String!
     "DOCK records one state per ticket (blocked, todo, build, review, UAT MERGED, QA, UAT CHECK, UAT BUG, RFP, held) for the pipeline. The state is a record: the runner and the reconciler act."
@@ -2792,6 +2830,13 @@ export const typeDefs = gql`
     teamNudge: Boolean
     uatLiaison: Boolean
     uatLiaisonReply: Boolean
+    dryRun: Boolean
+    undo: Boolean
+    proposeFix: Boolean
+    retro: Boolean
+    roleSplit: Boolean
+    plannerModel: String
+    crossCheck: String
     criticModel: String
     fsm: Boolean
     reconcile: Boolean
@@ -3914,6 +3959,8 @@ export const typeDefs = gql`
     duetClaims(key: String): [DuetClaim!]!
     "What Duet did on its own, newest first."
     duetFeed(limit: Int): [DuetFeedItem!]!
+    "The last 7 days against the 7 before, from real rows, with up to 3 rule-based changes. Workspace DOCK only."
+    duetRetro(weekStart: String): DuetRetro
     duetHealth: DuetHealth!
     conductorStatus: ConductorStatus!
     duetDaily: DuetDaily!
@@ -4167,6 +4214,8 @@ export const typeDefs = gql`
     askDuetStartAgain(ticketKey: String!): DuetStartDecision
     "Stops the QA run and queued QA jobs of an own ticket."
     duetQaStop(key: String!): DuetQaResult!
+    "Runs the inverse of a reversible Duet action younger than 24 hours, once."
+    duetUndoAction(id: ID!): DuetQaResult!
     duetAddPolicy(input: DuetPolicyInput!): DuetPolicy!
     duetSetPolicy(id: ID!, enabled: Boolean!): DuetPolicy!
     "Owner button: merges a ticket's pull request without the approval count. Needs the master PIN and the ownerOverride setting."

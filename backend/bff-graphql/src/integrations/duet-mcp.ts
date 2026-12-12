@@ -81,15 +81,19 @@ export class DuetMcp {
 
   constructor(private readonly deps: DuetMcpDeps) {}
 
+  callFresh(name: string, args: unknown): Promise<McpResult> {
+    return this.call(name, args, true);
+  }
+
   async list(): Promise<McpTool[]> {
     return (await this.deps.enabled().catch(() => false)) ? DUET_MCP_TOOLS : [];
   }
 
-  async call(name: string, args: unknown): Promise<McpResult> {
+  async call(name: string, args: unknown, fresh = false): Promise<McpResult> {
     try {
       if (!(await this.deps.enabled())) throw new McpRefusal('the Duet MCP is switched off in Settings');
       if (!DUET_MCP_TOOLS.some((tool) => tool.name === name)) throw new McpRefusal(`unknown tool ${cut(String(name), 60)}`);
-      return { text: capResult(await this.run(name, args)), isError: false };
+      return { text: capResult(await this.run(name, args, fresh)), isError: false };
     } catch (error) {
       return { text: error instanceof McpRefusal ? error.message : 'the tool failed', isError: true };
     }
@@ -101,13 +105,13 @@ export class DuetMcp {
     return key;
   }
 
-  private async run(name: string, args: unknown): Promise<unknown> {
+  private async run(name: string, args: unknown, fresh: boolean): Promise<unknown> {
     if (!MEMOIZED.has(name)) return this.dispatch(name, args);
     await this.scoped(args, true);
     const now = this.deps.now?.() ?? Date.now();
     const id = `${name}:${keyOf(args, false)}`;
     const hit = this.memo.get(id);
-    if (hit && now - hit.at < MEMO_MS) return hit.value;
+    if (!fresh && hit && now - hit.at < MEMO_MS) return hit.value;
     const value = await this.dispatch(name, args);
     if (this.memo.size > 100) this.memo.clear();
     this.memo.set(id, { at: now, value });

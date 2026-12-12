@@ -11,7 +11,7 @@ import { dockMode } from '../mode';
 import { StorageService } from '../storage/service';
 import { loadAcTrace } from './ac-trace';
 import type { LibraryAgent } from './agents';
-import { blackboard } from './blackboard';
+import { blackboard, defaultBlackboardRoot } from './blackboard';
 import { STALE_TEXT, SILENT_TEXT, chatService } from './chat';
 import { TAKEN_HARD_TEXT } from './chat-interactions';
 import { parsePull, prSide } from './conductor-gates';
@@ -34,17 +34,22 @@ import { digestBuckets, digestPushDue } from './duet-escalate';
 import { liveLedgerConfirm, writeOverride } from './ledger-confirm';
 import { Dossiers } from './duet-dossier';
 import { duetScore, type ScoreDay } from './duet-score';
+import { duetRetro, memoRetro, type Retro } from './duet-retro';
+import { readUndo, undoRefusal } from './duet-undo';
+import { writeProposal } from './duet-proposals';
 import { FSM_TABLE } from './duet-fsm';
 import { GuessShows, guessLines, withoutAsked, type PendingGuesses } from './duet-guess-list';
 import { guardDuetChat } from './duet-guard';
 import { DuetNotify } from './duet-notify';
 import {
-  applyPlanOps, approvalsLine, bugLine, buggedTickets, findContract, isClosed, isQaResultComment, QA_RESULT_START, staleRun, isDoneStatus, isPastDev, isTodoStatus, mergeOrder, moveItem, openBlockers, ticketOrEpicContract, wibDay, workableToday,
+  applyPlanOps, approvalsLine, bugLine, buggedTickets, findContract, isClosed, isQaResultComment, QA_RESULT_START, staleRun, isDoneStatus, isPastDev, isTodoStatus, mergeOrder, moveItem, openBlockers, ticketOrEpicContract, uatPassed, wibDay, workableToday,
   type BoardTicket, type BugTicket, type MergeTicket, type PlanRow, type PlanTicket, type QaLite, type RevisionEvidence,
 } from './duet-plan';
 import { conductorJobLines, doneLines, DUET_AUTHORITY, DUET_EVENTS, DUET_GATES, DUET_PROMPT, DUET_PROMPT_VERSION, DUET_PROTOCOL, duetProtocol, shownGuessLines } from './duet-prompt';
 import { criticText, delegationGaps, DELEGATION_PROMPT_START, delegationPrompt, isDoneReport, type ToolFetch } from './duet-critic';
 import { DuetMcp, firstLine, framed, mcpWired } from './duet-mcp';
+import { crossCheck } from './duet-crosscheck';
+import { plannerModel } from './duet-roles';
 import { PLAN_KINDS } from './duet-protocol';
 import { Reconciler, RECONCILE_MS } from './duet-reconcile';
 import { maskSecrets } from './duet-senders';
@@ -760,7 +765,7 @@ export const duetMcp = new DuetMcp({
       const open = pr.status === 'open' || pr.status === 'draft';
       const conflict = open && parsed ? await github.checkConflicts(parsed.owner, parsed.repo, parsed.number).then((answer) => answer.hasConflict === true).catch(() => null) : null;
       const approvals = open ? count(pr) : null;
-      out.push({ url: pr.url, number: pr.number, side: prSide(pr.url), state: pr.status, ci: pr.checks, approvals: approvals ? `${approvals.have}/${approvals.needed}` : null, approved: approvals?.complete ?? null, mergeable: conflict === null ? null : !conflict });
+      out.push({ url: pr.url, number: pr.number, side: prSide(pr.url), state: pr.status, ci: pr.checks, approvals: approvals ? `${approvals.have}/${approvals.needed}` : null, approved: approvals?.complete ?? null, headSha: pr.headSha, mergeable: conflict === null ? null : !conflict });
     }
     return out;
   },
@@ -785,8 +790,8 @@ export const duetMcp = new DuetMcp({
   policy: async (key) => visiblePolicies(await policyRules(), key, await myKeys(), new Date()),
 });
 
-const toolFetch: ToolFetch = async (tool, args) => {
-  const out = await duetMcp.call(tool, args);
+const fetchTool = (fresh: boolean): ToolFetch => async (tool, args) => {
+  const out = await (fresh ? duetMcp.callFresh(tool, args) : duetMcp.call(tool, args));
   if (out.isError) return null;
   try {
     return JSON.parse(out.text) as unknown;
@@ -794,6 +799,8 @@ const toolFetch: ToolFetch = async (tool, args) => {
     return null;
   }
 };
+const toolFetch = fetchTool(false);
+const freshFetch = fetchTool(true);
 
 const CRITIQUED_MAX = 200;
 const critiqued = new Map<string, string>();
@@ -843,6 +850,10 @@ async function checkDelegation(turn: { sessionId: string; ticketKey: string | nu
   const gaps = await delegationGaps(turn.ticketKey, toolFetch);
   if (!gaps.length) return;
   delegationSent.set(turn.sessionId, sent + 1);
+  if (settings.dryRun) {
+    await recordAction({ source: 'Duet', saw: 'Task session said done', did: `Would send ${turn.ticketKey} back`, result: 'dry-run', ticketKey: turn.ticketKey });
+    return;
+  }
   await chatService.sendMessage(turn.sessionId, delegationPrompt(gaps), await orchestratorService.machines(), { cronSlot: false, mode: 'queue' });
   await duetBus.emit({ source: 'Session', kind: 'delegation.resent', ticketKey: turn.ticketKey, summary: `The Task session said done; DOCK sent it back: ${gaps.join('; ').slice(0, 300)}`, dedupKey: `delegation:${turn.sessionId}:${sent + 1}`, payload: { sessionId: turn.sessionId, quiet: true } });
 }
@@ -906,6 +917,9 @@ export const duetRunner = new DuetRunner({
   },
   stopWork: (key, what) => stopWork(key, what),
   clearQaLabels: (key) => clearQaLabels(key),
+  addLabels: async (key, labels) => { for (const label of labels) await jiraAPI.addLabel(key, label); },
+  disablePolicy: (id) => duetStore.setPolicyEnabled(id, false),
+  proposeFix: (input, now) => writeProposal(defaultBlackboardRoot(), input, now),
   shell: (cmd) => runShell(cmd, shellDeps),
   quota: async () => {
     const window = chatService.statusSnapshot('workspace').limits?.sevenDay;
@@ -955,6 +969,18 @@ export const duetRunner = new DuetRunner({
   saveDocsSync: (signature) => storage.upsertCache(SOURCES_CACHE, DOCS_SYNC_KEY, signature, 0),
   board,
   labels: (key) => jiraAPI.labelsNow(key),
+  statusNow: (key) => jiraAPI.statusNow(key),
+  crossCheck: async (op) => {
+    const mode = (await readSettings()).crossCheck;
+    if (mode !== 'rules') return null;
+    const rfp = op.type === 'status' && /^ready for production$/i.test(op.target.trim());
+    const uatDone = rfp ? await Promise.all([jiraAPI.statusNow(op.ticketKey), jiraAPI.labelsNow(op.ticketKey)]).then(([status, labels]) => uatPassed({ status, labels })).catch(() => false) : false;
+    const verdict = await crossCheck(mode, { ...op, ...(op.type === 'status' ? { uatPassed: uatDone } : {}) }, freshFetch).catch(() => null);
+    if (!verdict || verdict.ok) return null;
+    const row = await duetStore.addClaim(developer(), { ticketKey: op.ticketKey, text: `Cross-check held ${op.type} ${op.ticketKey}: ${verdict.reason}`, evidenceRef: op.type === 'merge' ? 'dock_pr' : 'dock_qa_run' }).catch(() => null);
+    if (row) await duetStore.updateClaim(row.id, { verified: false, critic: 'held' }).catch(() => undefined);
+    return verdict.reason;
+  },
   prBase: async (url) => {
     const pull = parsePull(url);
     return pull ? (await github.pullState(pull.owner, pull.repo, pull.number)).base || null : null;
@@ -990,6 +1016,7 @@ export const duetSources = new DuetSources({
     const row = await storage.getChatSession(sessionId);
     return row ? { title: row.title ?? '', ticketKey: row.ticketKey, statusDetail: row.statusDetail } : null;
   },
+  lastAssistantText: async (sessionId) => (await storage.getNewestChatMessage(sessionId, 'assistant'))?.text ?? null,
   pullRequests: async (key) => ((await github.cachedPullRequestsForTicket(key)) ?? []).map((pr) => ({ url: pr.url, status: pr.status, number: pr.number, repo: pr.repo })),
   signals: async (key, prs) => {
     const full = ((await github.cachedPullRequestsForTicket(key)) ?? []).filter((pr) => prs.some((item) => item.url === pr.url));
@@ -1252,7 +1279,7 @@ const teamDrafts = new TeamDrafts({
     const hour = today.filter((row) => row.at.getTime() > now.getTime() - 3600_000);
     return hour.length >= MAX_POSTS_PER_HOUR ? `${MAX_POSTS_PER_HOUR} Discord posts on ${draft.ticketKey} in the last hour already` : null;
   },
-  record: (draft, result) => recordAction({ source: 'Duet', saw: `Team draft ${draft.kind}`, did: `Queued ${draft.channel === 'jira' ? 'jira-comment' : 'discord-post'} ${draft.ticketKey}`, result, ticketKey: draft.ticketKey }),
+  record: (draft, result) => recordAction({ source: 'Duet', saw: `Team draft ${draft.kind}`, did: `${result.startsWith('dry-run') ? 'Would send' : 'Queued'} ${draft.channel === 'jira' ? 'jira-comment' : 'discord-post'} ${draft.ticketKey}`, result, ticketKey: draft.ticketKey }),
   send: (draft) => (draft.channel === 'jira'
     ? duetSenders.jiraComment({ ticketKey: draft.ticketKey, text: draft.text, evidence: draft.evidence })
     : duetSenders.discordPost({ ticketKey: draft.ticketKey, text: draft.text, blocker: true })),
@@ -1535,6 +1562,7 @@ export const duetService = {
     const fields = input && typeof input === 'object' ? input as Record<string, unknown> : {};
     const rule = ruleFromAnswer({ text: String(fields.text ?? ''), scope: typeof fields.scope === 'string' ? fields.scope : null, priority: typeof fields.priority === 'number' ? fields.priority : null, expiresAt: typeof fields.expiresAt === 'string' ? fields.expiresAt : null }, new Date());
     const row = await duetStore.addPolicy(developer(), rule.text, rule.scope, 'owner', { priority: rule.priority, expiresAt: rule.expiresAt });
+    await duetStore.recordAction({ developer: developer(), source: 'Owner', saw: 'Owner added a policy', did: `Added policy: ${rule.text.slice(0, 120)}`, result: 'done', undo: { kind: 'policy', id: row.id } }).catch(() => undefined);
     return policyView({ id: row.id, scope: row.scope, text: row.rule, priority: row.priority, expiresAt: row.expiresAt, source: row.source, enabled: row.enabled, tag: row.tag });
   },
 
@@ -1564,7 +1592,7 @@ export const duetService = {
     if (!pr.headSha) throw new OrchestratorInputError('PR head unknown, refresh and try again');
     if (pr.headSha !== expectedSha) throw new OrchestratorInputError(`#${prNumber} head moved to ${pr.headSha.slice(0, 7)}, refresh and try again`);
     const out = await duetRunner.overrideApprovals({ ticketKey: key, prUrl: pr.url, prNumber, reason, overrideSha: pr.headSha });
-    await writeOverride(liveLedgerConfirm((ledger, from) => orchestratorService.ingestLedger(ledger, new Date(), from)), key.toUpperCase(), `Owner override in DOCK: merge of #${prNumber} queued without the approval count at head ${pr.headSha.slice(0, 7)}. Reason: ${maskSecrets(reason.trim()).slice(0, 300)}`).catch(() => undefined);
+    if (out.ok && !out.reason.startsWith('dry-run')) await writeOverride(liveLedgerConfirm((ledger, from) => orchestratorService.ingestLedger(ledger, new Date(), from)), key.toUpperCase(), `Owner override in DOCK: merge of #${prNumber} queued without the approval count at head ${pr.headSha.slice(0, 7)}. Reason: ${maskSecrets(reason.trim()).slice(0, 300)}`).catch(() => undefined);
     return out;
   },
 
@@ -1591,9 +1619,35 @@ export const duetService = {
 
   async feed(limit?: number | null): Promise<DuetFeedView[]> {
     if (dockMode() !== 'workspace') return [];
-    return (await duetStore.actions(developer(), Math.min(Math.max(limit ?? 20, 1), 100))).map((row) => ({
-      id: row.id, kind: row.did, ticketKey: row.ticketKey, result: row.result, at: row.at.toISOString(), undoable: false,
-    }));
+    const now = new Date();
+    const undo = (await readSettings()).undo !== false;
+    const jobOpen = async (raw: string | null | undefined) => {
+      const spec = readUndo(raw);
+      if (spec?.kind !== 'cancel') return true;
+      const job = await conductorStore.getJob(spec.jobId).catch(() => null);
+      return !!job && ['queued', 'held', 'running'].includes(job.state);
+    };
+    return Promise.all((await duetStore.actions(developer(), Math.min(Math.max(limit ?? 20, 1), 100))).map(async (row) => ({
+      id: row.id, kind: row.did, ticketKey: row.ticketKey, result: row.result, at: row.at.toISOString(), undoable: undo && undoRefusal({ undo: row.undo ?? null, undoneAt: row.undoneAt ?? null, at: row.at }, now) === null && await jobOpen(row.undo),
+    })));
+  },
+
+  async undoAction(id: string): Promise<{ ok: boolean; reason: string }> {
+    requireWorkspace();
+    const row = await duetStore.action(id);
+    if (row?.ticketKey && !(await duetService.ownsTicket(row.ticketKey))) throw new OrchestratorInputError('Unknown action');
+    return duetRunner.undoAction(id);
+  },
+
+  async retro(weekStart?: string | null): Promise<Retro> {
+    requireWorkspace();
+    if (!(await readSettings()).retro) throw new OrchestratorInputError('The weekly retro is off in Settings > Duet');
+    const now = new Date();
+    const name = developer();
+    return memoRetro(`${name}:${weekStart && /^\d{4}-\d{2}-\d{2}$/.test(weekStart) ? weekStart : ''}`, now, () => duetRetro({ score: duetStore.scoreSource(name), actions: (since) => duetStore.retroActions(name, since) }, weekStart, now)).catch((error: unknown) => {
+      if (error instanceof RangeError) throw new OrchestratorInputError(error.message);
+      throw error;
+    });
   },
 
   async activity(kind: string): Promise<boolean> {
@@ -1605,7 +1659,7 @@ export const duetService = {
   async agentInfo() {
     const [settings, limits, status, healthView] = await Promise.all([readSettings(), conductor.limits(), duetService.status(), duetService.health()]);
     return {
-      slug: 'duet', model: settings.model, effort: settings.effort, guardProfile: 'duet-read-only', promptVersion: DUET_PROMPT_VERSION, prompt: DUET_PROMPT,
+      slug: 'duet', model: plannerModel(settings), effort: settings.effort, guardProfile: 'duet-read-only', promptVersion: DUET_PROMPT_VERSION, prompt: DUET_PROMPT,
       events: DUET_EVENTS, gates: DUET_GATES, authority: DUET_AUTHORITY,
       instances: [{ developer: status.developer, state: status.state, detail: status.state === 'active' ? `${status.actionsToday} actions today` : status.state === 'none' ? 'not set up' : status.state }],
       settings, limits, paused: status.paused, health: healthView,
@@ -1634,7 +1688,7 @@ export const duetService = {
     const fields = input && typeof input === 'object' ? input as Record<string, unknown> : {};
     const current = await readSettings();
     const settings = validateDuetSettings(input && typeof input === 'object'
-      ? { ...fields, idleMinutes: fields.idleMinutes ?? current.idleMinutes, handsOff: fields.handsOff ?? current.handsOff, autoRfpAfterProof: fields.autoRfpAfterProof ?? current.autoRfpAfterProof, retryBrake: fields.retryBrake ?? current.retryBrake, flakyQuarantine: fields.flakyQuarantine ?? current.flakyQuarantine, duetMcp: fields.duetMcp ?? current.duetMcp, claimCritic: fields.claimCritic ?? current.claimCritic, delegationCheck: fields.delegationCheck ?? current.delegationCheck, criticModel: fields.criticModel ?? current.criticModel, fsm: fields.fsm ?? current.fsm, reconcile: fields.reconcile ?? current.reconcile, reconcileWeekends: fields.reconcileWeekends ?? current.reconcileWeekends, reliableEvents: fields.reliableEvents ?? current.reliableEvents, turnCap: fields.turnCap ?? current.turnCap, stopOps: fields.stopOps ?? current.stopOps, clearQaLabels: fields.clearQaLabels ?? current.clearQaLabels, qaPriority: fields.qaPriority ?? current.qaPriority, shellOps: fields.shellOps ?? current.shellOps, limitResume: fields.limitResume ?? current.limitResume, quotaPlanner: fields.quotaPlanner ?? current.quotaPlanner, autoGuess: fields.autoGuess ?? current.autoGuess, escalation: fields.escalation ?? current.escalation, needYouQuota: fields.needYouQuota ?? current.needYouQuota, digestHours: fields.digestHours ?? current.digestHours, ownerOverride: fields.ownerOverride ?? current.ownerOverride, qaAutoHeal: fields.qaAutoHeal ?? current.qaAutoHeal, schedule: fields.schedule ?? current.schedule, riskRadar: fields.riskRadar ?? current.riskRadar, workspaceOffAt: fields.workspaceOffAt ?? current.workspaceOffAt, teamNudge: fields.teamNudge ?? current.teamNudge, uatLiaison: fields.uatLiaison ?? current.uatLiaison, uatLiaisonReply: fields.uatLiaisonReply ?? current.uatLiaisonReply }
+      ? { ...fields, dryRun: fields.dryRun ?? current.dryRun, undo: fields.undo ?? current.undo, proposeFix: fields.proposeFix ?? current.proposeFix, retro: fields.retro ?? current.retro, idleMinutes: fields.idleMinutes ?? current.idleMinutes, handsOff: fields.handsOff ?? current.handsOff, autoRfpAfterProof: fields.autoRfpAfterProof ?? current.autoRfpAfterProof, retryBrake: fields.retryBrake ?? current.retryBrake, flakyQuarantine: fields.flakyQuarantine ?? current.flakyQuarantine, duetMcp: fields.duetMcp ?? current.duetMcp, claimCritic: fields.claimCritic ?? current.claimCritic, delegationCheck: fields.delegationCheck ?? current.delegationCheck, criticModel: fields.criticModel ?? current.criticModel, fsm: fields.fsm ?? current.fsm, reconcile: fields.reconcile ?? current.reconcile, reconcileWeekends: fields.reconcileWeekends ?? current.reconcileWeekends, reliableEvents: fields.reliableEvents ?? current.reliableEvents, turnCap: fields.turnCap ?? current.turnCap, stopOps: fields.stopOps ?? current.stopOps, clearQaLabels: fields.clearQaLabels ?? current.clearQaLabels, qaPriority: fields.qaPriority ?? current.qaPriority, shellOps: fields.shellOps ?? current.shellOps, limitResume: fields.limitResume ?? current.limitResume, quotaPlanner: fields.quotaPlanner ?? current.quotaPlanner, autoGuess: fields.autoGuess ?? current.autoGuess, escalation: fields.escalation ?? current.escalation, needYouQuota: fields.needYouQuota ?? current.needYouQuota, digestHours: fields.digestHours ?? current.digestHours, ownerOverride: fields.ownerOverride ?? current.ownerOverride, qaAutoHeal: fields.qaAutoHeal ?? current.qaAutoHeal, schedule: fields.schedule ?? current.schedule, riskRadar: fields.riskRadar ?? current.riskRadar, workspaceOffAt: fields.workspaceOffAt ?? current.workspaceOffAt, teamNudge: fields.teamNudge ?? current.teamNudge, uatLiaison: fields.uatLiaison ?? current.uatLiaison, uatLiaisonReply: fields.uatLiaisonReply ?? current.uatLiaisonReply, roleSplit: fields.roleSplit ?? current.roleSplit, plannerModel: fields.plannerModel ?? current.plannerModel, crossCheck: fields.crossCheck ?? current.crossCheck }
       : input);
     await storage.upsertSetting(DUET_SETTINGS_KEY, JSON.stringify(settings), 'Duet: model, effort, push and Discord DM');
     return settings;
@@ -1797,7 +1851,7 @@ export const duetReconciler = new Reconciler({
   braked: (key) => retryBrakeReason(finishedQaRuns(key, 2)) !== null,
   enqueue: (job) => conductor.enqueue(job as JobInput),
   nudge: () => conductor.pump(),
-  record: (did, result, ticketKey, jobId) => recordAction({ source: 'Duet', saw: 'Duet reconcile', did, result, ticketKey, jobId }),
+  record: (did, result, ticketKey, jobId) => recordAction({ source: 'Duet', saw: 'Duet reconcile', did: result.startsWith('dry-run') ? did.replace(/^Queued /, 'Would queue ') : did, result, ticketKey, jobId }),
   note: (signal, summary, ticketKey) => duetBus.emit({ source: 'Duet', kind: 'duet.reconcile-diff', ticketKey, summary, dedupKey: signal, payload: { quiet: true } }),
 });
 

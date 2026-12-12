@@ -20,6 +20,10 @@ import type { StartDecision } from './duet-start';
 import { quotaHold, type QuotaWindow } from './duet-budget';
 import { maskSecrets } from './duet-senders';
 import { escalate, levelOf, type Tier } from './duet-escalate';
+import { readUndo, statusUndo, undoRefusal, type UndoSpec } from './duet-undo';
+import type { FixProposal } from './duet-proposals';
+import { operatorOnly, plannerModel } from './duet-roles';
+import type { CrossOp } from './duet-crosscheck';
 
 export interface RunnerJob { kind: string; ticketKey?: string | null; payload?: Record<string, unknown>; planItemId?: string | null; dedupKey?: string | null; reason?: string }
 export interface RunnerCapacity { total: number; reviews: number; heavyRunning: number; free: number; qaFree: boolean }
@@ -81,11 +85,16 @@ export interface DuetRunnerDeps {
   /** Every ticket of the developer in the active sprint, with what each waits on; null when Jira cannot be read. */
   board?(): Promise<RunnerBoard | null>;
   stopWork?(key: string, what: 'qa' | 'task'): Promise<{ ok: boolean; reason: string }>;
-  clearQaLabels?(key: string): Promise<{ ok: boolean; reason: string }>;
+  clearQaLabels?(key: string): Promise<{ ok: boolean; reason: string; labels?: string[] }>;
+  addLabels?(key: string, labels: string[]): Promise<void>;
+  disablePolicy?(id: string): Promise<unknown>;
+  proposeFix?(input: FixProposal, now: Date): Promise<string>;
   shell?(cmd: string): Promise<{ ok: boolean; text: string }>;
+  crossCheck?(op: CrossOp): Promise<string | null>;
   quota?(): Promise<QuotaWindow | null>;
   /** The labels Jira holds now for the ticket; throws when they cannot be read. */
   labels?(key: string): Promise<string[]>;
+  statusNow?(key: string): Promise<string | null>;
   /** The base branch of a pull request; null when GitHub cannot say. */
   prBase?(url: string): Promise<string | null>;
   /** What the triage of a REVISION reads: the latest local run with its TCs, the AC count, the UAT QA comment. */
@@ -117,6 +126,8 @@ export const MAX_REMINDERS = 10;
 export const MAX_GUESS_TRIES = 2;
 export const MAX_SHELL_PER_HOUR = 10;
 export const STOP_COOLDOWN_MS = 30 * 60_000;
+export const MAX_PROPOSALS_PER_DAY = 3;
+const CANCELLABLE = new Set(['task', 'qa', 'build']);
 const LEAD_TTL_MS = 2 * 24 * 3600_000;
 const OWN_TICKET = new Set<DuetOp['type']>(['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'stop', 'clear-qa-labels']);
 const LIVE_STATES = new Set(['queued', 'running', 'held', 'done']);
@@ -250,13 +261,30 @@ export class DuetRunner {
   private get developer() { return this.deps.developer(); }
   private today() { return wibDay(this.deps.now()); }
 
-  private record(saw: string, did: string, result: string, ticketKey: string | null = null, jobId: string | null = null) {
-    return this.deps.store.recordAction({ developer: this.developer, source: 'Duet', saw, did, result, ticketKey, jobId }).catch(() => undefined);
+  private async record(saw: string, did: string, result: string, ticketKey: string | null = null, jobId: string | null = null, undo: UndoSpec | null = null) {
+    const shown = result.startsWith('dry-run') ? did.replace(/^Queued /, 'Would queue ') : did;
+    if (result.startsWith('dry-run') && (await this.recent(shown, wibMidnight(this.deps.now()))).length) return undefined;
+    return this.deps.store.recordAction({ developer: this.developer, source: 'Duet', saw, did: shown, result, ticketKey, jobId, undo: result.startsWith('dry-run') ? null : undo }).catch(() => undefined);
+  }
+
+  private async dryRun(): Promise<boolean> {
+    return (await this.deps.settings()).dryRun === true;
+  }
+
+  private async wouldDo(saw: string, what: string, ticketKey: string | null): Promise<string> {
+    if ((await this.recent(`Would ${what}`, wibMidnight(this.deps.now()))).length) return 'dry-run';
+    await this.deps.store.recordAction({ developer: this.developer, source: 'Duet', saw, did: `Would ${what}`, result: 'dry-run', ticketKey }).catch(() => undefined);
+    return 'dry-run';
+  }
+
+  private async enqueue(job: RunnerJob): Promise<{ state: string; jobId: string | null; reason: string | null }> {
+    if (await this.dryRun()) return { state: 'dry-run', jobId: null, reason: `dry run: ${job.kind}${job.ticketKey ? ` ${job.ticketKey}` : ''} not queued` };
+    return this.deps.conductor.enqueue(job);
   }
 
   private async options(): Promise<TurnOptions> {
     const settings = await this.deps.settings();
-    return { model: settings.model, effort: settings.effort, permissionMode: DUET_PERMISSION_MODE };
+    return { model: plannerModel(settings), effort: settings.effort, permissionMode: DUET_PERMISSION_MODE };
   }
 
   /** Counts one Duet turn against the daily cap; false once the cap is reached. */
@@ -585,6 +613,10 @@ export class DuetRunner {
         events = await this.deps.bus.unread(this.developer, MAX_EVENTS);
       }
       if (!events.some((event) => !isQuiet(event))) return false;
+      if (operatorOnly(events.filter((event) => !isQuiet(event)), await this.deps.settings())) {
+        await this.deps.bus.markRead(events.map((event) => event.id), 0);
+        return false;
+      }
       const waiting = await this.quotaWait(events.filter((event) => !isQuiet(event)), now);
       if (waiting) {
         await this.deps.bus.markRead(events.map((event) => event.id), 0);
@@ -908,7 +940,7 @@ export class DuetRunner {
       if (free <= 0) break;
       const did = `Queued build ${key}`;
       if (open.has(key) || await this.ranToday(did) || await this.buildSettled(did)) continue;
-      const result = await this.deps.conductor.enqueue({ kind: 'build', ticketKey: key, payload: { ticketKey: key }, dedupKey: `build:${key}:${this.today()}`, planItemId: null, reason: 'Duet flow: To Do, dependencies safe' });
+      const result = await this.enqueue({ kind: 'build', ticketKey: key, payload: { ticketKey: key }, dedupKey: `build:${key}:${this.today()}`, planItemId: null, reason: 'Duet flow: To Do, dependencies safe' });
       await this.record('Duet flow', did, result.reason ? `${result.state}: ${result.reason}` : result.state, key, result.jobId);
       if (!LIVE_STATES.has(result.state)) continue;
       free -= 1;
@@ -952,7 +984,7 @@ export class DuetRunner {
           }
           continue;
         }
-        const result = await this.deps.conductor.enqueue({ kind: 'qa', ticketKey: ticket.key, payload: { prs: [], proof: true, escalated: true }, dedupKey: `proof:${ticket.key}:${this.today()}`, planItemId: null, reason: 'Duet flow: prove the QA-ESCALATED TCs' });
+        const result = await this.enqueue({ kind: 'qa', ticketKey: ticket.key, payload: { prs: [], proof: true, escalated: true }, dedupKey: `proof:${ticket.key}:${this.today()}`, planItemId: null, reason: 'Duet flow: prove the QA-ESCALATED TCs' });
         await this.record('Duet flow', did, result.reason ? `${result.state}: ${result.reason}` : result.state, ticket.key, result.jobId);
         rows.push([ticket.key, 'Buktikan TC escalated (QA ulang)', result.state]);
         continue;
@@ -1020,9 +1052,18 @@ export class DuetRunner {
     if (!(await this.deps.myKeys()).has(key)) throw new OrchestratorInputError(`${key} is not one of your tickets`);
     const reason = maskSecrets(input.reason.trim()).slice(0, 300);
     const now = this.deps.now();
-    const result = await this.deps.conductor.enqueue({
+    const held = await this.deps.crossCheck?.({ type: 'merge', ticketKey: key, prs: [input.prUrl], overrideSha: input.overrideSha });
+    if (held) {
+      await this.record('Owner override', `Held the override merge of ${key} #${input.prNumber}`, `cross-check: ${held}`, key);
+      return { ok: false, reason: `cross-check: ${held}` };
+    }
+    const result = await this.enqueue({
       kind: 'merge', ticketKey: key, payload: { prs: [input.prUrl], dependsOn: [], approvedBy: 'developer', approvedAt: now.toISOString(), override: 'approvals', overrideBy: 'owner-button', overrideReason: reason, overrideSha: input.overrideSha }, reason: 'Owner override of the approval count',
     });
+    if (result.state === 'dry-run') {
+      await this.wouldDo('Owner override', `merge ${key} #${input.prNumber} without the approval count`, key);
+      return { ok: true, reason: `dry-run: ${result.reason ?? 'nothing queued'}` };
+    }
     await this.record('Owner override', `Merge ${key} #${input.prNumber} without the approval count (approvedBy developer): ${reason}`, result.reason ? `${result.state}: ${result.reason}` : result.state, key, result.jobId);
     const told = this.deps.announce ? await this.deps.announce(key, `The owner queued a merge of #${input.prNumber} with the approval override. Reason: ${reason}`).catch((error: unknown) => ({ ok: false, result: error instanceof Error ? error.message : 'failed' })) : { ok: false, result: 'no announcement path' };
     if (!told.ok) await this.record('Owner override', `The Discord announcement of ${key} #${input.prNumber} was not posted`, told.result, key, result.jobId);
@@ -1038,9 +1079,11 @@ export class DuetRunner {
       await this.record(saw, `Refused ${op.type}${ticket ? ` ${ticket}` : ''}`, why, ticket);
       return 'refused';
     };
-    const queue = async (kind: string, ticketKey: string | null, payload: Record<string, unknown>, dedupKey: string | null = null, did = `Queued ${kind}${ticketKey ? ` ${ticketKey}` : ''}`) => {
-      const result = await this.deps.conductor.enqueue({ kind, ticketKey, payload, dedupKey, planItemId: null, reason: saw });
-      await this.record(saw, did, result.reason ? `${result.state}: ${result.reason}` : result.state, ticketKey, result.jobId);
+    const queue = async (kind: string, ticketKey: string | null, payload: Record<string, unknown>, dedupKey: string | null = null, did = `Queued ${kind}${ticketKey ? ` ${ticketKey}` : ''}`, undo: UndoSpec | null = null) => {
+      const result = await this.enqueue({ kind, ticketKey, payload, dedupKey, planItemId: null, reason: saw });
+      const happens = !!result.jobId && LIVE_STATES.has(result.state) && result.state !== 'held';
+      const inverse = !happens ? null : undo ?? (result.state !== 'done' && CANCELLABLE.has(kind) && result.jobId ? { kind: 'cancel' as const, jobId: result.jobId } : null);
+      await this.record(saw, did, result.reason ? `${result.state}: ${result.reason}` : result.state, ticketKey, result.jobId, inverse);
       this.lastJobId = result.jobId;
       return result.state;
     };
@@ -1054,7 +1097,9 @@ export class DuetRunner {
           await this.askMerge(op);
           return 'asked';
         }
-        const result = await this.deps.conductor.enqueue({ kind: 'merge', ticketKey: op.ticketKey, payload: { prs: op.prs, dependsOn: op.dependsOn, ...extra }, reason: saw });
+        const held = await this.deps.crossCheck?.({ type: 'merge', ticketKey: op.ticketKey, prs: op.prs });
+        if (held) return refuse(`cross-check: ${held}`);
+        const result = await this.enqueue({ kind: 'merge', ticketKey: op.ticketKey, payload: { prs: op.prs, dependsOn: op.dependsOn, ...extra }, reason: saw });
         await this.record(saw, `Queued merge ${op.ticketKey}`, result.reason ? `${result.state}: ${result.reason}` : result.state, op.ticketKey, result.jobId);
         if (result.state === 'held' && /^impact [A-Z]/.test(result.reason ?? '') && extra.override !== 'impact') {
           await this.say(`Merge ${op.ticketKey} held: ${result.reason}. Run the checks of the hit tickets first, or merge anyway.`, 'need-you', [
@@ -1079,6 +1124,7 @@ export class DuetRunner {
         return state;
       }
       case 'qa': {
+        if (op.first && (await this.deps.settings()).qaPriority !== false && this.deps.conductor.prioritizeQa && (await this.dryRun())) return this.wouldDo(saw, `move QA ${op.ticketKey} first`, op.ticketKey);
         if (op.first && (await this.deps.settings()).qaPriority !== false && (await this.deps.conductor.prioritizeQa?.(op.ticketKey))) {
           await this.record(saw, `Moved QA ${op.ticketKey} first`, 'queued', op.ticketKey);
           return 'queued';
@@ -1089,6 +1135,7 @@ export class DuetRunner {
         if ((await this.deps.settings()).stopOps === false) return refuse('stop ops are off in Settings > Duet');
         if (!this.deps.stopWork) return refuse('this DOCK cannot stop sessions');
         if (counted(await this.recent(`Stopped ${op.what} ${op.ticketKey}`, new Date(now.getTime() - STOP_COOLDOWN_MS)))) return refuse(`${op.ticketKey} ${op.what} was stopped less than ${STOP_COOLDOWN_MS / 60_000} minutes ago`);
+        if (await this.dryRun()) return this.wouldDo(saw, `stop ${op.what} ${op.ticketKey}`, op.ticketKey);
         const stopped = await this.deps.stopWork(op.ticketKey, op.what);
         if (!stopped.ok) return refuse(stopped.reason);
         await this.record(saw, `Stopped ${op.what} ${op.ticketKey}`, stopped.reason, op.ticketKey);
@@ -1097,15 +1144,17 @@ export class DuetRunner {
       case 'clear-qa-labels': {
         if ((await this.deps.settings()).clearQaLabels === false) return refuse('clear-qa-labels is off in Settings > Duet');
         if (!this.deps.clearQaLabels) return refuse('this DOCK cannot clear labels');
+        if (await this.dryRun()) return this.wouldDo(saw, `clear QA labels ${op.ticketKey}`, op.ticketKey);
         const cleared = await this.deps.clearQaLabels(op.ticketKey);
         if (!cleared.ok) return refuse(cleared.reason);
-        await this.record(saw, `Cleared QA labels ${op.ticketKey}`, cleared.reason, op.ticketKey);
+        await this.record(saw, `Cleared QA labels ${op.ticketKey}`, cleared.reason, op.ticketKey, null, cleared.labels?.length ? { kind: 'labels', ticketKey: op.ticketKey, add: cleared.labels } : null);
         return 'done';
       }
       case 'shell': {
         if (!(await this.deps.settings()).shellOps) return refuse('shell ops are off in Settings > Duet');
         if (!this.deps.shell) return refuse('this DOCK has no shell ops');
         if (counted(await this.recent('Shell attempt', new Date(now.getTime() - 3600_000))) >= MAX_SHELL_PER_HOUR) return refuse(`${MAX_SHELL_PER_HOUR} shell commands in the last hour already`);
+        if (await this.dryRun()) return this.wouldDo(saw, `run shell ${op.cmd.slice(0, 120)}`, null);
         await this.record(saw, 'Shell attempt', op.cmd.slice(0, 120));
         const out = await this.deps.shell(op.cmd);
         if (!out.ok) return refuse(maskSecrets(out.text).slice(0, 300));
@@ -1120,7 +1169,10 @@ export class DuetRunner {
           if (!labels) return refuse(`the labels of ${op.ticketKey} could not be read: a move back to UAT MERGED needs them`);
           if (labels.includes(QA_WAIT_DEPENDENCY)) return refuse(`${op.ticketKey} has ${QA_WAIT_DEPENDENCY}: it stays in UAT CHECK; push the ticket it waits on instead`);
         }
-        return queue('status', op.ticketKey, { target: op.target }, null, statusDid(op.ticketKey, op.target));
+        const held = await this.deps.crossCheck?.({ type: 'status', ticketKey: op.ticketKey, target: op.target });
+        if (held) return refuse(`cross-check: ${held}`);
+        const before = this.deps.statusNow ? await this.deps.statusNow(op.ticketKey).catch(() => null) : null;
+        return queue('status', op.ticketKey, { target: op.target }, null, statusDid(op.ticketKey, op.target), statusUndo(op.ticketKey, before, op.target));
       }
       case 'jira-comment': {
         if (counted(await this.recent(`Queued jira-comment ${op.ticketKey}`, wibMidnight(now))) >= MAX_COMMENTS_PER_DAY) {
@@ -1148,12 +1200,14 @@ export class DuetRunner {
         const dueAt = op.at.startsWith('+') ? new Date(now.getTime() + Number(op.at.slice(1)) * 60_000) : new Date(op.at);
         if (Number.isNaN(dueAt.getTime()) || dueAt.getTime() <= now.getTime()) return refuse('the reminder time is in the past');
         if ((await this.deps.store.openReminders(this.developer, now)) >= MAX_REMINDERS) return refuse(`${MAX_REMINDERS} reminders are open already`);
+        if (await this.dryRun()) return this.wouldDo(saw, `set a reminder: ${op.text.slice(0, 80)}`, op.ticketKey);
         await this.deps.bus.emit({ source: 'Duet', kind: 'duet.remind', ticketKey: op.ticketKey, summary: `Reminder: ${op.text}`, dedupKey: `remind:${this.deps.newId()}`, dueAt });
         await this.armReminder();
         return 'reminder set';
       }
       case 'ask': {
         if (asksWorkOrder(op)) return refuse('the work order is Duet\'s to decide: fill free slots in plan order instead of asking');
+        if (await this.dryRun()) return this.wouldDo(saw, `ask: ${op.question.slice(0, 80)}`, op.ticketKey);
         const decision = await this.deps.store.addDecision(this.developer, op.ticketKey, op.question, op.choices);
         const asked = await this.say(op.question, 'need-you', op.choices.map((choice, index) => ({ id: `choice-${index + 1}`, label: choice.slice(0, 40), primary: index === 0, decisionId: decision.id })), op.ticketKey, null, null, { reason: op.reason, gated: true });
         if (op.ticketKey) {
@@ -1163,15 +1217,92 @@ export class DuetRunner {
         return 'asked';
       }
       case 'for-lead': {
+        if (await this.dryRun()) return this.wouldDo(saw, `hand ${op.url} to the DOCK lead`, op.ticketKey);
         await this.deps.bus.emit({ source: 'Duet', kind: 'lead.review', ticketKey: op.ticketKey, summary: op.text || `Review ${op.url}`, dedupKey: `for-lead:${op.url}`, payload: { url: op.url }, forLead: true });
         await this.record(saw, `Handed ${op.url} to the DOCK lead`, 'queued for the lead');
         return 'for lead';
+      }
+      case 'propose-fix': {
+        if ((await this.deps.settings()).proposeFix === false) return refuse('propose-fix is off in Settings > Duet');
+        if (!this.deps.proposeFix) return refuse('this DOCK has no blackboard to write a proposal to');
+        if ((await this.recent('Wrote fix proposal', wibMidnight(now))).length >= MAX_PROPOSALS_PER_DAY) return refuse(`${MAX_PROPOSALS_PER_DAY} fix proposals today already`);
+        const title = maskSecrets(op.title).replace(/\s+/g, ' ').trim();
+        if (await this.dryRun()) return this.wouldDo(saw, `write a fix proposal: ${title.slice(0, 80)}`, null);
+        await this.record(saw, 'Wrote fix proposal', `queued: ${title.slice(0, 120)}`);
+        try {
+          const file = await this.deps.proposeFix({ title, problem: op.problem, evidence: op.evidence, suggestion: op.suggestion }, now);
+          await this.record(saw, 'Saved fix proposal', `${title.slice(0, 120)}: ${file}`);
+        } catch (error) {
+          return refuse(`the proposal could not be written: ${maskSecrets(error instanceof Error ? error.message : 'failed').slice(0, 200)}`);
+        }
+        return 'done';
       }
       case 'docs-merge':
         if (by === 'duet') return refuse('DOCK proposes and merges the docs-sync pull requests itself');
         return this.mergeDocs(op.prs, saw);
     }
     return 'refused';
+  }
+
+  async undoAction(id: string): Promise<{ ok: boolean; reason: string }> {
+    const settings = await this.deps.settings();
+    if (settings.undo === false) throw new OrchestratorInputError('Undo is off in Settings > Duet');
+    const row = await this.deps.store.action?.(id);
+    if (!row || row.developer !== this.developer) throw new OrchestratorInputError('Unknown action');
+    const now = this.deps.now();
+    const refusal = undoRefusal({ undo: row.undo ?? null, undoneAt: row.undoneAt ?? null, at: row.at }, now);
+    if (refusal) throw new OrchestratorInputError(refusal);
+    const spec = readUndo(row.undo);
+    if (!spec) throw new OrchestratorInputError('This action cannot be undone');
+    if (spec.kind === 'cancel' ? spec.jobId !== row.jobId : 'ticketKey' in spec && spec.ticketKey !== row.ticketKey) throw new OrchestratorInputError('Unknown action');
+    const key = row.ticketKey ?? ('ticketKey' in spec ? spec.ticketKey : null);
+    if (key && spec.kind !== 'status' && (((settings.handsOff ?? []).includes(key.toUpperCase())) || !(await this.deps.myKeys()).has(key.toUpperCase()))) throw new OrchestratorInputError(`${key} is hands-off or not one of your tickets`);
+    if (settings.dryRun === true) {
+      await this.wouldDo('Developer asked', `undo ${row.did}`, row.ticketKey);
+      return { ok: true, reason: 'dry run: nothing changed' };
+    }
+    if (!(await this.deps.store.claimUndo?.(id, now))) throw new OrchestratorInputError('This action was already undone');
+    try {
+      const reason = await this.inverse(spec);
+      await this.record('Developer asked', `Undid ${row.did.replace(/^Queued /, '')}`, reason, row.ticketKey);
+      return { ok: true, reason };
+    } catch (error) {
+      await this.deps.store.releaseUndo?.(id).catch(() => undefined);
+      throw error;
+    }
+  }
+
+  private async inverse(spec: UndoSpec): Promise<string> {
+    switch (spec.kind) {
+      case 'cancel': {
+        if (!(await this.deps.conductor.cancel?.(spec.jobId).catch(() => false))) throw new OrchestratorInputError('The job could not be stopped: it may have finished already');
+        return `stopped job ${spec.jobId}`;
+      }
+      case 'status': {
+        const now = this.deps.statusNow ? await this.deps.statusNow(spec.ticketKey).catch(() => null) : null;
+        if (!now) throw new OrchestratorInputError(`The status of ${spec.ticketKey} could not be read: Undo would be blind`);
+        if (now.trim().toLowerCase() !== spec.from.toLowerCase()) throw new OrchestratorInputError(`${spec.ticketKey} is in ${now} now, not ${spec.from}: Undo would overwrite a newer move`);
+        const state = await this.runOp({ type: 'status', ticketKey: spec.ticketKey, target: spec.target }, 'developer');
+        if (state === 'refused') throw new OrchestratorInputError(this.lastRefusal ?? 'The status move was refused');
+        if (!LIVE_STATES.has(state) || state === 'held') throw new OrchestratorInputError(`The move back to ${spec.target} was ${state}: nothing changed`);
+        return `${state}: moved back to ${spec.target}`;
+      }
+      case 'labels': {
+        if (!this.deps.addLabels) throw new OrchestratorInputError('This DOCK cannot put labels back');
+        const [status, labels] = this.deps.statusNow && this.deps.labels ? await Promise.all([this.deps.statusNow(spec.ticketKey), this.deps.labels(spec.ticketKey)]).catch(() => [null, null] as const) : [null, null] as const;
+        if (!status || !labels) throw new OrchestratorInputError(`${spec.ticketKey} could not be read: the labels are not put back blind`);
+        if (!/^\s*uat\s*check\s*$/i.test(status)) throw new OrchestratorInputError(`${spec.ticketKey} is in ${status} now: the QA labels are not put back`);
+        const newer = labels.filter((label) => label.startsWith('QA-'));
+        if (newer.length) throw new OrchestratorInputError(`${spec.ticketKey} has ${newer.join(', ')} now: a newer QA result stands`);
+        await this.deps.addLabels(spec.ticketKey, spec.add);
+        return `put back ${spec.add.join(', ')}`;
+      }
+      case 'policy': {
+        if (!this.deps.disablePolicy) throw new OrchestratorInputError('This DOCK cannot switch a policy off');
+        await this.deps.disablePolicy(spec.id);
+        return 'policy switched off';
+      }
+    }
   }
 
   async askMerge(op: Extract<DuetOp, { type: 'merge' }>, why = '', override: string | null = null): Promise<void> {
@@ -1326,7 +1457,7 @@ export class DuetRunner {
           }
           continue;
         }
-        const result = await this.deps.conductor.enqueue({ kind: 'qa', ticketKey: bug.key, payload: { prs: [], rerun: true }, dedupKey: `stale:${bug.signal}`, planItemId: null, reason: 'Duet triage: the QA run is stale, rerun on current develop' });
+        const result = await this.enqueue({ kind: 'qa', ticketKey: bug.key, payload: { prs: [], rerun: true }, dedupKey: `stale:${bug.signal}`, planItemId: null, reason: 'Duet triage: the QA run is stale, rerun on current develop' });
         await this.record('Duet triage', `Queued QA rerun ${bug.key}`, result.reason ? `${result.state}: ${result.reason}` : result.state, bug.key, result.jobId);
         if (!LIVE_STATES.has(result.state)) continue;
         await this.deps.bus.emit({ source: 'Duet', kind: 'duet.stale-rerun', ticketKey: bug.key, summary: `QA rerun for ${bug.key}: ${triage.evidence}`, dedupKey, payload: { quiet: true } });
@@ -1334,7 +1465,7 @@ export class DuetRunner {
         continue;
       }
       if (triage.cause === 'environment') {
-        const result = await this.deps.conductor.enqueue({ kind: 'qa', ticketKey: bug.key, payload: { prs: [], proof: true }, dedupKey: `proof:${bug.signal}`, planItemId: null, reason: 'Duet triage: prove an environment cause' });
+        const result = await this.enqueue({ kind: 'qa', ticketKey: bug.key, payload: { prs: [], proof: true }, dedupKey: `proof:${bug.signal}`, planItemId: null, reason: 'Duet triage: prove an environment cause' });
         await this.record('Duet triage', `Queued proof ${bug.key}`, result.reason ? `${result.state}: ${result.reason}` : result.state, bug.key, result.jobId);
         if (!LIVE_STATES.has(result.state)) continue;
         await this.deps.bus.emit({ source: 'Duet', kind: 'duet.proof', ticketKey: bug.key, summary: `Proof run for ${bug.key}: ${triage.evidence}`, dedupKey, payload: { quiet: true } });
@@ -1452,7 +1583,7 @@ export class DuetRunner {
     for (const url of prs) {
       const pull = parsePull(url);
       const name = pull ? `${pull.repo} #${pull.number}` : url;
-      const result = await this.deps.conductor.enqueue({ kind: 'docs-merge', ticketKey: null, payload: { pr: url }, dedupKey: `docs-merge:${url}`, planItemId: null, reason: saw });
+      const result = await this.enqueue({ kind: 'docs-merge', ticketKey: null, payload: { pr: url }, dedupKey: `docs-merge:${url}`, planItemId: null, reason: saw });
       if (result.state === 'done') merged.push(name);
       else skipped.push(`${name} (${result.reason ?? result.state})`);
     }

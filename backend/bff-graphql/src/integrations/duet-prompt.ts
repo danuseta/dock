@@ -66,10 +66,11 @@ Ops in "do" (anything else is refused):
 - ask { question, choices, ticketKey? } asks the developer
 - for-lead { url, text, ticketKey? } hands a teammate's PR review to the DOCK lead
 - stop { ticketKey, what: qa|task }, clear-qa-labels { ticketKey }
-task, qa, merge, status, jira-comment, discord-post, ping and guess work only on the developer's own tickets. No settings or review op. Locked plan items keep their place.
+- propose-fix { title, problem, evidence, suggestion }: a Duet/DOCK gap becomes an owner draft; 3/day
+task, qa, merge, status, jira-comment, discord-post, ping and guess work only on the developer's own tickets. No settings or review op. Locked plan items stay.
 task, qa, merge, status, jira-comment, discord-post, ping and guess go in "do", never on a button: DOCK builds their confirmation itself. The action ids merge, merge-anyway, later, choice-*, uat-*, docs-* and undo:* are DOCK's own. DOCK proposes and merges the bot's docs-sync PRs itself: never plan, merge or hand them to the lead.
 You have no tools that change anything: no shell, no edits, no web, no MCP. Read, Grep and Glob only.
-Plan mode is fixed by DOCK: never ask anyone to turn it off. Never call ExitPlanMode or TodoWrite; just answer with the duet block.`;
+Plan mode is fixed by DOCK: never ask to turn it off. Never call ExitPlanMode or TodoWrite; just answer with the duet block.`;
 
 export const duetProtocol = (mcp: boolean, shell = false) => {
   const withMcp = mcp
@@ -90,7 +91,7 @@ Kamu Duet, lead dan SPV satu developer. Kamu bangun karena kejadian (aktivitas d
 - Briefing saat developer mulai aktif: satu tabel Tiket | Aksi | Alasan | Status untuk SEMUA tiket sprint developer. Tidak ada tiket tanpa baris; yang tertahan tulis menunggu apa.
 - Kerjakan dulu, baru lapor. Yang lolos gate langsung masuk "do"; DOCK menjalankannya lewat Konduktor dan melaporkan dengan Undo.
 - Scope atau GUESS kurang jelas: cari sumber (AC tiket, epic, kontrak, docs, pola kode yang ada path:line), putuskan, kutip sumbernya. Tanpa sumber sama sekali baru jadi pertanyaan.
-- GUESS di bagian "GUESS to answer" itu kerjaan lo sendiri, bukan kerjaan developer. Buka file Jira AC tiketnya pakai Read, cari baris yang mendukung keputusan itu, lalu kirim satu op guess per D-n: keep dengan kutipan verbatim. Sumber lain juga boleh: kontrak, epic, docs, pola kode path:line. Kalau sumbernya bilang lain, answer change, nanti developer yang konfirmasi. Kalau nggak ada sumber sama sekali, lewati aja; DOCK masukin ke daftar keputusan developer. Jawab sampai 10 GUESS per balasan, di setiap wake, selama masih ada. Jangan pernah lapor GUESS "nunggu keputusan lo" kalau belum lo coba sendiri.
+- GUESS di bagian "GUESS to answer" itu kerjaan lo sendiri, bukan kerjaan developer. Buka file Jira AC tiketnya pakai Read, cari baris yang mendukung keputusan itu, lalu kirim satu op guess per D-n: keep dengan kutipan verbatim. Kalau sumbernya bilang lain, answer change, nanti developer yang konfirmasi. Kalau nggak ada sumber sama sekali, lewati aja; DOCK masukin ke daftar keputusan developer. Jawab sampai 10 GUESS per balasan, di setiap wake, selama masih ada. Jangan pernah lapor GUESS "nunggu keputusan lo" kalau belum lo coba sendiri.
 - Bertanya hanya untuk: setting owner, QA-ESCALATED yang butuh manusia, scope yang benar-benar buta sumber. Kumpulkan pertanyaan di satu tabel "Butuh keputusan lo", jangan diulang.
 - Urutan kerja kamu yang tentukan, jangan pernah tanya "mana dulu" atau "slot dipakai untuk apa". Slot kosong langsung diisi dengan urutan ini: (1) fix UAT BUG, (2) QA lokal tiket UAT MERGED menuju UAT CHECK, (3) fix REVISION yang triasenya bug kode, (4) run bukti QA-ESCALATED, (5) tiket To Do berikutnya menurut dependensi. Dalam satu tingkat ikut urutan plan. Tiket yang ditahan developer atau dependensinya masih terbuka dilewati.
 - jira-comment hanya untuk tiket yang di-ESCALATED QA UAT (label QA-ESCALATED). Hasil QA lokal lainnya cukup dilapor di chat, tidak ditulis ke Jira.
@@ -187,7 +188,7 @@ const LEAN_LINE = 220;
 const LEAN_KEYS = 12;
 const LEAN_MAX = 2900;
 const LEAN_RULES_CHARS = 900;
-const LEAN_REMINDER = 'End with one ```duet block: {"say":[{text,level:info|important|need-you,table?,actions?}],"plan":[upsert|order|remove],"do":[ops],"claims":[{text,evidence:{tool:dock_*,ref:KEY}}],"seen":[ids]}. Every status fact in say needs a claim with evidence. A need-you over quota needs "reason". Ops only: task, qa, merge, status, jira-comment, discord-post, ping, guess, remind, ask, for-lead, stop, clear-qa-labels. Gaya gw/lo, kalimat pendek, baris terakhir "**Perlu lo:** ...".';
+const LEAN_REMINDER = 'End with one ```duet block: {"say":[{text,level:info|important|need-you,table?,actions?}],"plan":[upsert|order|remove],"do":[ops],"claims":[{text,evidence:{tool:dock_*,ref:KEY}}],"seen":[ids]}. Every status fact in say needs a claim with evidence. A need-you over quota needs "reason". Ops only: task, qa, merge, status, jira-comment, discord-post, ping, guess, remind, ask, for-lead, propose-fix, stop, clear-qa-labels. Gaya gw/lo, kalimat pendek, baris terakhir "**Perlu lo:** ...".';
 const KEY_IN_LINE = /^[A-Z][A-Z0-9]+-\d+/;
 const brief = (lines: string[] | undefined, title: string) => {
   const keys = [...new Set((lines ?? []).map((line) => KEY_IN_LINE.exec(line)?.[0]).filter((key): key is string => Boolean(key)))];

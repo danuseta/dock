@@ -686,6 +686,12 @@ export const DUET_SEND_DRAFT = gql`
   }
 `;
 
+export const DUET_UNDO_ACTION = gql`
+  mutation DuetUndoAction($id: ID!) {
+    duetUndoAction(id: $id) { ok reason }
+  }
+`;
+
 export const DUET_QA_STOP = gql`
   mutation DuetQaStop($key: String!) {
     duetQaStop(key: $key) { ok reason }
@@ -724,7 +730,7 @@ export const SET_DUET_PAUSED = gql`
 
 export const SET_DUET_SETTINGS = gql`
   mutation SetDuetSettings($input: DuetSettingsInput!, $pin: String) {
-    setDuetSettings(input: $input, pin: $pin) { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake flakyQuarantine qaAutoHeal duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap stopOps clearQaLabels qaPriority shellOps limitResume quotaPlanner autoGuess escalation needYouQuota digestHours ownerOverride claimCritic delegationCheck schedule riskRadar workspaceOffAt teamNudge uatLiaison uatLiaisonReply handsOff }
+    setDuetSettings(input: $input, pin: $pin) { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake flakyQuarantine qaAutoHeal duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap stopOps clearQaLabels qaPriority shellOps limitResume quotaPlanner autoGuess escalation needYouQuota digestHours ownerOverride claimCritic delegationCheck schedule riskRadar workspaceOffAt teamNudge uatLiaison uatLiaisonReply roleSplit plannerModel crossCheck dryRun undo proposeFix retro handsOff }
   }
 `;
 

@@ -1560,7 +1560,7 @@ export const protectedQueries = [
   'planningSprints', 'sprintDraft', 'sprintDraftVisuals', 'planningChatPrompt', 'sprintPlanSignal', 'planningFlow', 'planningSplitPage', 'previewSprintDraftPublish', 'sprintDrift', 'acIncoming', 'ticketSummary', 'ticketReadiness', 'ticketGrade',
   'checkpoints', 'sousFlow', 'ticketSousFlow', 'mergeGate', 'lightRunStats', 'sousFlowPrompt', 'opsRules', 'sprintStart', 'workspaceResources', 'qaQueue', 'qaQueuePosition', 'worktrees',
   'judgeDays', 'judgeDay', 'judgeWaiting', 'judgeSettings', 'lessons',
-  'duetStatus', 'duetPlan', 'duetMessages', 'duetActions', 'duetEvents', 'duetAgent', 'duetProgress', 'duetScore', 'duetPipeline', 'duetCapacity', 'duetRisk', 'duetDrafts', 'duetDossier', 'duetClaims', 'duetFeed', 'duetPolicies', 'duetDigest', 'duetOverridePreview', 'duetQaControl', 'duetHealth', 'conductorStatus',
+  'duetStatus', 'duetPlan', 'duetMessages', 'duetActions', 'duetEvents', 'duetAgent', 'duetProgress', 'duetScore', 'duetPipeline', 'duetCapacity', 'duetRisk', 'duetDrafts', 'duetDossier', 'duetClaims', 'duetFeed', 'duetRetro', 'duetPolicies', 'duetDigest', 'duetOverridePreview', 'duetQaControl', 'duetHealth', 'conductorStatus',
   'duetDaily', 'duetAgenda', 'previewDuetAgenda', 'duetStartDecision',
 ] as const;
 export const protectedMutations = [
@@ -1726,6 +1726,7 @@ export const protectedMutations = [
   'holdDuetStart',
   'askDuetStartAgain',
   'duetQaStop',
+  'duetUndoAction',
   'duetQaPrioritize',
   'duetSendDraft',
   'duetDismissDraft',

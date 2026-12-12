@@ -54,6 +54,14 @@ describe('DuetSources', () => {
     assert.deepEqual([...t.cache.keys()], ['jira-status']);
   });
 
+  it('marks a finished turn with asks from the last assistant text', async () => {
+    for (const [text, asks] of [['All done.', false], ['Can you confirm the scope?', true], ['I am blocked on the key', true], [null, true]] as const) {
+      const t = setup({ lastAssistantText: async () => text });
+      await t.sources.turnEnded({ sessionId: 's', ticketKey: 'QRD-1', failed: false });
+      assert.equal((t.emitted[0].payload as { asks: boolean }).asks, asks, String(text));
+    }
+  });
+
   it('labels PRs BE/FE through the Conductor\'s prSide', async () => {
     const t = setup({ signals: async () => ({ 'https://github.com/o/ms-admin-cf-backend/pull/5': { checks: 'failing', reviewDecision: 'none' } }) });
     t.cache.set('github', { 'https://github.com/o/ms-admin-cf-backend/pull/5': { status: 'open', checks: 'passing', review: null } });

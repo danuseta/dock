@@ -77,7 +77,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
       hasEvent: async (dedupKey) => events.some((row) => row.dedupKey === dedupKey),
     },
     developer: () => 'Danu',
-    myKeys: async () => new Set(['QRD-1647', 'QRD-1653']),
+    myKeys: async () => new Set(['QRD-1647', 'QRD-1653', 'QRD-1047']),
     myDiscordIds: async () => [],
     now: () => clock,
   });
@@ -95,7 +95,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
     now: () => clock,
     store,
     bus,
-    myKeys: async () => new Set(['QRD-1647', 'QRD-1653']),
+    myKeys: async () => new Set(['QRD-1647', 'QRD-1653', 'QRD-1047']),
     conductor: {
       enqueue: async (job) => {
         jobs.push(job);
@@ -1475,7 +1475,7 @@ describe('DuetRunner docs-sync PRs', () => {
     });
 
     const woken = async (quota: { usedPercentage: number; resetsAt: Date } | null, settings: Partial<DuetSettings> = {}) => {
-      const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, settings, deps: { quota: async () => quota } });
+      const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, settings: { roleSplit: false, ...settings }, deps: { quota: async () => quota } });
       await t.bus.emit({ source: 'Machine', kind: 'conductor.job-finished', ticketKey: 'QRD-1647', summary: 'qa QRD-1647 done', dedupKey: 'j1' });
       return { t, ran: await t.runner.wake() };
     };
@@ -1505,6 +1505,48 @@ describe('DuetRunner docs-sync PRs', () => {
       const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, deps: { quota: async () => ({ usedPercentage: 95, resetsAt: reset }) } });
       await t.bus.emit({ source: 'GitHub', kind: 'github.review', ticketKey: 'QRD-1647', summary: 'Approved BE #1568', dedupKey: 'g1' });
       assert.equal(await t.runner.wake(), true);
+    });
+
+    it('G5-1: with the role split on, routine events never wake the Planner and are marked read; a loud event does', async () => {
+      const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03', turnsDay: '2026-12-03', turns: 4 } });
+      await t.bus.emit({ source: 'Machine', kind: 'conductor.job-finished', ticketKey: 'QRD-1047', summary: 'qa QRD-1047 done', dedupKey: 'rs1' });
+      await t.bus.emit({ source: 'Machine', kind: 'conductor.slot-free', summary: 'slot free', dedupKey: 'rs2' });
+      assert.equal(await t.runner.wake(), false);
+      assert.equal(t.sent.length, 0);
+      assert.equal(t.sessions.get('Danu')?.turns, 4);
+      assert.equal((await t.bus.unread('Danu', 10)).length, 0);
+      await t.bus.emit({ source: 'Machine', kind: 'conductor.job-finished', ticketKey: 'QRD-1047', summary: 'qa QRD-1047 done', dedupKey: 'rs3' });
+      await t.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1047', summary: 'CI green', dedupKey: 'rs4' });
+      assert.equal(await t.runner.wake(), true);
+      assert.equal(t.sent.length, 1);
+      assert.equal(t.sessions.get('Danu')?.turns, 5, 'a Planner turn is counted for the day');
+    });
+
+    it('G5-1: roleSplit off keeps the old wake for routine events, and plannerModel picks the session model', async () => {
+      const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, settings: { roleSplit: false, plannerModel: 'sonnet' } });
+      await t.bus.emit({ source: 'Machine', kind: 'conductor.job-finished', ticketKey: 'QRD-1047', summary: 'qa QRD-1047 done', dedupKey: 'rs5' });
+      assert.equal(await t.runner.wake(), true);
+      assert.equal((t.sent[0].options as { model?: string }).model, 'sonnet');
+    });
+
+    it('G5-1: the cross-check holds a merge, Ready for Production and an override the fresh facts disagree with', async () => {
+      const seen: string[] = [];
+      const t = setup({ settings: { ownerOverride: true }, deps: { crossCheck: async (op: { type: string }) => { seen.push(op.type); return 'CI on FE #42 is failing now, not passing'; } } });
+      assert.equal(await t.runner.runOp({ type: 'merge', ticketKey: 'QRD-1047', prs: ['https://github.com/org/fe-repo/pull/42'], dependsOn: [] }, 'developer'), 'refused');
+      assert.equal(await t.runner.runOp({ type: 'status', ticketKey: 'QRD-1047', target: 'Ready for Production' }, 'duet'), 'refused');
+      const out = await t.runner.overrideApprovals({ ticketKey: 'QRD-1047', prUrl: 'https://github.com/org/fe-repo/pull/42', prNumber: 42, reason: 'urgent', overrideSha: 'a'.repeat(40) });
+      assert.equal(out.ok, false);
+      assert.match(out.reason, /^cross-check:/);
+      assert.deepEqual(seen, ['merge', 'status', 'merge']);
+      assert.deepEqual(t.jobs, []);
+      assert.equal(t.actions.filter((action) => action.result.startsWith('cross-check:')).length, 3);
+    });
+
+    it('G5-1: no cross-check hook, or one that returns null, lets the op through', async () => {
+      const open = setup({ deps: { crossCheck: async () => null } });
+      assert.notEqual(await open.runner.runOp({ type: 'status', ticketKey: 'QRD-1047', target: 'Ready for Production' }, 'duet'), 'refused');
+      const none = setup();
+      assert.notEqual(await none.runner.runOp({ type: 'status', ticketKey: 'QRD-1047', target: 'Ready for Production' }, 'duet'), 'refused');
     });
 
     it('events that were read once the reply applied no longer count as failed reads', async () => {

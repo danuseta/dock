@@ -124,6 +124,13 @@ export interface DuetSettings {
   teamNudge: boolean;
   uatLiaison: boolean;
   uatLiaisonReply: boolean;
+  roleSplit: boolean;
+  plannerModel: string;
+  crossCheck: string;
+  dryRun: boolean;
+  undo: boolean;
+  proposeFix: boolean;
+  retro: boolean;
   handsOff?: string[];
 }
 
@@ -204,6 +211,9 @@ export interface DuetQaControl {
 }
 
 export interface DuetFeedItem { id: string; kind: string; ticketKey: string | null; result: string; at: string; undoable: boolean }
+
+export interface DuetRetroWeek { from: string; to: string; needYou: number; claimsCorrected: number; ownerMessages: number; qaUtilisation: number | null; judgeGrade: string | null; turns: number; held: number; failed: number; undone: number }
+export interface DuetRetro { weekStart: string; current: DuetRetroWeek; previous: DuetRetroWeek; holdReasons: Array<{ reason: string; count: number }>; changes: string[] }
 
 export interface DuetAgentInfo {
   slug: string;

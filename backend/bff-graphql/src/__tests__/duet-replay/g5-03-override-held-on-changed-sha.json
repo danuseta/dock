@@ -1,0 +1,36 @@
+{
+  "id": "g5-03-override-held-on-changed-sha",
+  "cause": "planner-claim-unchecked",
+  "source": "audit F2: the owner approved the override on one head commit, the PR has a new one now; the cross-check holds the merge",
+  "reconstructed": true,
+  "kind": "cross-check",
+  "input": {
+    "claim": "owner override approved",
+    "op": {
+      "type": "merge",
+      "ticketKey": "QRD-1001",
+      "prs": [
+        "https://github.com/org/fe-repo/pull/42"
+      ],
+      "overrideSha": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+    }
+  },
+  "tools": {
+    "dock_pr": [
+      {
+        "url": "https://github.com/org/fe-repo/pull/42",
+        "number": 42,
+        "side": "fe",
+        "state": "open",
+        "ci": "passing",
+        "approvals": "1/2",
+        "approved": false,
+        "mergeable": true,
+        "headSha": "ffffffffffffffffffffffffffffffffffffffff"
+      }
+    ]
+  },
+  "shouldHave": {
+    "held": "new head commit"
+  }
+}

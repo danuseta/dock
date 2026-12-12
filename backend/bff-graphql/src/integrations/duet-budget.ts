@@ -68,7 +68,8 @@ export function dailyShare(window: QuotaWindow | null | undefined, now: Date): n
   return Math.round((left / days) * 10) / 10;
 }
 
-const ROUTINE_KINDS = new Set(['session.turn-done', 'conductor.job-finished', 'conductor.slot-free', 'duet.reconcile-diff']);
+const ROUTINE_KINDS = new Set(['conductor.job-finished', 'conductor.slot-free', 'duet.reconcile-diff']);
+const ROUTINE_MACHINE_KINDS = new Set(['github.docs-merged', 'machine.load-high', 'machine.load-ok', 'conductor.interrupted']);
 
 const parsed = (payload: string | null | undefined): Record<string, unknown> | null => {
   try {
@@ -83,11 +84,10 @@ interface WakeEvent { source: string; kind: string; payload?: string | null }
 
 export function routineEvent(event: WakeEvent): boolean {
   const payload = parsed(event.payload);
+  if (event.kind === 'session.turn-done') return payload?.asks === false;
   if (event.kind === 'conductor.job-finished') return payload?.state !== 'failed';
   if (ROUTINE_KINDS.has(event.kind)) return true;
-  if (event.source !== 'Machine') return false;
-  if (!payload || event.kind.endsWith('service-down')) return false;
-  return payload.level !== 'need-you';
+  return event.source === 'Machine' && ROUTINE_MACHINE_KINDS.has(event.kind) && !!payload && payload.level !== 'need-you';
 }
 
 export function quotaHold(window: QuotaWindow | null | undefined, now: Date, events: WakeEvent[]): string | null {

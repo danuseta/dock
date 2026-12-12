@@ -32,7 +32,12 @@ test('a failed job and a service-down event are not routine', () => {
   assert.equal(routineEvent({ source: 'Machine', kind: 'conductor.job-finished', payload: JSON.stringify({ state: 'done' }) }), true);
   assert.equal(routineEvent({ source: 'Machine', kind: 'machine.service-down' }), false);
   assert.equal(routineEvent({ source: 'Machine', kind: 'machine.other' }), false);
-  assert.equal(routineEvent({ source: 'Machine', kind: 'machine.other', payload: JSON.stringify({ level: 'info' }) }), true);
+  assert.equal(routineEvent({ source: 'Machine', kind: 'machine.other', payload: JSON.stringify({ level: 'info' }) }), false);
+  assert.equal(routineEvent({ source: 'Machine', kind: 'machine.load-high', payload: JSON.stringify({ quiet: true }) }), true);
+  assert.equal(routineEvent({ source: 'Machine', kind: 'machine.load-high', payload: JSON.stringify({ level: 'need-you' }) }), false);
+  assert.equal(routineEvent({ source: 'Session', kind: 'session.turn-done', payload: JSON.stringify({ asks: false }) }), true);
+  assert.equal(routineEvent({ source: 'Session', kind: 'session.turn-done', payload: JSON.stringify({ asks: true }) }), false);
+  assert.equal(routineEvent({ source: 'Session', kind: 'session.turn-done' }), false);
 });
 
 test('quota left and the daily share spread over the days to the reset', () => {
@@ -46,7 +51,7 @@ test('quota left and the daily share spread over the days to the reset', () => {
 test('only routine events wait, and only under 20% of the quota', () => {
   const low = { usedPercentage: 90, resetsAt: new Date('2026-12-06T03:00:00.000Z') };
   const high = { usedPercentage: 40, resetsAt: low.resetsAt };
-  const routine = [{ source: 'Machine', kind: 'conductor.job-finished' }, { source: 'Session', kind: 'session.turn-done' }];
+  const routine = [{ source: 'Machine', kind: 'conductor.job-finished' }, { source: 'Session', kind: 'session.turn-done', payload: JSON.stringify({ asks: false }) }];
   assert.match(quotaHold(low, NOW, routine) ?? '', /10% of the weekly quota is left.*marked read and left to the reconciler and triage/);
   assert.equal(quotaHold(high, NOW, routine), null);
   assert.equal(quotaHold(null, NOW, routine), null, 'an unknown quota never holds');

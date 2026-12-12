@@ -43,7 +43,7 @@ export function mergeDrafts(stored: Draft[], fresh: Draft[]): Draft[] {
   return [...kept, ...fresh.filter((draft) => !known.has(draft.id))].slice(-MAX_DRAFTS);
 }
 
-export interface TeamFlags { teamNudge: boolean; uatLiaison: boolean; uatLiaisonReply: boolean }
+export interface TeamFlags { teamNudge: boolean; uatLiaison: boolean; uatLiaisonReply: boolean; dryRun?: boolean }
 export interface TeamDeps {
   read(): Promise<Draft[]>;
   write(drafts: Draft[]): Promise<void>;
@@ -60,6 +60,7 @@ const auto = (draft: Draft, flags: TeamFlags) => (draft.kind === 'uat-reply' ? f
 
 export class TeamDrafts {
   private tail: Promise<unknown> = Promise.resolve();
+  private readonly wouldSend = new Set<string>();
 
   constructor(private readonly deps: TeamDeps) {}
 
@@ -82,6 +83,13 @@ export class TeamDrafts {
       if (live) {
         for (const draft of drafts.filter((item) => item.state === 'draft' && auto(item, flags))) {
           if (await this.deps.hold(draft, true)) continue;
+          if (flags.dryRun === true) {
+            if (!this.wouldSend.has(draft.id)) {
+              this.wouldSend.add(draft.id);
+              await this.deps.record(draft, 'dry-run: not sent').catch(() => undefined);
+            }
+            continue;
+          }
           drafts = await this.deliver(drafts, draft, done);
         }
       }

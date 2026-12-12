@@ -28,6 +28,8 @@ export interface DuetFacade {
   dossier(key: string): Promise<unknown>;
   claims(key?: string | null): Promise<unknown[]>;
   feed(limit?: number | null): Promise<unknown[]>;
+  retro(weekStart?: string | null): Promise<unknown>;
+  undoAction(id: string): Promise<unknown>;
   health(): Promise<unknown>;
   qaControl(): Promise<unknown>;
   qaStop(key: string): Promise<unknown>;
@@ -142,6 +144,7 @@ export function createDuetResolvers(deps: DuetResolverDeps) {
       }),
       duetClaims: async (_: unknown, { key }: { key?: string | null }) => (workspace() ? deps.duet().claims(key ?? null).catch(inputError) : []),
       duetFeed: async (_: unknown, { limit }: { limit?: number | null }) => (workspace() ? deps.duet().feed(limit ?? null).catch(inputError) : []),
+      duetRetro: async (_: unknown, { weekStart }: { weekStart?: string | null }) => (workspace() ? deps.duet().retro(weekStart ?? null).catch(inputError) : null),
       duetQaControl: async () => (workspace() ? deps.duet().qaControl().catch(inputError) : { active: null, queue: [], preflight: null, heals: [], quarantined: [], flakyQuarantine: true }),
       duetHealth: async () => (workspace() ? deps.duet().health().catch(inputError) : { ok: false, problems: [DUET_WORKSPACE_ONLY] }),
       conductorStatus: async () => run(() => deps.conductor().status()),
@@ -175,6 +178,7 @@ export function createDuetResolvers(deps: DuetResolverDeps) {
         return deps.duet().sendDraft(id);
       }),
       duetDismissDraft: async (_: unknown, { id }: { id: string }) => run(() => deps.duet().dismissDraft(id)),
+      duetUndoAction: async (_: unknown, { id }: { id: string }) => run(() => deps.duet().undoAction(id)),
       duetQaStop: async (_: unknown, { key }: { key: string }) => run(async () => {
         if (!(await deps.duet().ownsTicket(key))) throw new OrchestratorInputError('Unknown ticket');
         return deps.duet().qaStop(key);

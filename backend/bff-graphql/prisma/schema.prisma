@@ -823,6 +823,8 @@ model DuetAction {
   result    String
   ticketKey String?
   jobId     String?
+  undo      String?
+  undoneAt  DateTime?
 
   @@index([developer, at])
 }

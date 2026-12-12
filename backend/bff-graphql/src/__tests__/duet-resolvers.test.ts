@@ -47,6 +47,11 @@ function fakeDuet(overrides: Partial<DuetFacade> = {}): DuetFacade & { calls: st
     dossier: async (key) => ({ ticketKey: key, triage: null, decisions: [], attempts: [], qaRunId: null, qaVerdict: null, testedHeadBe: null, testedHeadFe: null }),
     claims: async () => [],
     feed: async () => [],
+    retro: async (weekStart) => ({ weekStart: weekStart ?? '2026-12-06' }),
+    undoAction: async (id) => {
+      calls.push(`undoAction:${id}`);
+      return { ok: true, reason: 'stopped' };
+    },
     health: record('health', { ok: true, problems: [] }),
     qaControl: record('qaControl', { active: null, queue: [], preflight: null, heals: [], quarantined: [], flakyQuarantine: true }),
     qaStop: async (key) => {
@@ -189,6 +194,16 @@ test('duet resolvers', async (t) => {
     }
     assert.deepStrictEqual(duet.calls.filter((call) => call.startsWith('qa')), ['qaControl', 'qaStop:QRD-1001', 'qaPrioritize:QRD-1001']);
     assert.deepStrictEqual(await build('laptop').Query.duetQaControl(), { active: null, queue: [], preflight: null, heals: [], quarantined: [], flakyQuarantine: true });
+  });
+
+  await t.test('duetUndoAction and duetRetro run on the workspace only', async () => {
+    const duet = fakeDuet();
+    const r = build('workspace', duet);
+    assert.deepStrictEqual(await r.Mutation.duetUndoAction(null, { id: 'a1' }), { ok: true, reason: 'stopped' });
+    assert.deepStrictEqual(await r.Query.duetRetro(null, { weekStart: null }), { weekStart: '2026-12-06' });
+    assert.deepStrictEqual(duet.calls.filter((call) => call.startsWith('undo')), ['undoAction:a1']);
+    await assert.rejects(() => build('laptop').Mutation.duetUndoAction(null, { id: 'a1' }), (error: unknown) => error instanceof GraphQLError && error.message === DUET_WORKSPACE_ONLY);
+    assert.equal(await build('laptop').Query.duetRetro(null, { weekStart: null }), null);
   });
 
   await t.test('duetOverrideApprovals needs the master PIN, the workspace and an own ticket', async () => {

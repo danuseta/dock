@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { crossCheck, type CrossOp } from '../integrations/duet-crosscheck';
 import { criticText, type ClaimResult, type ToolFetch } from '../integrations/duet-critic';
 import { approvalsLine, classifyRevision, type RevisionEvidence } from '../integrations/duet-plan';
 import { DuetRunner } from '../integrations/duet-runner';
@@ -28,12 +29,13 @@ interface Expect {
   ownerAsked?: boolean;
   cites?: string[];
   levels?: string[];
+  held?: string | null;
 }
 
 interface Scenario {
   id: string;
   cause: string;
-  kind?: 'triage' | 'approvals' | 'judge-row' | 'guess-policy' | 'escalation' | 'uat-liaison';
+  kind?: 'triage' | 'approvals' | 'judge-row' | 'guess-policy' | 'escalation' | 'uat-liaison' | 'cross-check';
   answerText?: string | null;
   source: string;
   wake?: { lines: string[]; facts: PromptFacts; conductor: string | null };
@@ -101,6 +103,12 @@ async function replay(scenario: Scenario): Promise<void> {
     assert.deepEqual(messages.map((row) => row.level), want.levels);
     return;
   }
+  if (scenario.kind === 'cross-check') {
+    const verdict = await crossCheck('rules', (scenario.input as { op: CrossOp }).op, async (tool) => (scenario.tools && tool in scenario.tools ? scenario.tools[tool] : null));
+    if (want.held) assert.ok(!verdict.ok && verdict.reason?.includes(want.held), `held: ${verdict.reason}`);
+    else assert.ok(verdict.ok, `held: ${verdict.reason}`);
+    return;
+  }
   if (scenario.kind === 'uat-liaison') {
     const input = scenario.input as { now: string; tickets: UatTicket[] };
     const report = liaison(input.tickets, { now: new Date(input.now) });
@@ -135,6 +143,10 @@ async function replay(scenario: Scenario): Promise<void> {
   for (const result of outcome.results) assert.ok(result.verdict !== 'ok' || result.evidenceRef, 'a claim is only ok with evidence');
 }
 
+test('the replay set runs with the role split on, its default', () => {
+  assert.equal(DEFAULT_DUET_SETTINGS.roleSplit, true);
+});
+
 test('the replay folder holds the scenarios and each has an id, a cause and a source', () => {
   assert.ok(scenarios.length >= 38, `${scenarios.length}`);
   assert.equal(new Set(scenarios.map((scenario) => scenario.id)).size, scenarios.length);
@@ -142,3 +154,36 @@ test('the replay folder holds the scenarios and each has an id, a cause and a so
 });
 
 for (const scenario of scenarios) test(`replay ${scenario.id} (${scenario.cause})`, () => replay(scenario));
+
+test('the whole replay set runs in dry run and not one write reaches Jira, Discord, GitHub, the Conductor or a shell', async () => {
+  const writes: string[] = [];
+  const forbid = (name: string) => async () => { writes.push(name); throw new Error(`side effect: ${name}`); };
+  const allowed = new Set(['recordAction', 'addMessage', 'countMessages', 'actionsDid', 'actions', 'planItems', 'savePlan', 'session', 'upsertSession', 'openReminders', 'openDecisions']);
+  const store = new Proxy({ addMessage: async (row: Record<string, unknown>) => ({ id: 'm1', ...row }), countMessages: async () => 0, actionsDid: async () => [], actions: async () => [], planItems: async () => [], savePlan: async () => undefined, session: async () => null, upsertSession: async () => ({}), openReminders: async () => 0, openDecisions: async () => [], recordAction: async () => undefined } as Record<string, unknown>, {
+    get: (target, name) => (typeof name === 'string' && !allowed.has(name) ? forbid(`store.${name}`) : target[name as string]),
+  });
+  let ops = 0;
+  let would = 0;
+  for (const scenario of scenarios) {
+    if (!scenario.answer) continue;
+    const parsed = parseDuetReply(`\`\`\`duet\n${JSON.stringify(scenario.answer)}\n\`\`\``);
+    if (!parsed.ok) continue;
+    const keys = new Set(JSON.stringify(scenario).match(/[A-Z][A-Z0-9]+-\d+/g) ?? []);
+    const recorded: string[] = [];
+    store.recordAction = async (input: { did: string; result: string }) => { recorded.push(`${input.did} => ${input.result}`); };
+    const runner = new DuetRunner({
+      developer: () => 'Danu', now: () => new Date('2026-12-12T03:00:00.000Z'), store,
+      settings: async () => ({ ...DEFAULT_DUET_SETTINGS, dryRun: true, shellOps: true }),
+      notify: async () => undefined, myKeys: async () => keys, newId: () => 'id1', labels: async () => [],
+      bus: { emit: forbid('bus.emit'), markRead: async () => undefined },
+      conductor: { enqueue: forbid('conductor.enqueue'), cancel: forbid('conductor.cancel'), prioritizeQa: forbid('conductor.prioritizeQa'), limits: async () => ({ askBeforeMerge: false }) },
+      stopWork: forbid('stopWork'), clearQaLabels: forbid('clearQaLabels'), shell: forbid('shell'), announce: forbid('announce'), addLabels: forbid('addLabels'), proposeFix: forbid('proposeFix'), disablePolicy: forbid('disablePolicy'),
+    } as never);
+    await runner.apply(parsed.reply);
+    ops += parsed.reply.do.length;
+    would += recorded.filter((line) => line.startsWith('Would ') && line.includes('=> dry-run')).length;
+  }
+  assert.deepEqual(writes, []);
+  assert.ok(ops > 0, 'the set has ops to run');
+  assert.ok(would > 0, 'a dry run records what it would do');
+});

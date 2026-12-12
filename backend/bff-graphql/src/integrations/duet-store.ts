@@ -5,11 +5,11 @@ import type { PlanRow } from './duet-plan';
 import { dayRange, type ScoreMetrics, type ScoreRows, type ScoreSource } from './duet-score';
 import type { Dossier, DossierStore, StateKind, StateRow, TicketStateStore } from './duet-dossier';
 
-export interface ActionInput { developer?: string; source: string; saw: string; did: string; result: string; ticketKey?: string | null; jobId?: string | null }
+export interface ActionInput { developer?: string; source: string; saw: string; did: string; result: string; ticketKey?: string | null; jobId?: string | null; undo?: unknown }
 export interface MessageInput { developer: string; role: 'duet' | 'user'; level?: string; text: string; actions?: unknown[] | null; override?: string | null; table?: { columns: string[]; rows: string[][] } | null }
 export interface DuetSessionRow { developer: string; chatSessionId: string | null; sessionDate: string | null; paused: boolean; handoff: string | null; handoffAt: Date | null; seenAt: Date | null; lastWakeAt: Date | null; turnsDay?: string | null; turns?: number; activeAt?: Date | null; endedAt?: Date | null; doneDay?: string | null }
 export interface DuetMessageRow { id: string; developer: string; role: string; level: string; text: string; actions: string | null; resolved: string | null; at: Date; override?: string | null; table?: string | null }
-export interface DuetActionRow { id: string; developer: string; at: Date; source: string; saw: string; did: string; result: string; ticketKey: string | null; jobId: string | null }
+export interface DuetActionRow { id: string; developer: string; at: Date; source: string; saw: string; did: string; result: string; ticketKey: string | null; jobId: string | null; undo?: string | null; undoneAt?: Date | null }
 export interface DuetDecisionRow { id: string; developer: string; ticketKey: string | null; question: string; choices: string; answer: string | null; answeredAt: Date | null; validUntil: Date | null; createdAt: Date }
 
 export type StoredPlanRow = PlanRow & { developer: string; date: string; session: string | null; sessionId: string | null; updatedAt: Date };
@@ -30,6 +30,9 @@ export interface RunnerStore {
   reopenMessage(id: string, actions: unknown[]): Promise<unknown>;
   recordAction(input: ActionInput & { developer: string }): Promise<unknown>;
   actions(developer: string, take: number, since?: Date): Promise<DuetActionRow[]>;
+  action?(id: string): Promise<DuetActionRow | null>;
+  claimUndo?(id: string, at: Date): Promise<boolean>;
+  releaseUndo?(id: string): Promise<unknown>;
   actionsDid(developer: string, did: string, since?: Date): Promise<DuetActionRow[]>;
   addDecision(developer: string, ticketKey: string | null, question: string, choices: string[]): Promise<DuetDecisionRow>;
   openDecisions(developer: string): Promise<DuetDecisionRow[]>;
@@ -176,8 +179,20 @@ export class DuetStore implements DuetBusStore, RunnerStore, TicketStateStore, D
 
   recordAction(input: ActionInput & { developer: string }) {
     return this.db.duetAction.create({
-      data: { developer: input.developer, source: input.source, saw: cut(input.saw, 1000), did: cut(input.did, 1000), result: cut(input.result, 1000), ticketKey: input.ticketKey ?? null, jobId: input.jobId ?? null },
+      data: { developer: input.developer, source: input.source, saw: cut(input.saw, 1000), did: cut(input.did, 1000), result: cut(input.result, 1000), ticketKey: input.ticketKey ?? null, jobId: input.jobId ?? null, undo: input.undo ? JSON.stringify(input.undo) : null },
     });
+  }
+
+  action(id: string) {
+    return this.db.duetAction.findUnique({ where: { id } });
+  }
+
+  async claimUndo(id: string, at: Date) {
+    return (await this.db.duetAction.updateMany({ where: { id, undoneAt: null }, data: { undoneAt: at } })).count === 1;
+  }
+
+  releaseUndo(id: string) {
+    return this.db.duetAction.update({ where: { id }, data: { undoneAt: null } });
   }
 
   actions(developer: string, take: number, since?: Date) {
@@ -186,6 +201,10 @@ export class DuetStore implements DuetBusStore, RunnerStore, TicketStateStore, D
 
   actionsDid(developer: string, did: string, since?: Date) {
     return this.db.duetAction.findMany({ where: { developer, did, ...(since ? { at: { gte: since } } : {}) }, orderBy: { at: 'desc' }, take: 200 });
+  }
+
+  retroActions(developer: string, since: Date) {
+    return this.db.duetAction.findMany({ where: { developer, at: { gte: since } }, select: { did: true, result: true, at: true }, orderBy: { at: 'desc' }, take: 5000 });
   }
 
   countActions(developer: string, since: Date) {

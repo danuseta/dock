@@ -47,6 +47,13 @@ describe('duet reconciler', () => {
     assert.equal(env.flows.length, 1);
   });
 
+  it('does not enqueue under dry run', async () => {
+    const env = setup({ tickets: [ticket('QRD-1001', 'UAT MERGED')], settings: { dryRun: true } });
+    const result = await env.reconciler.tick();
+    assert.equal(env.queued.length, 0);
+    assert.equal(result.queued, null);
+  });
+
   it('does nothing outside 08:00 to 22:45 WIB', async () => {
     for (const now of [new Date('2026-12-11T23:30:00Z'), new Date('2026-12-12T16:00:00Z')]) {
       const env = setup({ now, tickets: [ticket('QRD-1001', 'UAT MERGED')] });

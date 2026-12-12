@@ -132,7 +132,9 @@ export class Reconciler {
       const key = nextQa({ tickets: waiting, order, ready });
       if (!key) return;
       tried.add(key.toUpperCase());
-      const out = await this.deps.enqueue({ kind: 'qa', ticketKey: key, payload: { prs: [] }, dedupKey: `reconcile:qa:${key}:${day}`, planItemId: null, reason: 'Duet reconcile: QA slot free, ticket waits at UAT MERGED' });
+      const out = settings.dryRun === true
+        ? { state: 'dry-run', jobId: null, reason: `dry run: qa ${key} not queued` }
+        : await this.deps.enqueue({ kind: 'qa', ticketKey: key, payload: { prs: [] }, dedupKey: `reconcile:qa:${key}:${day}`, planItemId: null, reason: 'Duet reconcile: QA slot free, ticket waits at UAT MERGED' });
       await this.deps.record(`Queued qa ${key}`, out.reason ? `${out.state}: ${out.reason}` : out.state, key, out.jobId);
       if (out.state === 'dropped') continue;
       if (['queued', 'running', 'done', 'held'].includes(out.state)) result.queued = key;

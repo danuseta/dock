@@ -19,12 +19,13 @@ import { sessionUrl } from '../chat/sessionRoute';
 import { isPhone } from '../lib/phone';
 import { cn } from '../lib/cn';
 import { CACHED_QUERY_OPTIONS } from '../lib/queryPolicy';
-import { GET_DUET_ACTIONS, GET_DUET_AGENT, GET_DUET_CAPACITY, GET_DUET_DRAFTS, GET_DUET_RISK, GET_DUET_CLAIMS, GET_DUET_DIGEST, GET_DUET_FEED, GET_DUET_MESSAGES, GET_DUET_PIPELINE, GET_DUET_PLAN, GET_DUET_QA_CONTROL, GET_DUET_PROGRESS, GET_DUET_SCORE, GET_DUET_STATUS } from '../graphql/queries';
-import { ADD_PLAN_ITEM, ANSWER_DUET, DUET_ACTIVITY, DUET_DISMISS_DRAFT, DUET_QA_PRIORITIZE, DUET_SEND_DRAFT, DUET_QA_STOP, LOCK_PLAN_ITEM, MARK_DUET_SEEN, MOVE_PLAN_ITEM, REMOVE_PLAN_ITEM, SEND_DUET_MESSAGE, SET_DUET_PAUSED, SET_PLAN_ITEM_STATE, START_DUET } from '../graphql/mutations';
+import { GET_DUET_ACTIONS, GET_DUET_AGENT, GET_DUET_CAPACITY, GET_DUET_DRAFTS, GET_DUET_RISK, GET_DUET_CLAIMS, GET_DUET_DIGEST, GET_DUET_FEED, GET_DUET_RETRO, GET_DUET_MESSAGES, GET_DUET_PIPELINE, GET_DUET_PLAN, GET_DUET_QA_CONTROL, GET_DUET_PROGRESS, GET_DUET_SCORE, GET_DUET_STATUS } from '../graphql/queries';
+import { ADD_PLAN_ITEM, ANSWER_DUET, DUET_ACTIVITY, DUET_DISMISS_DRAFT, DUET_QA_PRIORITIZE, DUET_SEND_DRAFT, DUET_QA_STOP, DUET_UNDO_ACTION, LOCK_PLAN_ITEM, MARK_DUET_SEEN, MOVE_PLAN_ITEM, REMOVE_PLAN_ITEM, SEND_DUET_MESSAGE, SET_DUET_PAUSED, SET_PLAN_ITEM_STATE, START_DUET } from '../graphql/mutations';
 import { DuetProgressPanel } from '../duet/DuetProgressPanel';
 import { DuetScoreStrip } from '../duet/DuetScoreStrip';
+import { DuetRetroCard } from '../duet/DuetRetroCard';
 import { DuetSettingsDialog } from '../duet/DuetSettingsDialog';
-import { PLAN_FILTERS, actionTarget, TIMELINE_SHOWN, filterPlan, firstUnseenId, matchesFilter, moveTarget, openCount, reorder, workableLine, type DuetAction, type DuetAgentInfo, type DuetCapacity as DuetCapacityData, type DuetClaim, type DuetDraft as DuetDraftData, type DuetDigestBucket, type DuetFeedItem, type DuetHealth, type DuetMessage, type DuetPipelineTicket, type DuetPlan, type DuetProgress, type DuetRisk as DuetRiskData, type DuetQaControl as DuetQaControlData, type DuetScoreDay, type DuetStatus, type MessageAction, type PlanFilter, type PlanItem } from '../duet/types';
+import { PLAN_FILTERS, actionTarget, TIMELINE_SHOWN, filterPlan, firstUnseenId, matchesFilter, moveTarget, openCount, reorder, workableLine, type DuetAction, type DuetAgentInfo, type DuetCapacity as DuetCapacityData, type DuetClaim, type DuetDraft as DuetDraftData, type DuetDigestBucket, type DuetFeedItem, type DuetHealth, type DuetMessage, type DuetPipelineTicket, type DuetPlan, type DuetProgress, type DuetRisk as DuetRiskData, type DuetQaControl as DuetQaControlData, type DuetRetro, type DuetScoreDay, type DuetStatus, type MessageAction, type PlanFilter, type PlanItem } from '../duet/types';
 
 const POLL_MS = 5000;
 const SLOW_POLL_MS = 30000;
@@ -145,12 +146,14 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
   const { data: claimData } = useQuery<{ duetClaims: DuetClaim[] }>(GET_DUET_CLAIMS, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? SLOW_POLL_MS : 0 });
   const { data: digestData } = useQuery<{ duetDigest: DuetDigestBucket[] }>(GET_DUET_DIGEST, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? SLOW_POLL_MS : 0 });
   const { data: feedData } = useQuery<{ duetFeed: DuetFeedItem[] }>(GET_DUET_FEED, { ...CACHED_QUERY_OPTIONS, variables: { limit: 20 }, pollInterval: visible ? SLOW_POLL_MS : 0 });
+  const { data: retroData } = useQuery<{ duetRetro: DuetRetro | null }>(GET_DUET_RETRO, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? MINUTE_POLL_MS * 5 : 0 });
   const { data: qaControlData } = useQuery<{ duetQaControl: DuetQaControlData }>(GET_DUET_QA_CONTROL, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? SLOW_POLL_MS : 0 });
   const { data: capacityData } = useQuery<{ duetCapacity: DuetCapacityData }>(GET_DUET_CAPACITY, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? MINUTE_POLL_MS : 0 });
   const { data: riskData } = useQuery<{ duetRisk: DuetRiskData }>(GET_DUET_RISK, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? MINUTE_POLL_MS : 0 });
   const { data: draftData } = useQuery<{ duetDrafts: DuetDraftData[] }>(GET_DUET_DRAFTS, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? MINUTE_POLL_MS : 0 });
   const [sendDraft, sendDraftState] = useMutation(DUET_SEND_DRAFT, { refetchQueries: [{ query: GET_DUET_DRAFTS }], awaitRefetchQueries: true });
   const [dismissDraft] = useMutation(DUET_DISMISS_DRAFT, { refetchQueries: [{ query: GET_DUET_DRAFTS }], awaitRefetchQueries: true });
+  const [undoAction, undoActionState] = useMutation(DUET_UNDO_ACTION, { refetchQueries: [{ query: GET_DUET_FEED, variables: { limit: 20 } }, { query: GET_DUET_ACTIONS }], awaitRefetchQueries: true });
   const [stopQa, stopQaState] = useMutation(DUET_QA_STOP, { refetchQueries: [{ query: GET_DUET_QA_CONTROL }], awaitRefetchQueries: true });
   const [prioritizeQa, prioritizeQaState] = useMutation(DUET_QA_PRIORITIZE, { refetchQueries: [{ query: GET_DUET_QA_CONTROL }], awaitRefetchQueries: true });
   const [reportActivity, activityState] = useMutation(DUET_ACTIVITY);
@@ -487,7 +490,9 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
 
           <DuetDigest buckets={digestData?.duetDigest ?? []} onOpen={setDossierKey} />
 
-          <DuetFeed items={feedData?.duetFeed ?? []} />
+          <DuetFeed items={feedData?.duetFeed ?? []} busy={undoActionState.loading} onUndo={(id) => undoAction({ variables: { id } }).catch(fail)} />
+
+          <DuetRetroCard retro={retroData?.duetRetro ?? null} />
         </div>
       </div>
 

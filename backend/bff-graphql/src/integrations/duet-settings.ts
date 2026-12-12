@@ -4,14 +4,16 @@ import { OrchestratorInputError } from './orchestrator';
  * `idleMinutes`: minutes without DOCK activity after which the developer's work session ends and Duet writes the recap.
  * `handsOff`: ticket keys Duet never acts on: no op, no session, no GUESS.
  */
-export interface DuetSettings { model: string; effort: string; pushNotify: boolean; discordDm: boolean; discordUserId: string | null; mergeDocsSync: boolean; autoRfpAfterProof: boolean; retryBrake: boolean; flakyQuarantine: boolean; qaAutoHeal: boolean; duetMcp: boolean; claimCritic: boolean; delegationCheck: boolean; criticModel: string; fsm: boolean; reconcile: boolean; reconcileWeekends: boolean; reliableEvents: boolean; turnCap: number; stopOps: boolean; clearQaLabels: boolean; qaPriority: boolean; shellOps: boolean; limitResume: boolean; quotaPlanner: boolean; autoGuess: boolean; escalation: boolean; needYouQuota: number; digestHours: number; ownerOverride: boolean; schedule: boolean; riskRadar: boolean; workspaceOffAt: string; teamNudge: boolean; uatLiaison: boolean; uatLiaisonReply: boolean; idleMinutes: number; handsOff: string[] }
+export interface DuetSettings { model: string; effort: string; pushNotify: boolean; discordDm: boolean; discordUserId: string | null; mergeDocsSync: boolean; autoRfpAfterProof: boolean; retryBrake: boolean; flakyQuarantine: boolean; qaAutoHeal: boolean; duetMcp: boolean; claimCritic: boolean; delegationCheck: boolean; criticModel: string; fsm: boolean; reconcile: boolean; reconcileWeekends: boolean; reliableEvents: boolean; turnCap: number; stopOps: boolean; clearQaLabels: boolean; qaPriority: boolean; shellOps: boolean; limitResume: boolean; quotaPlanner: boolean; autoGuess: boolean; escalation: boolean; needYouQuota: number; digestHours: number; ownerOverride: boolean; schedule: boolean; riskRadar: boolean; workspaceOffAt: string; teamNudge: boolean; uatLiaison: boolean; uatLiaisonReply: boolean; roleSplit: boolean; plannerModel: string; crossCheck: string; dryRun: boolean; undo: boolean; proposeFix: boolean; retro: boolean; idleMinutes: number; handsOff: string[] }
 
 export const DUET_SETTINGS_KEY = 'duetSettings';
 export const DUET_MEMORY_KEY = 'duetMemory';
-export const DEFAULT_DUET_SETTINGS: DuetSettings = { model: 'opus', effort: 'high', pushNotify: true, discordDm: true, discordUserId: null, mergeDocsSync: false, autoRfpAfterProof: true, retryBrake: true, flakyQuarantine: true, qaAutoHeal: true, duetMcp: true, claimCritic: true, delegationCheck: true, criticModel: 'none', fsm: true, reconcile: true, reconcileWeekends: false, reliableEvents: true, turnCap: 150, stopOps: true, clearQaLabels: true, qaPriority: true, shellOps: false, limitResume: true, quotaPlanner: true, autoGuess: false, escalation: true, needYouQuota: 5, digestHours: 2, ownerOverride: false, schedule: true, riskRadar: true, workspaceOffAt: '23:00', teamNudge: false, uatLiaison: true, uatLiaisonReply: false, idleMinutes: 60, handsOff: [] };
+export const DEFAULT_DUET_SETTINGS: DuetSettings = { model: 'opus', effort: 'high', pushNotify: true, discordDm: true, discordUserId: null, mergeDocsSync: false, autoRfpAfterProof: true, retryBrake: true, flakyQuarantine: true, qaAutoHeal: true, duetMcp: true, claimCritic: true, delegationCheck: true, criticModel: 'none', fsm: true, reconcile: true, reconcileWeekends: false, reliableEvents: true, turnCap: 150, stopOps: true, clearQaLabels: true, qaPriority: true, shellOps: false, limitResume: true, quotaPlanner: true, autoGuess: false, escalation: true, needYouQuota: 5, digestHours: 2, ownerOverride: false, schedule: true, riskRadar: true, workspaceOffAt: '23:00', teamNudge: false, uatLiaison: true, uatLiaisonReply: false, roleSplit: true, plannerModel: 'default', crossCheck: 'rules', dryRun: false, undo: true, proposeFix: true, retro: true, idleMinutes: 60, handsOff: [] };
 
 const MODELS = ['opus', 'sonnet', 'haiku'];
 const CRITIC_MODELS = ['none'];
+const PLANNER_MODELS = ['default', ...MODELS];
+const CROSS_CHECKS = ['off', 'rules'];
 const OFF_AT = /^([01]\d|2[0-3]):[0-5]\d$/;
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const USER_ID = /^\d{5,25}$/;
@@ -89,6 +91,13 @@ export function readDuetSettings(raw: string | null | undefined): DuetSettings {
     teamNudge: value.teamNudge === true,
     uatLiaison: typeof value.uatLiaison === 'boolean' ? value.uatLiaison : DEFAULT_DUET_SETTINGS.uatLiaison,
     uatLiaisonReply: value.uatLiaisonReply === true,
+    roleSplit: typeof value.roleSplit === 'boolean' ? value.roleSplit : DEFAULT_DUET_SETTINGS.roleSplit,
+    plannerModel: typeof value.plannerModel === 'string' && PLANNER_MODELS.includes(value.plannerModel) ? value.plannerModel : DEFAULT_DUET_SETTINGS.plannerModel,
+    crossCheck: typeof value.crossCheck === 'string' && CROSS_CHECKS.includes(value.crossCheck) ? value.crossCheck : DEFAULT_DUET_SETTINGS.crossCheck,
+    dryRun: value.dryRun === true,
+    undo: typeof value.undo === 'boolean' ? value.undo : DEFAULT_DUET_SETTINGS.undo,
+    proposeFix: typeof value.proposeFix === 'boolean' ? value.proposeFix : DEFAULT_DUET_SETTINGS.proposeFix,
+    retro: typeof value.retro === 'boolean' ? value.retro : DEFAULT_DUET_SETTINGS.retro,
     idleMinutes: idleOk(value.idleMinutes) ? value.idleMinutes : DEFAULT_DUET_SETTINGS.idleMinutes,
     handsOff: ticketKeys(value.handsOff),
   };
@@ -113,9 +122,13 @@ export function validateDuetSettings(input: unknown): DuetSettings {
   if (input.delegationCheck != null && typeof input.delegationCheck !== 'boolean') throw new OrchestratorInputError('delegationCheck must be true or false');
   if (input.criticModel != null && !CRITIC_MODELS.includes(String(input.criticModel))) throw new OrchestratorInputError(`criticModel must be one of ${CRITIC_MODELS.join(', ')}`);
   for (const flag of ['fsm', 'reconcile', 'reconcileWeekends', 'reliableEvents', 'stopOps', 'clearQaLabels', 'qaPriority', 'shellOps', 'limitResume', 'quotaPlanner', 'autoGuess', 'escalation', 'ownerOverride'] as const) if (input[flag] != null && typeof input[flag] !== 'boolean') throw new OrchestratorInputError(`${flag} must be true or false`);
+  for (const flag of ['dryRun', 'undo', 'proposeFix', 'retro'] as const) if (input[flag] != null && typeof input[flag] !== 'boolean') throw new OrchestratorInputError(`${flag} must be true or false`);
   if (input.needYouQuota != null && !quotaOk(input.needYouQuota)) throw new OrchestratorInputError(`needYouQuota must be a whole number from ${MIN_QUOTA} to ${MAX_QUOTA}`);
   if (input.digestHours != null && !digestOk(input.digestHours)) throw new OrchestratorInputError(`digestHours must be a whole number from ${MIN_DIGEST} to ${MAX_DIGEST}`);
   for (const flag of ['schedule', 'riskRadar', 'teamNudge', 'uatLiaison', 'uatLiaisonReply'] as const) if (input[flag] != null && typeof input[flag] !== 'boolean') throw new OrchestratorInputError(`${flag} must be true or false`);
+  if (input.roleSplit != null && typeof input.roleSplit !== 'boolean') throw new OrchestratorInputError('roleSplit must be true or false');
+  if (input.plannerModel != null && !PLANNER_MODELS.includes(String(input.plannerModel))) throw new OrchestratorInputError(`plannerModel must be one of ${PLANNER_MODELS.join(', ')}`);
+  if (input.crossCheck != null && !CROSS_CHECKS.includes(String(input.crossCheck))) throw new OrchestratorInputError(`crossCheck must be one of ${CROSS_CHECKS.join(', ')}`);
   if (input.workspaceOffAt != null && !(typeof input.workspaceOffAt === 'string' && OFF_AT.test(input.workspaceOffAt.trim()))) throw new OrchestratorInputError('workspaceOffAt must be a time like 23:00');
   if (input.turnCap != null && !capOk(input.turnCap)) throw new OrchestratorInputError(`turnCap must be a whole number from ${MIN_TURN_CAP} to ${MAX_TURN_CAP}`);
   if (input.idleMinutes != null && !idleOk(input.idleMinutes)) throw new OrchestratorInputError(`idleMinutes must be a whole number from ${MIN_IDLE} to ${MAX_IDLE}`);
@@ -154,6 +167,13 @@ export function validateDuetSettings(input: unknown): DuetSettings {
     teamNudge: input.teamNudge === true,
     uatLiaison: input.uatLiaison == null ? DEFAULT_DUET_SETTINGS.uatLiaison : input.uatLiaison === true,
     uatLiaisonReply: input.uatLiaisonReply === true,
+    roleSplit: input.roleSplit == null ? DEFAULT_DUET_SETTINGS.roleSplit : input.roleSplit === true,
+    plannerModel: input.plannerModel == null ? DEFAULT_DUET_SETTINGS.plannerModel : String(input.plannerModel),
+    crossCheck: input.crossCheck == null ? DEFAULT_DUET_SETTINGS.crossCheck : String(input.crossCheck),
+    dryRun: input.dryRun === true,
+    undo: input.undo == null ? DEFAULT_DUET_SETTINGS.undo : input.undo === true,
+    proposeFix: input.proposeFix == null ? DEFAULT_DUET_SETTINGS.proposeFix : input.proposeFix === true,
+    retro: input.retro == null ? DEFAULT_DUET_SETTINGS.retro : input.retro === true,
     idleMinutes: idleOk(input.idleMinutes) ? input.idleMinutes : DEFAULT_DUET_SETTINGS.idleMinutes,
     handsOff: ticketKeys(handsOff),
   };

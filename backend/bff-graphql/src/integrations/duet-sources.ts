@@ -33,6 +33,7 @@ export interface DuetSourcesDeps {
   qaComments(key: string): Promise<SourceQaComment[]>;
   closedTexts: string[];
   delegation?(turn: { sessionId: string; ticketKey: string | null }): Promise<void>;
+  lastAssistantText?(sessionId: string): Promise<string | null>;
   team?(): Promise<void>;
   now(): Date;
 }
@@ -43,6 +44,7 @@ const short = (text: string, max = 160) => (text.length > max ? `${text.slice(0,
 const prLabel = (pr: SourcePr) => `${prSide(pr.url)?.toUpperCase() ?? pr.repo} #${pr.number}`;
 const QA_COMMENT_TTL_MS = 2 * 24 * 3600_000;
 const QUIET_TITLE = /^(Review|Judge)-/;
+const ASKS = /\?|need you|perlu lo|butuh|blocked/i;
 
 export class DuetSources {
   private ticking = new Set<string>();
@@ -69,8 +71,9 @@ export class DuetSources {
     const detail = session.statusDetail ?? '';
     const closed = turn.failed && this.deps.closedTexts.some((text) => detail.startsWith(text));
     const kind = !turn.failed ? 'session.turn-done' : closed ? 'session.closed' : 'session.failed';
+    const asks = !turn.failed ? ASKS.test((await this.deps.lastAssistantText?.(turn.sessionId).catch(() => null)) ?? '?') : null;
     const summary = !turn.failed ? `${session.title} finished a turn` : `${session.title} ${closed ? 'was closed' : 'failed'}: ${short(detail || 'no detail')}`;
-    await this.deps.emit({ source: 'Session', kind, ticketKey: turn.ticketKey ?? session.ticketKey, summary, dedupKey: `turn:${turn.sessionId}:${at}`, payload: { sessionId: turn.sessionId, ...(QUIET_TITLE.test(session.title) ? { quiet: true } : {}) } });
+    await this.deps.emit({ source: 'Session', kind, ticketKey: turn.ticketKey ?? session.ticketKey, summary, dedupKey: `turn:${turn.sessionId}:${at}`, payload: { sessionId: turn.sessionId, ...(asks === null ? {} : { asks }), ...(QUIET_TITLE.test(session.title) ? { quiet: true } : {}) } });
     if (!turn.failed && /^Task-/.test(session.title)) await this.deps.delegation?.({ sessionId: turn.sessionId, ticketKey: turn.ticketKey ?? session.ticketKey }).catch(() => undefined);
   }
 

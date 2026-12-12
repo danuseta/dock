@@ -54,6 +54,17 @@ test('team nudges', async (t) => {
     assert.deepEqual(harness.drafts.map((draft) => draft.state), ['draft']);
   });
 
+  await t.test('under dry run an auto draft is not sent and a Would line is recorded once', async () => {
+    const harness = store();
+    const fresh = nudgeDrafts([nudgeTicket({ waitKeys: ['QRD-2001'], teammate: true, since: ago(60) })], NOW);
+    await harness.team.refresh(fresh, { ...flags({ teamNudge: true }), dryRun: true });
+    await harness.team.refresh(fresh, { ...flags({ teamNudge: true }), dryRun: true });
+    assert.deepEqual(harness.sent, []);
+    assert.deepEqual(harness.drafts.map((draft) => draft.state), ['draft']);
+    assert.equal(harness.recorded.length, 1);
+    assert.match(harness.recorded[0], /dry-run/);
+  });
+
   await t.test('with teamNudge on a draft is sent once; a failed send is kept and is not retried by itself', async () => {
     const harness = store([], { send: async () => ({ ok: false, result: 'Held: no Discord thread for QRD-1001' }) });
     const fresh = nudgeDrafts([nudgeTicket({ waitKeys: ['QRD-2001'], teammate: true, since: ago(60) })], NOW);

@@ -138,6 +138,15 @@ describe('Duet MCP safety', () => {
     assert.equal(JSON.parse((await t.mcp.call('dock_worktree', { ticketKey: 'QRD-1001' })).text).reads, 2);
   });
 
+  it('callFresh skips the memo and refreshes it', async () => {
+    const clock = 1_000_000;
+    let reads = 0;
+    const t = setup({ now: () => clock, worktree: async () => { reads += 1; return { reads }; } });
+    await t.mcp.call('dock_worktree', { ticketKey: 'QRD-1001' });
+    assert.equal(JSON.parse((await t.mcp.callFresh('dock_worktree', { ticketKey: 'QRD-1001' })).text).reads, 2);
+    assert.equal(JSON.parse((await t.mcp.call('dock_worktree', { ticketKey: 'QRD-1001' })).text).reads, 2);
+  });
+
   it('turns the lean prompt on only after the stdio proxy fetched the tools', () => {
     assert.equal(mcpWired(true, 0), false);
     assert.equal(mcpWired(false, Date.now()), false);

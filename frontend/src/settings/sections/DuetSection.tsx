@@ -12,6 +12,8 @@ import type { DuetAgentInfo, DuetPolicy, DuetSettings } from '../../duet/types';
 import { AGENDA_PLACEHOLDERS, DEFAULT_AGENDA_TEMPLATE, WEEK_DAYS, workDaysText, type DuetDaily } from '../../duet/agenda';
 
 const TURN_CAPS = [50, 100, 150, 200, 300, 500, 1000];
+const PLANNER_MODELS = [{ value: 'default', label: 'Default' }, { value: 'opus', label: 'Opus' }, { value: 'sonnet', label: 'Sonnet' }, { value: 'haiku', label: 'Haiku' }];
+const CROSS_CHECKS = [{ value: 'rules', label: 'Rules' }, { value: 'off', label: 'Off' }];
 const turnCapOptions = (current: number | undefined) => (current && !TURN_CAPS.includes(current) ? [...TURN_CAPS, current].sort((a, b) => a - b) : TURN_CAPS).map((count) => ({ value: String(count), label: String(count) }));
 const QUOTAS = [1, 2, 3, 5, 8, 10, 20];
 const DIGEST_HOURS = [1, 2, 3, 4, 6, 12, 24];
@@ -47,7 +49,7 @@ export const DuetSection = () => {
       .catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'The setting was not saved'));
   };
   const settings = agentQuery.data?.duetAgent.settings;
-  const storeSettings = (patch: Partial<Pick<DuetSettings, 'autoRfpAfterProof' | 'retryBrake' | 'flakyQuarantine' | 'qaAutoHeal' | 'duetMcp' | 'fsm' | 'reconcile' | 'reconcileWeekends' | 'reliableEvents' | 'turnCap' | 'stopOps' | 'clearQaLabels' | 'qaPriority' | 'shellOps' | 'limitResume' | 'quotaPlanner' | 'autoGuess' | 'escalation' | 'needYouQuota' | 'digestHours' | 'ownerOverride' | 'claimCritic' | 'delegationCheck' | 'schedule' | 'riskRadar' | 'workspaceOffAt' | 'teamNudge' | 'uatLiaison' | 'uatLiaisonReply'>>, pin?: string) => {
+  const storeSettings = (patch: Partial<Pick<DuetSettings, 'autoRfpAfterProof' | 'retryBrake' | 'flakyQuarantine' | 'qaAutoHeal' | 'duetMcp' | 'fsm' | 'reconcile' | 'reconcileWeekends' | 'reliableEvents' | 'turnCap' | 'stopOps' | 'clearQaLabels' | 'qaPriority' | 'shellOps' | 'limitResume' | 'quotaPlanner' | 'autoGuess' | 'escalation' | 'needYouQuota' | 'digestHours' | 'ownerOverride' | 'claimCritic' | 'delegationCheck' | 'schedule' | 'riskRadar' | 'workspaceOffAt' | 'teamNudge' | 'uatLiaison' | 'uatLiaisonReply' | 'roleSplit' | 'plannerModel' | 'crossCheck' | 'dryRun' | 'undo' | 'proposeFix' | 'retro'>>, pin?: string) => {
     if (!settings) return;
     setError(null);
     const { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, flakyQuarantine, qaAutoHeal, duetMcp, fsm, reconcile, reconcileWeekends, reliableEvents, turnCap, stopOps, clearQaLabels, qaPriority, shellOps, limitResume, quotaPlanner, autoGuess, escalation, needYouQuota, digestHours, ownerOverride, claimCritic, delegationCheck, handsOff } = settings;
@@ -154,6 +156,28 @@ export const DuetSection = () => {
         </SettingRow>
         <SettingRow label="UAT liaison replies" help="Off by default. A drafted reply with retest steps waits on the Blockers & review card. On, Duet posts it as a Jira comment itself.">
           <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.uatLiaisonReply ?? false} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ uatLiaisonReply: event.target.checked })} />Post UAT replies without asking</label>
+        </SettingRow>
+        <SettingRow label="Role split" help="On by default. Routine events (a job finished, a slot freed, a reconcile diff) are handled by DOCK itself and no longer wake the Duet model. Turns used today show in the score strip.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.roleSplit ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ roleSplit: event.target.checked })} />Keep routine events away from the Duet model</label>
+        </SettingRow>
+        <SettingRow label="Planner model" help="The model of the Duet planner session. Default keeps the model already chosen for Duet.">
+          <Select aria-label="Planner model" value={settings?.plannerModel ?? 'default'} disabled={!settings || settingsState.loading} onValueChange={(value) => storeSettings({ plannerModel: value })} options={PLANNER_MODELS} />
+        </SettingRow>
+        <SettingRow label="Cross-check" help="Rules by default. Right before a merge, a move to Ready for Production or an owner override runs, DOCK reads the PR, CI, approvals, QA run and deploy again and holds the action when they disagree with the plan.">
+          <Select aria-label="Cross-check" value={settings?.crossCheck ?? 'rules'} disabled={!settings || settingsState.loading} onValueChange={(value) => storeSettings({ crossCheck: value })} options={CROSS_CHECKS} />
+          {settings?.duetMcp === false && settings.crossCheck !== 'off' && <p className="mt-2 text-xs text-muted-foreground">Cross-check inactive while Duet MCP is off</p>}
+        </SettingRow>
+        <SettingRow label="Undo" help="On by default. A reversible action Duet took in the last 24 hours (a status move, a queued session or QA run, cleared QA labels, a policy you added) shows an Undo button in Done for you. A post to Discord or Jira, or a merge, cannot be undone.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.undo ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ undo: event.target.checked })} />Show Undo on reversible actions</label>
+        </SettingRow>
+        <SettingRow label="Dry run" help="Off by default. On, Duet records what it would do (Would ...) instead of doing it: no Jira, Discord, GitHub, Conductor job or shell. Messages to you still arrive.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.dryRun ?? false} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ dryRun: event.target.checked })} />Record actions without doing them</label>
+        </SettingRow>
+        <SettingRow label="Propose fixes" help="On by default. When Duet finds a gap in its own tooling or in DOCK (a reproducible bug, missing data, a wrong rule) it saves a draft proposal on the Blackboard, 3 a day at most. It never pushes, opens a PR or touches code.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.proposeFix ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ proposeFix: event.target.checked })} />Let Duet draft fix proposals</label>
+        </SettingRow>
+        <SettingRow label="Weekly retro" help="On by default. The Weekly retro card on the Duet page compares the last 7 days with the 7 before and lists up to 3 things to change, from real numbers.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.retro ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ retro: event.target.checked })} />Show the weekly retro</label>
         </SettingRow>
         <SettingRow label="Claim critic" help="On by default. Every claim in a Duet reply is checked against the same read-only tool: a wrong claim is struck and replaced with the tool's fact, a claim without evidence is marked as not confirmed.">
           <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.claimCritic ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ claimCritic: event.target.checked })} />Check what Duet claims before it is shown</label>

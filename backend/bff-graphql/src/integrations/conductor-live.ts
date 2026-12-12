@@ -240,7 +240,7 @@ export const capacity = (): Promise<ConductorCapacity> => conductor.capacity();
 export const cancelJob = (jobId: string): Promise<boolean> => conductor.cancel(jobId);
 export const stopWork = (key: string, what: 'qa' | 'task', options?: { anyOrigin?: boolean }) => conductor.stopWork(key, what, options);
 const clearedRuns = new Set<string>();
-export async function clearQaLabels(key: string): Promise<{ ok: boolean; reason: string }> {
+export async function clearQaLabels(key: string): Promise<{ ok: boolean; reason: string; labels?: string[] }> {
   const gate = await conductorGates.statusGate(key, 'UAT CHECK', true);
   if (!gate.ok) return { ok: false, reason: gate.reason ?? 'the status gate does not pass' };
   const run = qaRuns(key);
@@ -254,7 +254,7 @@ export async function clearQaLabels(key: string): Promise<{ ok: boolean; reason:
   await jira.removeLabels(key, labels);
   clearedRuns.add(once);
   await orchestratorService.recordEvent(key, 'JIRA', `Removed ${labels.join(', ')} so UAT QA tests it again`).catch(() => undefined);
-  return { ok: true, reason: `removed ${labels.join(', ')}` };
+  return { ok: true, reason: `removed ${labels.join(', ')}`, labels };
 }
 
 const payloadOf = (job: StoredJob): Record<string, unknown> => {

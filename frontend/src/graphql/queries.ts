@@ -2196,7 +2196,7 @@ export const GET_DUET_AGENT = gql`
       gates { name detail }
       authority { may gate }
       instances { developer state detail }
-      settings { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake flakyQuarantine qaAutoHeal duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap stopOps clearQaLabels qaPriority shellOps limitResume quotaPlanner autoGuess escalation needYouQuota digestHours ownerOverride claimCritic delegationCheck schedule riskRadar workspaceOffAt teamNudge uatLiaison uatLiaisonReply handsOff }
+      settings { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake flakyQuarantine qaAutoHeal duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap stopOps clearQaLabels qaPriority shellOps limitResume quotaPlanner autoGuess escalation needYouQuota digestHours ownerOverride claimCritic delegationCheck schedule riskRadar workspaceOffAt teamNudge uatLiaison uatLiaisonReply roleSplit plannerModel crossCheck dryRun undo proposeFix retro handsOff }
       limits { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
       health { ok problems }
     }
@@ -2291,6 +2291,16 @@ export const GET_DUET_OVERRIDE_PREVIEW = gql`
 export const GET_DUET_DIGEST = gql`
   query GetDuetDigest {
     duetDigest { from to items { id at text ticketKey } }
+  }
+`;
+
+export const GET_DUET_RETRO = gql`
+  query GetDuetRetro($weekStart: String) {
+    duetRetro(weekStart: $weekStart) {
+      weekStart holdReasons { reason count } changes
+      current { from to needYou claimsCorrected ownerMessages qaUtilisation judgeGrade turns held failed undone }
+      previous { from to needYou claimsCorrected ownerMessages qaUtilisation judgeGrade turns held failed undone }
+    }
   }
 `;
 

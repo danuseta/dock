@@ -1,7 +1,7 @@
 export const DUET_LEVELS = ['info', 'important', 'need-you'] as const;
 export type DuetLevel = typeof DUET_LEVELS[number];
 
-export const DUET_OP_TYPES = ['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'remind', 'ask', 'for-lead', 'docs-merge', 'stop', 'clear-qa-labels', 'shell'] as const;
+export const DUET_OP_TYPES = ['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'remind', 'ask', 'for-lead', 'docs-merge', 'stop', 'clear-qa-labels', 'shell', 'propose-fix'] as const;
 export type DuetOpType = typeof DUET_OP_TYPES[number];
 
 export const STATUS_TARGETS = ['UAT MERGED', 'UAT CHECK', 'Ready for Production'] as const;
@@ -29,7 +29,8 @@ export type DuetOp =
   | { type: 'docs-merge'; prs: string[] }
   | { type: 'stop'; ticketKey: string; what: 'qa' | 'task' }
   | { type: 'clear-qa-labels'; ticketKey: string }
-  | { type: 'shell'; cmd: string };
+  | { type: 'shell'; cmd: string }
+  | { type: 'propose-fix'; title: string; problem: string; evidence: string; suggestion: string };
 
 /** `undoJob`: the Conductor job an Undo button stops. */
 export interface DuetSayAction { id: string; label: string; primary: boolean; href?: string; op?: DuetOp; ops?: DuetOp[]; decisionId?: string; done?: string; undoJob?: string }
@@ -207,6 +208,14 @@ export function validateOp(input: unknown): OpCheck<DuetOp> {
     case 'shell': {
       const cmd = str(input.cmd, 1200);
       return cmd ? { ok: true, value: { type: 'shell', cmd } } : fail('shell needs a cmd');
+    }
+    case 'propose-fix': {
+      const title = str(input.title, 200);
+      const problem = str(input.problem, 1500);
+      const evidence = str(input.evidence, 1500);
+      if (!title || !problem) return fail('propose-fix needs a title and a problem');
+      if (!evidence) return fail('propose-fix needs evidence: what you saw, with ids or paths');
+      return { ok: true, value: { type: 'propose-fix', title, problem, evidence, suggestion: str(input.suggestion, 1500) } };
     }
   }
   return fail(`Refused op ${type}`);
