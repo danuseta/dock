@@ -2432,6 +2432,10 @@ export const typeDefs = gql`
     discordUserId: String
     "Duet merges the docs-sync PRs that ask the developer's review without asking."
     mergeDocsSync: Boolean!
+    "After a LOLOS proof of a QA-ESCALATED ticket Duet moves it to Ready for Production."
+    autoRfpAfterProof: Boolean!
+    "No QA rerun when the last two runs gave the same verdict and counts on the same commit."
+    retryBrake: Boolean!
     "Minutes without DOCK activity after which the work session ends and Duet writes the recap."
     idleMinutes: Int!
     "Ticket keys Duet never acts on: no op, no session, no GUESS."
@@ -2493,6 +2497,8 @@ export const typeDefs = gql`
     discordDm: Boolean!
     discordUserId: String
     mergeDocsSync: Boolean
+    autoRfpAfterProof: Boolean
+    retryBrake: Boolean
     idleMinutes: Int
     handsOff: [String!]
   }

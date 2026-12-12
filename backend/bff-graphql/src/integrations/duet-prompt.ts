@@ -106,6 +106,17 @@ export interface PromptFacts {
   late?: string[];
   guesses?: string[];
   unfinished?: string[];
+  done?: string[];
+}
+
+const DONE_TITLE = 'Done for you since your last turn (DOCK ran these for you; do not repeat them)';
+const MAX_DONE_LINES = 12;
+
+export function doneLines(actions: Array<{ at: Date; did: string; result: string; ticketKey: string | null }>): string[] {
+  const at = (date: Date) => new Date(date.getTime() + 7 * 3600_000).toISOString().slice(11, 16);
+  const oneLine = (text: string, max: number) => text.replace(/\s+/g, ' ').trim().slice(0, max);
+  const lines = [...actions].sort((a, b) => a.at.getTime() - b.at.getTime()).slice(-MAX_DONE_LINES);
+  return lines.map((action) => `${at(action.at)} WIB ${action.ticketKey ?? ''} ${oneLine(action.did, 80)}: ${oneLine(action.result, 100)}`.replace(/\s{2,}/g, ' '));
 }
 
 const GUESS_TITLE = "GUESS to answer (your own job: one guess op per D-n with a verbatim quote, never the developer's)";
@@ -159,11 +170,13 @@ export function wakePrompt(input: { lines: string[]; facts: PromptFacts; conduct
     DUET_PROTOCOL,
   ].filter(Boolean).join('\n\n');
   return withData('# Duet wake', [
+    section(DONE_TITLE, input.facts.done),
     section('Events since your last turn', input.lines.length ? input.lines : ['none (woken by a reminder or the developer)']),
     input.conductor ? `## Conductor\n${input.conductor}` : '',
     section(GUESS_TITLE, input.facts.guesses),
     section(UNFINISHED_TITLE, input.facts.unfinished),
     section('Tickets hit by bugs', input.facts.bugged),
+    section('Held', input.facts.held),
     section('Merge order', input.facts.mergeOrder),
     section('Plan now', input.facts.plan),
     section(UAT_READY_TITLE, input.facts.uatReady),

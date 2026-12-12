@@ -4,11 +4,11 @@ import { OrchestratorInputError } from './orchestrator';
  * `idleMinutes`: minutes without DOCK activity after which the developer's work session ends and Duet writes the recap.
  * `handsOff`: ticket keys Duet never acts on: no op, no session, no GUESS.
  */
-export interface DuetSettings { model: string; effort: string; pushNotify: boolean; discordDm: boolean; discordUserId: string | null; mergeDocsSync: boolean; idleMinutes: number; handsOff: string[] }
+export interface DuetSettings { model: string; effort: string; pushNotify: boolean; discordDm: boolean; discordUserId: string | null; mergeDocsSync: boolean; autoRfpAfterProof: boolean; retryBrake: boolean; idleMinutes: number; handsOff: string[] }
 
 export const DUET_SETTINGS_KEY = 'duetSettings';
 export const DUET_MEMORY_KEY = 'duetMemory';
-export const DEFAULT_DUET_SETTINGS: DuetSettings = { model: 'opus', effort: 'high', pushNotify: true, discordDm: true, discordUserId: null, mergeDocsSync: false, idleMinutes: 60, handsOff: [] };
+export const DEFAULT_DUET_SETTINGS: DuetSettings = { model: 'opus', effort: 'high', pushNotify: true, discordDm: true, discordUserId: null, mergeDocsSync: false, autoRfpAfterProof: true, retryBrake: true, idleMinutes: 60, handsOff: [] };
 
 const MODELS = ['opus', 'sonnet', 'haiku'];
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -48,6 +48,8 @@ export function readDuetSettings(raw: string | null | undefined): DuetSettings {
     discordDm: typeof value.discordDm === 'boolean' ? value.discordDm : DEFAULT_DUET_SETTINGS.discordDm,
     discordUserId: id,
     mergeDocsSync: value.mergeDocsSync === true,
+    autoRfpAfterProof: typeof value.autoRfpAfterProof === 'boolean' ? value.autoRfpAfterProof : DEFAULT_DUET_SETTINGS.autoRfpAfterProof,
+    retryBrake: typeof value.retryBrake === 'boolean' ? value.retryBrake : DEFAULT_DUET_SETTINGS.retryBrake,
     idleMinutes: idleOk(value.idleMinutes) ? value.idleMinutes : DEFAULT_DUET_SETTINGS.idleMinutes,
     handsOff: ticketKeys(value.handsOff),
   };
@@ -63,12 +65,16 @@ export function validateDuetSettings(input: unknown): DuetSettings {
   const rawId = input.discordUserId == null ? '' : String(input.discordUserId).trim();
   if (rawId && !USER_ID.test(rawId)) throw new OrchestratorInputError('discordUserId must be a Discord user id');
   if (input.mergeDocsSync != null && typeof input.mergeDocsSync !== 'boolean') throw new OrchestratorInputError('mergeDocsSync must be true or false');
+  if (input.autoRfpAfterProof != null && typeof input.autoRfpAfterProof !== 'boolean') throw new OrchestratorInputError('autoRfpAfterProof must be true or false');
+  if (input.retryBrake != null && typeof input.retryBrake !== 'boolean') throw new OrchestratorInputError('retryBrake must be true or false');
   if (input.idleMinutes != null && !idleOk(input.idleMinutes)) throw new OrchestratorInputError(`idleMinutes must be a whole number from ${MIN_IDLE} to ${MAX_IDLE}`);
   const handsOff = input.handsOff == null ? [] : Array.isArray(input.handsOff) ? input.handsOff : null;
   if (!handsOff || handsOff.some((key) => typeof key !== 'string' || !TICKET_KEY.test(key.trim().toUpperCase()))) throw new OrchestratorInputError('handsOff must be a list of ticket keys like QRD-1694');
   if (handsOff.length > MAX_HANDS_OFF) throw new OrchestratorInputError(`handsOff holds at most ${MAX_HANDS_OFF} tickets`);
   return {
     model, effort, pushNotify: input.pushNotify, discordDm: input.discordDm, discordUserId: rawId || null, mergeDocsSync: input.mergeDocsSync === true,
+    autoRfpAfterProof: input.autoRfpAfterProof == null ? DEFAULT_DUET_SETTINGS.autoRfpAfterProof : input.autoRfpAfterProof === true,
+    retryBrake: input.retryBrake == null ? DEFAULT_DUET_SETTINGS.retryBrake : input.retryBrake === true,
     idleMinutes: idleOk(input.idleMinutes) ? input.idleMinutes : DEFAULT_DUET_SETTINGS.idleMinutes,
     handsOff: ticketKeys(handsOff),
   };

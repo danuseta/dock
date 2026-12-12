@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 import test from 'node:test';
-import { DEAD_RUN, MAX_FIX_ROUNDS, QaAuto, preparingRun, isRunVideo, newestRun, parseProgress, parseQaFix, parseResults, parseTestedHeads, qaFixText, qaLocalRows, qaNotRunRows, qaPrompt, readTrigger, revisionPrompt, runPullRequests, type QaAutoDeps, type QaRun, type QaTrigger } from '../integrations/qa-local';
+import { DEAD_RUN, MAX_FIX_ROUNDS, QaAuto, preparingRun, isRunVideo, newestRun, parseProgress, parseQaFix, parseResults, parseTestedHeads, procReaderFrom, runnerPid, qaFixText, qaLocalRows, qaNotRunRows, qaPrompt, readTrigger, revisionPrompt, runPullRequests, type QaAutoDeps, type QaRun, type QaTrigger } from '../integrations/qa-local';
 import type { RunPullRequest } from '../integrations/orchestrator';
 
 const NOW = new Date('2026-11-04T08:00:00.000Z');
@@ -641,4 +641,57 @@ test('a queued QA trigger the Conductor refuses stays queued', async () => {
   const taken = world({ last: queued, extra: { qaBusy: async () => false, queuedKeys: async () => ['QRD-1286'], viaConductor: async () => true } });
   assert.strictEqual(await taken.auto.startQueued(), true);
   assert.strictEqual(taken.saved[0].trigger.queued, undefined, 'handed to the Conductor: the queued mark goes');
+});
+
+test('G0-3: a conductor-routed queued QA keeps the trigger the qa job wrote (sessionId, queued) instead of overwriting it', async () => {
+  const queued = trig({ sessionId: null, queued: { rerun: false, prior: null } });
+  let current: QaTrigger = queued;
+  const w = world({ last: queued, extra: {
+    qaBusy: async () => false,
+    queuedKeys: async () => ['QRD-1286'],
+    last: async () => current,
+    viaConductor: async () => { current = { ...queued, at: '2026-11-04T08:05:00.000Z', sessionId: 'session-9', queued: undefined }; return true; },
+  } });
+  assert.strictEqual(await w.auto.startQueued(), true);
+  assert.strictEqual(w.saved.length, 0, 'nothing written over what the job saved');
+  current = { ...queued, at: '2026-11-04T08:05:00.000Z', sessionId: null, queued: { rerun: true, prior: null } };
+  assert.strictEqual(await w.auto.startQueued(), true);
+  assert.strictEqual(w.saved.length, 0, 'queued again by the job: the flag stays');
+});
+
+test('G0-3: runnerPid gives the pid only for a running run of the same ticket', () => {
+  const text = (extra: Record<string, unknown> = {}) => JSON.stringify({ key: 'QRD-1286', runId: '20261104T080000Z', state: 'running', pid: 4242, ...extra });
+  assert.strictEqual(runnerPid(text(), 'QRD-1286'), 4242);
+  assert.strictEqual(runnerPid(text(), 'QRD-9'), null, 'another ticket');
+  assert.strictEqual(runnerPid(text({ state: 'done' }), 'QRD-1286'), null);
+  assert.strictEqual(runnerPid(text({ state: 'failed' }), 'QRD-1286'), null);
+  assert.strictEqual(runnerPid(text({ pid: 1 }), 'QRD-1286'), null);
+  assert.strictEqual(runnerPid(text({ pid: 'x' }), 'QRD-1286'), null);
+  assert.strictEqual(runnerPid(text({ pid: undefined }), 'QRD-1286'), null);
+  assert.strictEqual(runnerPid('{broken', 'QRD-1286'), null);
+  assert.strictEqual(runnerPid(null, 'QRD-1286'), null);
+});
+
+test('B2: a pid is the runner only when its cmdline is this ticket\'s qa-local and the process is not newer than the run', () => {
+  const startedAt = '2026-11-04T08:00:00.000Z';
+  const text = JSON.stringify({ key: 'QRD-1286', runId: '20261104T080000Z', state: 'running', pid: 4242, startedAt });
+  const bootSec = Date.parse(startedAt) / 1000 - 1000;
+  const proc = (cmdline: string | null, startSec: number) => procReaderFrom((file) => {
+    if (file === '/proc/4242/cmdline') return cmdline;
+    if (file === '/proc/4242/stat') return `4242 (qa local) S ${Array.from({ length: 18 }, () => '0').join(' ')} ${Math.round((startSec - bootSec) * 100)} 0`;
+    if (file === '/proc/stat') return `cpu 1 2 3\nbtime ${bootSec}\n`;
+    return null;
+  });
+  const runnerLine = 'node\0/home/u/.claude/kit/qa-local/bin/qonflo-qa-local\0QRD-1286\0';
+  const at = Date.parse(startedAt) / 1000;
+  assert.strictEqual(runnerPid(text, 'QRD-1286', proc(runnerLine, at + 1)), 4242, 'genuine');
+  assert.strictEqual(runnerPid(text, 'QRD-1286', proc('/usr/bin/vim\0notes.txt\0', at - 100)), null, 'reused pid with another cmdline');
+  assert.strictEqual(runnerPid(text, 'QRD-1286', proc('node\0qonflo-qa-local\0QRD-9\0', at - 100)), null, 'another ticket\'s runner');
+  assert.strictEqual(runnerPid(text, 'QRD-1286', proc(runnerLine, at + 600)), null, 'a process newer than the run');
+  assert.strictEqual(runnerPid(text, 'QRD-1286', procReaderFrom(() => null)), null, 'no /proc: not ours');
+  assert.strictEqual(runnerPid(text, 'QRD-1286', proc(runnerLine, at), new Date(at * 1000 + 60_000)), null, 'the run began before the job');
+});
+
+test('B2: the QA prompt tells the session to report a preflight refusal and leave the worktree alone', () => {
+  assert.match(qaPrompt('QRD-1286', [BE]), /Preflight refused.*jangan stash, commit, rebase/);
 });

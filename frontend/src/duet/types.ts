@@ -95,6 +95,8 @@ export interface DuetSettings {
   discordDm: boolean;
   discordUserId: string | null;
   mergeDocsSync: boolean;
+  autoRfpAfterProof: boolean;
+  retryBrake: boolean;
   handsOff?: string[];
 }
 

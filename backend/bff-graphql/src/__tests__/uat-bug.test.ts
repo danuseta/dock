@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { UatBugFix, latestUatFinding, parseUatComment, parseUatFix, readUatBugMarker, uatFixMessage, uatFixPrompt, uatFixThreadName, type UatBugDeps, type UatBugMarker, type UatComment, type UatFixPullRequest } from '../integrations/uat-bug';
+import { UatBugFix, latestUatFinding, parseUatComment, parseUatFix, qaResultsOnly, readUatBugMarker, uatFixMessage, uatFixPrompt, uatFixThreadName, type UatBugDeps, type UatBugMarker, type UatComment, type UatFixPullRequest } from '../integrations/uat-bug';
 import { DEFAULT_UAT_BUG_FIX, OpsRulesInputError, parseUatBugFix, readUatBugFix, type UatBugFixRule } from '../integrations/ops-rules';
 
 const KEY = 'QRD-1584';
@@ -249,5 +249,15 @@ describe('the uatBugFix rule', () => {
     assert.equal(readUatBugMarker({ at: 'x' }), null);
     assert.deepEqual(readUatBugMarker({ commentId: '1', at: 'a', title: 't', tcs: [{ id: 'TC1', title: 'x' }, 5], prsBefore: ['u', 2], posted: [] }),
       { commentId: '1', at: 'a', title: 't', tcs: [{ id: 'TC1', title: 'x' }], prsBefore: ['u'], posted: [] });
+  });
+});
+
+describe('qaResultsOnly', () => {
+  it('drops the token owner\'s own comments and comments that are not QA results', () => {
+    const own = { id: '1', created: 'a', body: doc('Hasil QA QRD-1020: REVISION, quoted by me'), authorId: 'me' };
+    const qa = { id: '2', created: 'b', body: QA_22568, authorId: 'qa-bot' };
+    const chat = { id: '3', created: 'c', body: doc('Re: Hasil QA QRD-1020: REVISION kata QA kemarin'), authorId: 'qa-bot' };
+    assert.deepEqual(qaResultsOnly([own, qa, chat], 'me').map((comment) => comment.id), ['2']);
+    assert.deepEqual(qaResultsOnly([own, qa, chat], null).map((comment) => comment.id), ['1', '2']);
   });
 });

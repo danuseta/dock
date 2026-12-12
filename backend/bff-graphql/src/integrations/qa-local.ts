@@ -155,6 +155,45 @@ export function parseProgress(text: string, alive: (pid: number) => boolean): Qa
   };
 }
 
+export interface ProcReader {
+  cmdline(pid: number): string | null;
+  startMs(pid: number): number | null;
+}
+
+const CLK_TCK = 100;
+const START_TOLERANCE_MS = 5000;
+
+export function procReaderFrom(read: (file: string) => string | null): ProcReader {
+  return {
+    cmdline: (pid) => read(`/proc/${pid}/cmdline`)?.replace(/\0/g, ' ') ?? null,
+    startMs: (pid) => {
+      const stat = read(`/proc/${pid}/stat`);
+      const btime = Number(/^btime (\d+)$/m.exec(read('/proc/stat') ?? '')?.[1]);
+      const ticks = Number(stat?.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
+      return Number.isFinite(btime) && Number.isFinite(ticks) ? btime * 1000 + (ticks / CLK_TCK) * 1000 : null;
+    },
+  };
+}
+
+export function runnerPid(text: string | null, key: string, proc?: ProcReader, since?: Date): number | null {
+  if (text === null) return null;
+  try {
+    const raw = record(JSON.parse(text));
+    const pid = num(raw.pid);
+    if (raw.key !== key || raw.state !== 'running' || pid === null || !Number.isInteger(pid) || pid <= 1) return null;
+    const started = Date.parse(str(raw.startedAt) ?? '');
+    if (since && !(started >= since.getTime())) return null;
+    if (!proc) return pid;
+    const cmd = proc.cmdline(pid);
+    if (cmd === null || !cmd.includes('qa-local') || !cmd.toLowerCase().includes(key.toLowerCase())) return null;
+    const born = proc.startMs(pid);
+    if (born === null || (Number.isFinite(started) && born > started + START_TOLERANCE_MS)) return null;
+    return pid;
+  } catch {
+    return null;
+  }
+}
+
 /** A run from before `progress.json` existed, read from its `results.json`. */
 export function parseResults(text: string): QaRun | null {
   let raw: Record<string, unknown>;
@@ -269,6 +308,7 @@ export const qaPrompt = (key: string, prs: string[], lessons: string | null = nu
   `2b. Run ini lama dan ikut mati kalau giliranmu selesai. Jalankan terlepas dari sesi: ${sandboxEnv(sandbox)}setsid nohup qonflo-qa-local ${key} ... > /tmp/qa-${key}.log 2>&1 &, lalu tunggu di foreground: ulangi Bash (timeout paling lama 600000 ms) yang membaca state di progress.json run terbaru (~/qa-local/runs/${key}/) sampai bukan running. Jangan memakai run_in_background atau Monitor lalu mengakhiri giliran sebelum run selesai.`,
   `2c. Catat waktu sebelum menjalankan perintah, lalu pastikan folder run yang kamu baca dibuat setelah waktu itu; folder yang lebih tua adalah run lama, jangan laporkan hasilnya. Kalau perintah keluar dengan exit 5 (log /tmp/qa-${key}.log berisi "runs are active", "already active" atau "same worktree"), run tidak dimulai: tunggu 60 detik lalu jalankan lagi, sampai run benar-benar mulai.`,
   `2d. Run percobaan saat spec masih ditulis (smoke, sebagian TC) wajib memakai ${sandboxEnv(sandbox)}qonflo-qa-local ${key} --smoke; hasilnya tidak dihitung sebagai verdict. Run tanpa --smoke hanya setelah semua TC di ac.json punya spec.`,
+  '2e. Kalau runner keluar dengan "Preflight refused", laporkan alasannya lalu berhenti; jangan stash, commit, rebase atau menyentuh worktree dengan cara apa pun.',
   '3. Setelah run, hapus data tes buatan spec dari MongoDB lokal (hanya dokumen yang dibuat run ini).',
   '4. Laporkan per TC: id, AC, PASS/FAIL/BLOCKED, path video, path summary.md, dan prediksi verdict beserta aturan judge.md yang dipakai.',
   `5. Jalankan: node ~/.claude/kit/deploy-gate.cjs ${key} dan laporkan hasilnya. Tiket baru boleh dipindah ke UAT CHECK setelah QA lokal lolos DAN deploy-gate menjawab ready (semua PR yang merge sudah ter-deploy ke UAT).`,
@@ -532,7 +572,8 @@ export class QaAuto {
         const routed = await this.deps.viaConductor(key, { prs: rest.prs, round: rest.round, rerun: queued.rerun, prior: queued.prior, resumed: rest.resumed === true });
         if (routed === false) continue;
         if (routed === true) {
-          await this.deps.save(key, rest);
+          const after = readTrigger(await this.deps.last(key));
+          if (!after || (after.queued && after.at === last.at)) await this.deps.save(key, rest);
           return true;
         }
       }

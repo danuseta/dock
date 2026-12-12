@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 import test from 'node:test';
-import { ConductorGates, prSide, qaResultLabels, wibStamp, type ConductorGatesDeps, type DocsPull, type ImpactResult, type PullLive, type TicketPull } from '../integrations/conductor-gates';
+import { ConductorGates, pastUatMerged, prSide, qaResultLabels, wibStamp, type ConductorGatesDeps, type DocsPull, type ImpactResult, type PullLive, type TicketPull } from '../integrations/conductor-gates';
 import { GitHubClient } from '../integrations/github';
 import { isDocsPath } from '../integrations/merge-state';
 import type { PullRequestSignal } from '../integrations/pr-signals';
@@ -258,4 +258,9 @@ test('a QA-WAIT-DEPENDENCY ticket is never moved back to UAT MERGED; the labels 
   assert.match((await world({ pulls: merged, labels: null }).statusGate('QRD-1', 'UAT MERGED')).reason!, /could not be read/);
   assert.deepStrictEqual(await world({ pulls: merged, labels: ['QA-PASSED'] }).statusGate('QRD-1', 'UAT MERGED'), { ok: true, reason: null });
   assert.doesNotMatch(String((await world({ labels: ['QA-WAIT-DEPENDENCY'] }).statusGate('QRD-1', 'UAT CHECK')).reason), /QA-WAIT-DEPENDENCY/, 'other targets do not read the labels');
+});
+
+test('G0-2: a ticket already in UAT CHECK or further needs no UAT MERGED move after a merge', () => {
+  for (const status of ['UAT CHECK', 'uat check', 'UAT TESTED', 'Ready for Production', 'Done']) assert.strictEqual(pastUatMerged(status), true, status);
+  for (const status of ['PR Review', 'In Progress', 'UAT MERGED', 'UAT BUG', null, undefined, '']) assert.strictEqual(pastUatMerged(status), false, String(status));
 });

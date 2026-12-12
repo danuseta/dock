@@ -5,7 +5,7 @@ import type { BoardTicket, BugTicket, PlanRow, RevisionEvidence } from '../integ
 import { DuetRunner, MAX_TURNS_PER_DAY, asksWorkOrder, nonCodeBlocks, type RunnerBoard, type RunnerCapacity, type RunnerJob, type RunnerQaRun } from '../integrations/duet-runner';
 import { DEFAULT_DUET_SETTINGS } from '../integrations/duet-settings';
 import type { DuetMessageRow, DuetSessionRow, RunnerStore } from '../integrations/duet-store';
-import type { UatReadyRow } from '../integrations/duet-uat-ready';
+import type { FinishedRun, UatReadyRow } from '../integrations/duet-uat-ready';
 import { DEFAULT_DUET_DAILY, type Agenda, type DuetDaily } from '../integrations/duet-agenda';
 import { decideStart, holdDecision, type StartDecision } from '../integrations/duet-start';
 
@@ -13,7 +13,7 @@ const PR = 'https://github.com/o/ms-admin-cf-backend/pull/1568';
 const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 const block = (data: unknown) => `Done.\n\`\`\`duet\n${JSON.stringify(data)}\n\`\`\``;
 
-function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; qaAutoFix?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean; handsOff?: string[]; board?: () => RunnerBoard | null; capacity?: RunnerCapacity | null; pendingBuilds?: number; labels?: (key: string) => string[]; prBase?: (url: string) => string | null; evidence?: (bug: BugTicket) => RevisionEvidence | null; latestRun?: (key: string) => RunnerQaRun | null; health?: () => string[]; cancel?: (jobId: string) => boolean; jobSession?: (jobId: string) => string | null; daily?: DuetDaily; agenda?: (template: string) => Agenda; decisions?: Map<string, StartDecision> } = {}) {
+function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; qaAutoFix?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean; handsOff?: string[]; board?: () => RunnerBoard | null; capacity?: RunnerCapacity | null; pendingBuilds?: number; openBuilds?: string[]; autoRfpAfterProof?: boolean; retryBrake?: boolean; finishedRuns?: (key: string, count: number) => FinishedRun[]; labels?: (key: string) => string[]; prBase?: (url: string) => string | null; evidence?: (bug: BugTicket) => RevisionEvidence | null; latestRun?: (key: string) => RunnerQaRun | null; health?: () => string[]; cancel?: (jobId: string) => boolean; jobSession?: (jobId: string) => string | null; daily?: DuetDaily; agenda?: (template: string) => Agenda; decisions?: Map<string, StartDecision> } = {}) {
   let clock = options.now ?? new Date('2026-12-03T02:00:00Z');
   let ids = 0;
   const sessions = new Map<string, DuetSessionRow>();
@@ -101,12 +101,12 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
         return { ...out, jobId: `j${jobs.length}` };
       },
       limits: async () => ({ askBeforeMerge: options.askBeforeMerge ?? true }),
-      ...(options.capacity !== undefined ? { capacity: async () => options.capacity ?? null, pendingBuilds: async () => options.pendingBuilds ?? 0 } : {}),
+      ...(options.capacity !== undefined ? { capacity: async () => options.capacity ?? null, pendingBuilds: async () => options.pendingBuilds ?? 0, ...(options.openBuilds ? { openBuilds: async () => options.openBuilds! } : {}) } : {}),
       ...(options.cancel ? { cancel: async (jobId: string) => options.cancel!(jobId) } : {}),
       ...(options.jobSession ? { jobSession: async (jobId: string) => options.jobSession!(jobId) } : {}),
     },
     conductorSummary: async () => 'Taking new work',
-    settings: async () => ({ ...DEFAULT_DUET_SETTINGS, mergeDocsSync: options.mergeDocsSync === true, handsOff: options.handsOff ?? [] }),
+    settings: async () => ({ ...DEFAULT_DUET_SETTINGS, mergeDocsSync: options.mergeDocsSync === true, handsOff: options.handsOff ?? [], ...(options.autoRfpAfterProof === undefined ? {} : { autoRfpAfterProof: options.autoRfpAfterProof }), ...(options.retryBrake === undefined ? {} : { retryBrake: options.retryBrake }) }),
     memory: async () => [],
     facts: async (items) => ({ plan: items.map((item) => item.title), bugs: [] }),
     createSession: async (title, turn) => { created.push(`${title}:${turn.permissionMode}`); return { id: `chat-${created.length}` }; },
@@ -128,6 +128,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
     ...(options.prBase ? { prBase: async (url: string) => options.prBase!(url) } : {}),
     ...(options.evidence ? { triageEvidence: async (bug: BugTicket) => options.evidence!(bug) } : {}),
     ...(options.latestRun ? { latestRun: (key: string) => options.latestRun!(key) } : {}),
+    ...(options.finishedRuns ? { finishedRuns: (key: string, count: number) => options.finishedRuns!(key, count) } : {}),
     ...(options.health ? { health: async () => options.health!() } : {}),
     ...(options.daily ? { daily: async () => options.daily!, agenda: async (template: string) => options.agenda!(template), lastAgenda: async () => agendas.at(-1) ?? null, saveAgenda: async (agenda: Agenda) => { agendas.push(agenda); } } : {}),
     ...(options.decisions ? { startDecisions: async () => options.decisions!, decideStarts: async (rows: Array<{ key: string }>) => { decided.push(rows.map((row) => row.key)); return []; } } : {}),
@@ -792,6 +793,77 @@ describe('DuetRunner flow (lead)', () => {
     assert.equal(none.jobs.length, 0, 'no capacity reading: nothing starts');
   });
 
+  it('G0-1: a plan row removed today is not added again the same day', async () => {
+    const tickets = [ticket('QRD-3', 'To Do')];
+    const t = setup({ board: () => boardOf(tickets) });
+    await t.runner.ensureSession();
+    const rows = t.plans['2026-12-03'];
+    assert.equal(rows.filter((row) => row.ticketKey === 'QRD-3' && !row.removed).length, 1);
+    t.plans['2026-12-03'] = rows.map((row) => (row.ticketKey === 'QRD-3' ? { ...row, removed: true } : row));
+    await t.runner.ensureSession();
+    assert.equal(t.plans['2026-12-03'].filter((row) => row.ticketKey === 'QRD-3' && !row.removed).length, 0, 'stays removed');
+    assert.equal(t.plans['2026-12-03'].filter((row) => row.ticketKey === 'QRD-3').length, 1, 'no second row');
+  });
+
+  it('G0-1: repeated flows queue no build for a ticket whose last result was already held, or that has an open build job', async () => {
+    const tickets = [ticket('QRD-3', 'To Do'), ticket('QRD-5', 'To Do'), ticket('QRD-8', 'To Do')];
+    const t = setup({ board: () => boardOf(tickets), capacity: { total: 4, reviews: 0, heavyRunning: 0, free: 4, qaFree: true }, openBuilds: ['QRD-8'], enqueue: (job) => (job.ticketKey === 'QRD-3' ? { state: 'dropped', reason: 'build QRD-3 is already held' } : { state: 'queued', reason: null }) });
+    await t.runner.runFlow();
+    const first = t.jobs.length;
+    assert.deepEqual(t.jobs.map((job) => job.ticketKey).sort(), ['QRD-3', 'QRD-5'], 'the open build job is never queued again');
+    await t.runner.runFlow();
+    await t.runner.runFlow();
+    assert.equal(t.jobs.length, first, 'repeated flows enqueue nothing new');
+  });
+
+  it('G0-2: a LOLOS proof of an ESCALATED ticket comments, then moves it to Ready for Production unless the setting is off', async () => {
+    const board = () => boardOf([ticket('QRD-1647', 'UAT CHECK', { labels: ['QA-ESCALATED'] })]);
+    const proof: RunnerQaRun = { runId: '20261203T030000Z', state: 'done', verdict: 'LOLOS', passed: 14, failed: 0, blocked: 0, startedAt: '2026-12-03T03:00:00Z' };
+    for (const on of [true, false]) {
+      let latest: RunnerQaRun | null = null;
+      const t = setup({ board, latestRun: () => latest, autoRfpAfterProof: on });
+      await t.runner.runFlow();
+      latest = proof;
+      await t.runner.runFlow();
+      assert.deepEqual(t.jobs.slice(1).map((job) => [job.kind, job.payload?.target]), on ? [['jira-comment', undefined], ['status', 'Ready for Production']] : [['jira-comment', undefined]]);
+    }
+  });
+
+  it('G0-2: the LOLOS comment names the move only when it is made, and no move follows a comment that was not accepted', async () => {
+    const board = () => boardOf([ticket('QRD-1647', 'UAT CHECK', { labels: ['QA-ESCALATED'] })]);
+    const proof: RunnerQaRun = { runId: '20261203T030000Z', state: 'done', verdict: 'LOLOS', passed: 14, failed: 0, blocked: 0, startedAt: '2026-12-03T03:00:00Z' };
+    for (const on of [true, false]) {
+      let latest: RunnerQaRun | null = null;
+      const t = setup({ board, latestRun: () => latest, autoRfpAfterProof: on });
+      await t.runner.runFlow();
+      latest = proof;
+      await t.runner.runFlow();
+      const text = String(t.jobs.find((job) => job.kind === 'jira-comment')?.payload?.text);
+      assert.equal(/mohon dites ulang/.test(text), !on);
+      assert.equal(/lolos QA lokal setelah merge, dipindah ke Ready for Production/.test(text), on);
+    }
+    let latest: RunnerQaRun | null = null;
+    const refused = setup({ board, latestRun: () => latest, enqueue: (job) => (job.kind === 'jira-comment' ? { state: 'dropped', reason: 'daily cap' } : { state: 'queued', reason: null }) });
+    await refused.runner.runFlow();
+    latest = proof;
+    await refused.runner.runFlow();
+    assert.equal(refused.jobs.some((job) => job.kind === 'status'), false);
+  });
+
+  it('G0-3: an identical pair of finished runs on the same commit brakes the proof rerun once a day; the setting turns it off', async () => {
+    const done = (runId: string): FinishedRun => ({ run: { key: 'QRD-1003', runId, state: 'done', step: '', steps: [], tcs: [], verdict: 'REVISION', rule: null, followsFe: null, smoke: false, passed: 10, failed: 2, blocked: 0, error: null, startedAt: null, updatedAt: null, finishedAt: null }, commit: 'aaa:bbb' });
+    const board = () => boardOf([ticket('QRD-1003', 'UAT CHECK', { labels: ['QA-ESCALATED'] })]);
+    const finishedRuns = () => [done('20261203T040000Z'), done('20261203T030000Z')];
+    const t = setup({ board, finishedRuns });
+    await t.runner.runFlow();
+    await t.runner.runFlow();
+    assert.equal(t.jobs.length, 0);
+    assert.equal(t.events.filter((row) => row.kind === 'duet.retry-brake').length, 1);
+    const off = setup({ board, finishedRuns, retryBrake: false });
+    await off.runner.runFlow();
+    assert.deepEqual(off.jobs.map((job) => job.kind), ['qa']);
+  });
+
   it('Can it start?: Duet asks for a decision on To Do tickets, a hold never starts and a stacked ticket starts', async () => {
     const at = '2026-12-03T01:00:00.000Z';
     const tickets = [ticket('QRD-3', 'To Do'), ticket('QRD-4', 'To Do', { waitsOn: ['QRD-9'], waitKeys: ['QRD-9'] }), ticket('QRD-5', 'To Do'), ticket('QRD-6', 'In Progress')];
@@ -869,6 +941,22 @@ describe('DuetRunner flow (lead)', () => {
     await env.runner.handleBugs([{ key: 'QRD-1647', why: 'local QA run r1 is REVISION', kind: 'Fix', signal: 'qa:env' }]);
     assert.deepEqual(env.jobs.map((job) => [job.kind, job.payload?.proof]), [['qa', true]]);
     assert.equal(env.jobs.some((job) => job.kind === 'task'), false, 'no fix session for the environment');
+  });
+
+  it('a stale REVISION queues a QA rerun on current develop and opens no fix; the retry brake stops it', async () => {
+    const stale: RevisionEvidence = { stale: 'run is older than the merged pull requests' };
+    const bug = { key: 'QRD-1020', why: 'local QA run r1 is REVISION', kind: 'Fix' as const, signal: 'qa:old' };
+    const t = setup({ evidence: () => stale });
+    await t.runner.handleBugs([bug]);
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey, job.payload?.rerun, job.dedupKey]), [['qa', 'QRD-1020', true, 'stale:qa:old']]);
+    assert.equal(t.jobs.some((job) => job.kind === 'task'), false);
+    assert.deepEqual(t.events.map((event) => event.kind).filter((kind) => kind.startsWith('duet.')), ['duet.stale-rerun']);
+    assert.deepEqual(JSON.parse(t.messages.at(-1)!.table!).rows, [['QRD-1020', 'basi', 'run is older than the merged pull requests; rerun QA on current develop', 'QA ulang di develop terbaru']]);
+    const done = (runId: string): FinishedRun => ({ run: { key: 'QRD-1020', runId, state: 'done', step: '', steps: [], tcs: [], verdict: 'REVISION', rule: null, followsFe: null, smoke: false, passed: 10, failed: 2, blocked: 0, error: null, startedAt: null, updatedAt: null, finishedAt: null }, commit: 'aaa:bbb' });
+    const braked = setup({ evidence: () => stale, finishedRuns: () => [done('20261203T040000Z'), done('20261203T030000Z')] });
+    await braked.runner.handleBugs([bug]);
+    assert.equal(braked.jobs.length, 0);
+    assert.equal(braked.events.filter((event) => event.kind === 'duet.retry-brake').length, 1);
   });
 
   it('D2: UAT TESTED with the UAT QA passed moves to RFP through the status gate; a QA-REVISION label keeps it', async () => {

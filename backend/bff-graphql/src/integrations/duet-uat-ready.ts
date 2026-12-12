@@ -20,7 +20,11 @@ export interface UatReadyDeps {
   mergedPulls(owner: string, repo: string): Promise<MergedPull[]>;
   /** Repo-relative paths a pull request changes; null when GitHub cannot be read. */
   changedFiles(url: string): Promise<string[] | null>;
+  finishedRuns?(key: string, count: number): FinishedRun[];
+  retryBrake?(): Promise<boolean>;
 }
+
+export interface FinishedRun { run: QaRun; commit: string | null }
 
 export type UatReadyKind = 'ready' | 'rerun' | 'not-ready';
 export interface UatReadyRow { key: string; kind: UatReadyKind; runId: string | null; why: string }
@@ -33,6 +37,14 @@ const stamp = (run: QaRun) => {
   const at = Date.parse(run.startedAt ?? '');
   return Number.isFinite(at) ? wibStamp(at) : run.runId;
 };
+export function retryBrakeReason(runs: FinishedRun[]): string | null {
+  if (runs.length < 2) return null;
+  const [a, b] = runs;
+  if (!a.commit || a.commit !== b.commit || !a.run.verdict || a.run.verdict !== b.run.verdict) return null;
+  if (a.run.passed !== b.run.passed || a.run.failed !== b.run.failed || a.run.blocked !== b.run.blocked) return null;
+  return `the last two runs (${b.run.runId}, ${a.run.runId}) gave ${a.run.verdict} ${a.run.passed}/${a.run.failed}/${a.run.blocked} on the same commit`;
+}
+
 const reasonOf = (run: QaRun) => run.tcs.find((tc) => (tc.state === 'blocked' || tc.state === 'failed') && tc.note)?.note ?? run.error ?? run.rule ?? 'no reason in the run summary';
 
 export class UatReady {
@@ -73,7 +85,8 @@ export class UatReady {
     if (!Number.isFinite(started)) return notReady(`QA run ${run.runId} has no start time`);
     const lastMerge = await this.deps.lastMergeAt(key);
     if (!lastMerge) return notReady('no merged pull request');
-    const rerun = (why: string): UatReadyRow => ({ key, kind: 'rerun', runId: run.runId, why });
+    const braked = (await this.deps.retryBrake?.() ?? true) ? retryBrakeReason(this.deps.finishedRuns?.(key, 2) ?? []) : null;
+    const rerun = (why: string): UatReadyRow => (braked ? notReady(`retry brake: ${braked}; ${why}`) : { key, kind: 'rerun', runId: run.runId, why });
     if (started <= lastMerge.getTime()) return rerun(`QA run ${when} is older than its own merge ${wibStamp(lastMerge.getTime())}`);
     const gap = await this.deps.testedGap(key, run);
     if (gap) return rerun(gap);

@@ -11,7 +11,7 @@ import { lessonsFileFor } from './lessons-hook';
 import { UAT_BUG_FIX_KEY, readUatBugFix } from './ops-rules';
 import { orchestratorService } from './orchestrator';
 import { orchestratorCron } from './orchestrator-cron-live';
-import { UAT_FIX, UatBugFix, readUatBugMarker } from './uat-bug';
+import { UAT_FIX, UatBugFix, qaResultsOnly, readUatBugMarker } from './uat-bug';
 
 const CACHE = 'uat-bug-fix';
 const storage = new StorageService();
@@ -29,7 +29,10 @@ async function jiraClient(): Promise<JiraSprintClient> {
 }
 
 export const uatBugFix = new UatBugFix({
-  comments: async (key) => (await jiraClient()).comments(key),
+  comments: async (key) => {
+    const client = await jiraClient();
+    return qaResultsOnly(await client.comments(key), (await client.me().catch(() => null))?.accountId ?? null);
+  },
   message: (key, prompt) => orchestratorCron.taskMessage(key, prompt),
   pullRequests: async (key) => (await github.getPullRequestsForTicket(key, { fresh: true }))
     .map((pr) => ({ url: pr.url, status: pr.status, repo: pr.repo, number: pr.number, headBranch: pr.headBranch })),

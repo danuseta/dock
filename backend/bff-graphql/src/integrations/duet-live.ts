@@ -31,10 +31,10 @@ import { GuessShows, guessLines, withoutAsked, type PendingGuesses } from './due
 import { guardDuetChat } from './duet-guard';
 import { DuetNotify } from './duet-notify';
 import {
-  applyPlanOps, buggedTickets, findContract, isClosed, isDoneStatus, isPastDev, isTodoStatus, mergeOrder, moveItem, openBlockers, ticketOrEpicContract, wibDay, workableToday,
+  applyPlanOps, approvalsLine, bugLine, buggedTickets, findContract, isClosed, isQaResultComment, staleRun, isDoneStatus, isPastDev, isTodoStatus, mergeOrder, moveItem, openBlockers, ticketOrEpicContract, wibDay, workableToday,
   type BoardTicket, type BugTicket, type MergeTicket, type PlanRow, type PlanTicket, type QaLite, type RevisionEvidence,
 } from './duet-plan';
-import { conductorJobLines, DUET_AUTHORITY, DUET_EVENTS, DUET_GATES, DUET_PROMPT, DUET_PROMPT_VERSION } from './duet-prompt';
+import { conductorJobLines, doneLines, DUET_AUTHORITY, DUET_EVENTS, DUET_GATES, DUET_PROMPT, DUET_PROMPT_VERSION } from './duet-prompt';
 import { PLAN_KINDS } from './duet-protocol';
 import { DuetRunner, readActions, type RunnerBoard, type RunnerFacts } from './duet-runner';
 import { DuetSenders, type SenderPr } from './duet-senders';
@@ -49,9 +49,10 @@ import { UAT_BUG_FIX_KEY, readUatBugFix } from './ops-rules';
 import { OrchestratorInputError, orchestratorService } from './orchestrator';
 import { orchestratorCron } from './orchestrator-cron-live';
 import { approvalCount, type ReviewDecision } from './pr-signals';
+import { ticketGrader } from './ticket-grade-live';
 import { pushService } from './push';
 import { createJiraHttp, JiraSprintClient } from './jira-sprint';
-import { latestQaRun, qaDir, qaEnabled, qaTickets } from './qa-local-live';
+import { finishedQaRuns, latestQaRun, qaDir, qaEnabled, qaTickets } from './qa-local-live';
 import { CONTRACT_PARENT_KEY, contractTitle } from './sprint-contract';
 import { commentText, parseUatComment } from './uat-bug';
 import { sprintDashboardService } from './sprint-dashboard';
@@ -197,14 +198,21 @@ async function prsWithSignals(key: string): Promise<Array<SenderPr & { repo: str
   return prs.map((pr) => ({ url: pr.url, number: pr.number, status: pr.status, repo: pr.repo, title: pr.title, checks: signals[pr.url]?.checks ?? 'none', reviewDecision: signals[pr.url]?.reviewDecision ?? 'none', approvals: signals[pr.url]?.approvals }));
 }
 
-async function approvalsComplete(key: string, prs: Array<{ title: string; reviewDecision: string; approvals?: string[] }>): Promise<(pr: { reviewDecision: string; approvals?: string[] }) => boolean> {
+async function approvalCounts(key: string, prs: Array<{ title: string; reviewDecision: string; approvals?: string[] }>): Promise<(pr: { reviewDecision: string; approvals?: string[] }) => { have: number; needed: number; complete: boolean }> {
   const ticket = (await myTickets()).find((row) => String(row.key) === key);
   const needed = await mergeApprovalsNeeded(key, prs.map((pr) => pr.title), ticket ? { issueType: ticket.issueType ?? null, status: ticket.status ?? null } : undefined);
-  return (pr) => approvalCount({ reviewDecision: pr.reviewDecision as ReviewDecision, approvals: pr.approvals }, needed).complete;
+  return (pr) => approvalCount({ reviewDecision: pr.reviewDecision as ReviewDecision, approvals: pr.approvals }, needed);
+}
+
+async function approvalsComplete(key: string, prs: Array<{ title: string; reviewDecision: string; approvals?: string[] }>): Promise<(pr: { reviewDecision: string; approvals?: string[] }) => boolean> {
+  const count = await approvalCounts(key, prs);
+  return (pr) => count(pr).complete;
 }
 
 const pullFiles = new Map<string, string[]>();
 const uatReady = new UatReady({
+  finishedRuns: finishedQaRuns,
+  retryBrake: async () => (await readSettings()).retryBrake,
   tickets: async () => (await myTickets()).map((ticket) => ({ key: String(ticket.key), status: ticket.status ?? null })),
   latestRun: (key) => latestQaRun(key),
   lastMergeAt: (key) => conductorGates.lastMergeAt(key),
@@ -266,10 +274,13 @@ async function planTickets(): Promise<{ rows: any[]; plan: PlanTicket[]; waits: 
 }
 
 const AC_DIR = () => path.join(os.homedir(), '.local/state/dock/duet-ac');
+const QA_DIR = () => path.join(os.homedir(), '.local/state/dock/duet-qa');
 
 /** Writes the ticket's Jira AC text where Duet reads it, rewriting only when it changed; returns the file path. */
-async function saveAcFile(key: string, text: string): Promise<string> {
-  const dir = AC_DIR();
+const saveAcFile = (key: string, text: string) => saveTextFile(AC_DIR(), key, text);
+const saveQaFile = (key: string, text: string) => saveTextFile(QA_DIR(), key, text);
+
+async function saveTextFile(dir: string, key: string, text: string): Promise<string> {
   await fs.promises.mkdir(dir, { recursive: true });
   const file = path.join(dir, `${key.replace(/[^A-Z0-9-]/gi, '')}.txt`);
   const before = await fs.promises.readFile(file, 'utf8').catch(() => null);
@@ -341,10 +352,14 @@ async function facts(items: PlanRow[]): Promise<RunnerFacts> {
   const { workable, held } = workableToday(plan, (key) => waits.get(key) ?? null);
   const merge: MergeTicket[] = [];
   const qa: Record<string, QaLite | null> = {};
+  const approvals = new Map<string, string>();
   for (const ticket of rows) {
     const prs = await prsWithSignals(ticket.key).catch(() => []);
     if (prs.length) {
-      const complete = await approvalsComplete(ticket.key, prs);
+      const count = await approvalCounts(ticket.key, prs);
+      const complete = (pr: (typeof prs)[number]) => count(pr).complete;
+      const open = prs.filter((pr) => pr.status === 'open' || pr.status === 'draft');
+      if (open.length) approvals.set(ticket.key, approvalsLine(open.map((pr) => ({ side: prSide(pr.url), number: pr.number, ...count(pr) }))));
       merge.push({
         ticketKey: ticket.key,
         prs: prs.filter((pr) => pr.status !== 'closed').map((pr) => ({ url: pr.url, side: prSide(pr.url), number: pr.number, checks: pr.checks, approved: complete(pr), merged: pr.status === 'merged' })),
@@ -358,12 +373,27 @@ async function facts(items: PlanRow[]): Promise<RunnerFacts> {
   const qaComments = (await duetSources.qaCommentSignals().catch(() => [])).filter((comment) => mine.has(comment.key));
   const bugs = buggedTickets(rows, qa, recentImpactHits().filter((hit) => mine.has(hit.key)), qaComments);
   const ready = await uatReadyRows(false).catch(() => null);
+  const bugLines: string[] = [];
+  for (const bug of bugs) {
+    const triage = await duetRunner.triage(bug);
+    const text = bug.signal.startsWith('qa:') ? null : await latestQaComment(bug).catch(() => null);
+    bugLines.push(bugLine(bug, triage, text ? await saveQaFile(bug.key, text).catch(() => null) : null));
+  }
+  const heldLines = held.map((ticket) => `${ticket.key}: ${ticket.reason}`);
+  for (const ticket of held) {
+    const grade = await ticketGrader.grade(ticket.key).catch(() => null);
+    const missing = grade?.items.filter((item) => !item.ok).map((item) => item.text) ?? [];
+    if (missing.length) heldLines.push(`${ticket.key} grade: ${missing.join(', ')}`);
+  }
+  const session = await duetStore.session(developer()).catch(() => null);
+  const done = session?.lastWakeAt ? doneLines(await duetStore.actions(developer(), 40, session.lastWakeAt).catch(() => [])) : [];
   return {
+    done,
     plan: items.filter((item) => !item.removed).sort((a, b) => a.position - b.position).map(planLine),
     workable: workable.map((ticket) => `${ticket.key} ${ticket.title} (${ticket.status})`),
-    held: held.map((ticket) => `${ticket.key}: ${ticket.reason}`),
-    mergeOrder: mergeOrder(merge).map((step) => `${step.ticketKey} ${step.mergeText}${step.ready ? '' : ' (not ready: CI or approval)'}`),
-    bugged: bugs.map((bug) => `${bug.key}: ${bug.why}`),
+    held: heldLines,
+    mergeOrder: mergeOrder(merge).map((step) => `${step.ticketKey} ${step.mergeText}${step.ready ? '' : ` (not ready: CI or approval${approvals.get(step.ticketKey) ? `; approvals ${approvals.get(step.ticketKey)}` : ''})`}`),
+    bugged: bugLines,
     uatReady: ready ? uatReadyFacts(ready) : [],
     guesses: await openGuesses(rows).then((open) => {
       const lines = guessLines(open);
@@ -487,24 +517,50 @@ const acCount = (text: string | null | undefined) => {
   return numbers.length ? Math.max(...numbers) : null;
 };
 
+let ownJiraAccount: string | null = null;
+async function ownJiraId(client: JiraSprintClient): Promise<string | null> {
+  if (!ownJiraAccount) ownJiraAccount = (await client.me().catch(() => null))?.accountId ?? null;
+  return ownJiraAccount;
+}
+
+export async function qaResultComments(client: JiraSprintClient, key: string) {
+  const own = await ownJiraId(client);
+  return (await client.comments(key)).filter((comment) => parseUatComment(key, comment) && isQaResultComment({ text: commentText(comment.body), authorId: comment.authorId }, own));
+}
+
+const qaCommentTexts = new Map<string, string | null>();
+async function latestQaComment(bug: BugTicket): Promise<string | null> {
+  const cacheKey = `${bug.key}|${bug.signal}`;
+  if (qaCommentTexts.has(cacheKey)) return qaCommentTexts.get(cacheKey) ?? null;
+  const client = await jiraClient();
+  if (!client) return null;
+  const comments = await qaResultComments(client, bug.key);
+  const id = bug.signal.startsWith('qa-comment:') ? bug.signal.slice('qa-comment:'.length) : null;
+  const comment = (id ? comments.find((item) => item.id === id) : null) ?? comments.at(-1);
+  const text = comment ? commentText(comment.body) : null;
+  for (const stale of qaCommentTexts.keys()) if (stale.startsWith(`${bug.key}|`)) qaCommentTexts.delete(stale);
+  qaCommentTexts.set(cacheKey, text);
+  return text;
+}
+
 /** The evidence a REVISION triage reads: the local run's failed TCs with their AC, or the UAT QA comment. */
 async function triageEvidence(bug: BugTicket): Promise<RevisionEvidence | null> {
   if (bug.signal.startsWith('qa:')) {
     const run = latestQaRun(bug.key);
     if (!run) return null;
     const ticket = (await myTickets()).find((row) => row.key === bug.key);
+    const merged = await conductorGates.lastMergeAt(bug.key).catch(() => null);
+    const stale = staleRun(run, bug.key, merged, merged ? await conductorGates.testedGap(bug.key, run).catch(() => null) : null);
     return {
       run: { runId: run.runId, failed: run.failed, blocked: run.blocked, tcs: run.tcs.map((tc) => ({ id: tc.id, state: tc.state, ac: tc.ac, note: tc.note })) },
       acCount: acCount(ticket?.acceptanceCriteria),
+      error: run.error,
+      stale,
     };
   }
   if (bug.signal.startsWith('qa-comment:') || bug.signal.startsWith('uat-bug:')) {
-    const client = await jiraClient();
-    if (!client) return null;
-    const comments = (await client.comments(bug.key)).filter((comment) => parseUatComment(bug.key, comment));
-    const id = bug.signal.startsWith('qa-comment:') ? bug.signal.slice('qa-comment:'.length) : null;
-    const comment = (id ? comments.find((item) => item.id === id) : null) ?? comments.at(-1);
-    return comment ? { comment: commentText(comment.body).slice(0, 2000) } : null;
+    const text = await latestQaComment(bug);
+    return text ? { comment: text.slice(0, 2000) } : null;
   }
   return null;
 }
@@ -561,6 +617,7 @@ export const duetNotify = new DuetNotify({
 });
 
 export const duetRunner = new DuetRunner({
+  finishedRuns: finishedQaRuns,
   developer,
   now: () => new Date(),
   store: duetStore,
@@ -573,6 +630,7 @@ export const duetRunner = new DuetRunner({
     cancel: (jobId) => cancelJob(jobId),
     jobSession: async (jobId) => (await conductorStore.getJob(jobId))?.sessionId ?? null,
     pendingBuilds: async () => (await conductorStore.listJobs({ kind: 'build', states: ['queued', 'held'] })).length,
+    openBuilds: async () => (await conductorStore.listJobs({ kind: 'build', states: ['queued', 'held', 'running'] })).map((job) => job.ticketKey).filter((key): key is string => !!key),
   },
   conductorSummary: async () => {
     const view = await conductor.view();
@@ -648,7 +706,9 @@ export const duetSources = new DuetSources({
   pullRequests: async (key) => ((await github.cachedPullRequestsForTicket(key)) ?? []).map((pr) => ({ url: pr.url, status: pr.status, number: pr.number, repo: pr.repo })),
   signals: async (key, prs) => {
     const full = ((await github.cachedPullRequestsForTicket(key)) ?? []).filter((pr) => prs.some((item) => item.url === pr.url));
-    return (await github.getPullRequestSignals(key, full)) as Record<string, { checks: string; reviewDecision: string }>;
+    const signals = (await github.getPullRequestSignals(key, full)) as Record<string, { checks: string; reviewDecision: string; approvals?: string[] }>;
+    const needed = await mergeApprovalsNeeded(key, full.map((pr) => pr.title ?? '')).catch(() => undefined);
+    return Object.fromEntries(Object.entries(signals).map(([url, signal]) => [url, { ...signal, needed }]));
   },
   qaKeys: async () => (await myTickets()).filter((ticket) => !isClosed(ticket.status)).map((ticket) => ticket.key),
   latestQa: (key) => latestQaRun(key),
@@ -663,7 +723,7 @@ export const duetSources = new DuetSources({
   qaComments: async (key) => {
     const client = await jiraClient();
     if (!client) throw new Error('Jira credentials are not configured in Settings');
-    return (await client.comments(key)).filter((comment) => parseUatComment(key, comment)).map((comment) => ({ id: comment.id, created: comment.created }));
+    return (await qaResultComments(client, key)).map((comment) => ({ id: comment.id, created: comment.created }));
   },
   closedTexts: [TAKEN_HARD_TEXT, STALE_TEXT, SILENT_TEXT],
   now: () => new Date(),
@@ -925,7 +985,7 @@ export const duetService = {
     const fields = input && typeof input === 'object' ? input as Record<string, unknown> : {};
     const current = await readSettings();
     const settings = validateDuetSettings(input && typeof input === 'object'
-      ? { ...fields, idleMinutes: fields.idleMinutes ?? current.idleMinutes, handsOff: fields.handsOff ?? current.handsOff }
+      ? { ...fields, idleMinutes: fields.idleMinutes ?? current.idleMinutes, handsOff: fields.handsOff ?? current.handsOff, autoRfpAfterProof: fields.autoRfpAfterProof ?? current.autoRfpAfterProof, retryBrake: fields.retryBrake ?? current.retryBrake }
       : input);
     await storage.upsertSetting(DUET_SETTINGS_KEY, JSON.stringify(settings), 'Duet: model, effort, push and Discord DM');
     return settings;

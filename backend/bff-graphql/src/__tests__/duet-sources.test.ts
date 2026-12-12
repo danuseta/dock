@@ -61,6 +61,14 @@ describe('DuetSources', () => {
     assert.equal(t.emitted[0]?.summary, 'CI red on BE #5');
   });
 
+  it('the approved event carries the approval count', async () => {
+    const url = 'https://github.com/o/ms-admin-cf-backend/pull/5';
+    const t = setup({ signals: async () => ({ [url]: { checks: 'passing', reviewDecision: 'approved', approvals: ['ann'], needed: 2 } }) });
+    t.cache.set('github', { [url]: { status: 'open', checks: 'passing', review: 'none' } });
+    await t.sources.githubTick();
+    assert.equal(t.emitted.find((event) => event.kind === 'github.approved')?.summary, 'BE #5 of QRD-1 approved (1/2 approvals)');
+  });
+
   it('skips Discord messages Duet posted itself', async () => {
     const t = setup();
     t.setThreads([thread('m0')]);

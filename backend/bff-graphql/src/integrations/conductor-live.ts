@@ -5,7 +5,7 @@ import { dockMode } from '../mode';
 import { StorageService } from '../storage/service';
 import { chatService } from './chat';
 import { Conductor, type ConductorCapacity, type MachineSample, type SessionLite, type StoredJob, cpuGate, machineSample, resumePrompt, serviceEvent, staleApproval } from './conductor';
-import { ConductorGates, qaResultLabels } from './conductor-gates';
+import { ConductorGates, pastUatMerged, qaResultLabels } from './conductor-gates';
 import { LIMITS_KEY, readLimits, type ConductorLimits } from './conductor-limits';
 import { conductorStore, duetActive } from './conductor-store';
 import { deployGateFor } from './deploy-gate-live';
@@ -108,10 +108,16 @@ async function ghClient() {
 let qaRuns: (key: string) => QaRun | null = () => null;
 let qaHeads: (key: string, runId: string) => QaTestedHeads = () => ({ be: null, fe: null });
 /** qa-local-live hands over its run and tested-commit readers, since this file may not import it. */
-export const useQaRuns = (read: (key: string) => QaRun | null, heads: (key: string, runId: string) => QaTestedHeads) => {
+export const useQaRuns = (read: (key: string) => QaRun | null, heads: (key: string, runId: string) => QaTestedHeads, runners?: { stop: (key: string, since?: Date) => boolean; live: () => string[] }) => {
   qaRuns = read;
   qaHeads = heads;
+  if (runners) {
+    stopRunner = runners.stop;
+    liveRunners = runners.live;
+  }
 };
+let stopRunner: (key: string, since?: Date) => boolean = () => false;
+let liveRunners: () => string[] = () => [];
 const contained = new Map<string, boolean>();
 
 type MergeAsk = (op: { type: 'merge'; ticketKey: string; prs: string[]; dependsOn: string[] }, why: string, override: string | null) => Promise<unknown>;
@@ -210,9 +216,12 @@ export const conductor = new Conductor({
   qaTested: (key, since) => {
     const run = qaRuns(key);
     if (!run || run.state === 'running' || !(Date.parse(run.startedAt ?? '') >= since.getTime())) return null;
-    return { runId: run.runId, ...qaHeads(key, run.runId) };
+    const refused = run.state === 'failed' && run.verdict === null && run.error?.startsWith('Preflight refused:') ? run.error : null;
+    return { runId: run.runId, ...qaHeads(key, run.runId), refused };
   },
   stopSession: (sessionId) => chatService.stopTurn(sessionId),
+  stopQaRunner: (key, since) => stopRunner(key, since),
+  liveQaRunners: () => liveRunners(),
   store: conductorStore,
   gates: conductorGates,
   now: () => new Date(),
@@ -293,7 +302,11 @@ conductor.register('merge', async (job) => {
     merged.push(`${pull.repo} #${pull.number}`);
     await conductor.emitEvent({ source: 'Machine', kind: 'github.merged', ticketKey: key, summary: `Merged ${pull.repo} #${pull.number}`, dedupKey: `merged:${pull.url}` });
   }
-  await conductor.enqueue({ kind: 'status', ticketKey: key, payload: { target: 'UAT MERGED' }, reason: `${key} merged` });
+  const before = await jira.statusNow(key).catch((error) => {
+    console.warn('[Conductor] status read after merge failed:', error instanceof Error ? error.message : 'unknown error');
+    return null;
+  });
+  if (!pastUatMerged(before)) await conductor.enqueue({ kind: 'status', ticketKey: key, payload: { target: 'UAT MERGED' }, reason: `${key} merged` });
   void forumTags.markDone(key);
   return { ok: true, result: merged.length ? `merged ${merged.join(', ')}` : 'every pull request was already merged' };
 });

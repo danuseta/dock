@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { parseDuetReply } from '../integrations/duet-protocol';
-import { UatReady, uatReadyFacts, uatReadyMessage, uatReadySignature, type MergedPull, type UatReadyDeps } from '../integrations/duet-uat-ready';
+import { UatReady, retryBrakeReason, uatReadyFacts, uatReadyMessage, uatReadySignature, type MergedPull, type FinishedRun, type UatReadyDeps } from '../integrations/duet-uat-ready';
 import { newestRun, type QaRun } from '../integrations/qa-local';
 
 const OWN_BE = 'https://github.com/qonekid/ms-admin-worker-backend/pull/1552';
@@ -16,7 +16,7 @@ const run = (over: Partial<QaRun> = {}): QaRun => ({
   passed: 13, failed: 0, blocked: 0, error: null, startedAt: '2026-12-02T07:18:00.000Z', updatedAt: null, finishedAt: null, ...over,
 });
 
-function world(over: { runs?: Record<string, QaRun | null>; merge?: string | null; merged?: MergedPull[]; files?: Record<string, string[] | null>; status?: string; gap?: string | null } = {}) {
+function world(over: { runs?: Record<string, QaRun | null>; merge?: string | null; merged?: MergedPull[]; files?: Record<string, string[] | null>; status?: string; gap?: string | null; finished?: FinishedRun[]; brakeOff?: boolean } = {}) {
   const runs = over.runs ?? { 'QRD-1': run() };
   const files: Record<string, string[] | null> = { [OWN_BE]: ['src/tool/service.ts'], [OWN_FE]: ['src/tool/Editor.tsx'], [OTHER_FE]: ['src/other/Page.tsx'], ...over.files };
   const listed: string[] = [];
@@ -31,6 +31,8 @@ function world(over: { runs?: Record<string, QaRun | null>; merge?: string | nul
       return (over.merged ?? []).filter((pr) => pr.repo === repo);
     },
     changedFiles: async (url) => (url in files ? files[url] : []),
+    ...(over.finished ? { finishedRuns: () => over.finished! } : {}),
+    ...(over.brakeOff ? { retryBrake: async () => false } : {}),
   };
   return { ready: new UatReady(deps), listed };
 }
@@ -155,4 +157,19 @@ describe('UatReady', () => {
     assert.deepEqual(parsed.reply.say[0].actions, []);
     assert.match(parsed.reply.refused[0], /kept for DOCK's own buttons/);
   });
+
+  it('G0-3: a stale run is not rerun a third time when the last two runs were identical on the same commit', async () => {
+    const pair = (second: Partial<QaRun> = {}, commit = 'aaa:bbb'): FinishedRun[] => [{ run: run({ runId: '20261202T071800Z' }), commit: 'aaa:bbb' }, { run: run({ runId: '20261201T071800Z', ...second }), commit }];
+    const stale = { merge: '2026-12-02T08:00:00.000Z' };
+    const [braked] = await world({ ...stale, finished: pair() }).ready.report();
+    assert.equal(braked.kind, 'not-ready');
+    assert.match(braked.why, /^retry brake: the last two runs \(20261201T071800Z, 20261202T071800Z\) gave LOLOS 13\/0\/0 on the same commit; QA run/);
+    assert.equal((await world({ ...stale, finished: pair({ passed: 12 }) }).ready.report())[0].kind, 'rerun', 'different counts');
+    assert.equal((await world({ ...stale, finished: pair({}, 'ccc:bbb') }).ready.report())[0].kind, 'rerun', 'different commit');
+    assert.equal((await world({ ...stale, finished: pair({ verdict: 'REVISION' }) }).ready.report())[0].kind, 'rerun', 'different verdict');
+    assert.equal((await world({ ...stale, finished: pair(), brakeOff: true }).ready.report())[0].kind, 'rerun', 'setting off');
+    assert.equal((await world({ ...stale, finished: pair().slice(0, 1) }).ready.report())[0].kind, 'rerun', 'one run is no pattern');
+    assert.equal(retryBrakeReason([{ run: run(), commit: null }, { run: run(), commit: null }]), null, 'unknown commit never brakes');
+  });
 });
+

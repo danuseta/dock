@@ -61,6 +61,7 @@ export const QA_WAIT_DEPENDENCY = 'QA-WAIT-DEPENDENCY';
 /** The Jira statuses Duet may move a ticket to UAT CHECK from; UAT TESTED and later are never moved back. */
 const UAT_CHECK_FROM = ['UAT MERGED', 'UAT BUG / Improvement'];
 /** The QA result labels a move to UAT CHECK clears, so UAT QA tests the ticket again. */
+export const pastUatMerged = (status: string | null | undefined) => /^\s*(uat\s*check|uat\s*tested|ready\s*for\s*production|done)\s*$/i.test(status ?? '');
 export const qaResultLabels = (labels: string[]) => labels.filter((label) => label.startsWith('QA-'));
 const PULL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#]|$)/;
 const WIB_OFFSET_MS = 7 * 3600 * 1000;

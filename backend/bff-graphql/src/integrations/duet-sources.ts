@@ -4,7 +4,7 @@ import { isClosed, isUatBug } from './duet-plan';
 
 export interface SourceTicket { key: string; status: string | null; blockedBy?: string[] }
 export interface SourcePr { url: string; status: string; number: number; repo: string }
-export interface SourceSignal { checks: string; reviewDecision: string }
+export interface SourceSignal { checks: string; reviewDecision: string; approvals?: string[]; needed?: number }
 export interface SourceQaRun { runId: string; state: string; verdict: string | null; passed: number; failed: number; smoke: boolean }
 /** The developer's own message: written by them, or posted by their broadcast webhook (the review request and its follow-up). */
 export const ownMessage = (message: { mine: boolean; webhookId?: string }, ownWebhookId: string | null) => message.mine || (Boolean(ownWebhookId) && message.webhookId === ownWebhookId);
@@ -160,6 +160,7 @@ export class DuetSources {
           const was = asRecord(before[pr.url]);
           const signal = signals[pr.url];
           const state = { status: pr.status, checks: signal?.checks ?? was.checks ?? null, review: signal?.reviewDecision ?? was.review ?? null };
+          const count = signal?.approvals && signal.needed ? ` (${signal.approvals.length}/${signal.needed} approvals)` : '';
           after[pr.url] = state;
           if (!before[pr.url]) continue;
           const label = prLabel(pr);
@@ -171,7 +172,7 @@ export class DuetSources {
           if (state.checks !== was.checks && (state.checks === 'passing' || state.checks === 'failing')) {
             await this.deps.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: key, summary: `CI ${state.checks === 'passing' ? 'green' : 'red'} on ${label}`, dedupKey: `gh-ci:${pr.url}:${state.checks}:${this.deps.now().toISOString().slice(0, 16)}` });
           }
-          if (state.review !== was.review && state.review === 'approved') await this.deps.emit({ source: 'GitHub', kind: 'github.approved', ticketKey: key, summary: `${label} of ${key} approved`, dedupKey: `gh-ok:${pr.url}:${this.deps.now().toISOString().slice(0, 16)}` });
+          if (state.review !== was.review && state.review === 'approved') await this.deps.emit({ source: 'GitHub', kind: 'github.approved', ticketKey: key, summary: `${label} of ${key} approved${count}`, dedupKey: `gh-ok:${pr.url}:${this.deps.now().toISOString().slice(0, 16)}` });
           if (state.review !== was.review && state.review === 'changes_requested') await this.deps.emit({ source: 'GitHub', kind: 'github.changes-requested', ticketKey: key, summary: `Changes requested on ${label} of ${key}`, dedupKey: `gh-cr:${pr.url}:${this.deps.now().toISOString().slice(0, 16)}` });
         }
       }

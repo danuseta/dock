@@ -12,7 +12,7 @@ import { parseDuetReply, type DuetOp, type DuetReply, type DuetSayAction, type D
 import type { DuetSettings } from './duet-settings';
 import type { NotifyInput } from './duet-notify';
 import type { DuetMessageRow, RunnerStore } from './duet-store';
-import { uatReadySignature, type UatReadyRow } from './duet-uat-ready';
+import { retryBrakeReason, uatReadySignature, type FinishedRun, type UatReadyRow } from './duet-uat-ready';
 import { dailyDue, type Agenda, type DuetDaily } from './duet-agenda';
 import type { StartDecision } from './duet-start';
 
@@ -29,6 +29,7 @@ export interface RunnerConductor {
   jobSession?(jobId: string): Promise<string | null>;
   /** Build jobs queued or held but not started yet: `capacity().free` does not count them. */
   pendingBuilds?(): Promise<number>;
+  openBuilds?(): Promise<string[]>;
 }
 export interface RunnerFacts extends PromptFacts { bugs: BugTicket[] }
 export interface RunnerBoard { tickets: BoardTicket[]; sprint: string | null; deadline: string | null }
@@ -56,6 +57,7 @@ export interface DuetRunnerDeps {
   uatFixFlow?(): Promise<boolean>;
   /** True when local QA is on and runs the ticket: it sends a REVISION run's failed TCs to the Task session itself once triage says code bug. */
   qaAutoFix?(key: string): Promise<boolean>;
+  finishedRuns?(key: string, count: number): FinishedRun[];
   /** The developer's UAT MERGED tickets and whether each may move to UAT CHECK; `fresh` skips the short cache. */
   uatReady?(fresh: boolean): Promise<UatReadyRow[] | null>;
   /** The signature of the last UAT CHECK proposal posted, and saving a new one. */
@@ -111,6 +113,7 @@ const MAX_HEARD = 2000;
 const UAT_READY_KINDS = new Set(['qa.run-finished', 'github.merged', 'github.teammate-pr', 'jira.status-changed', 'jira.moved']);
 /** Events that may free a plan item waiting on that ticket. */
 const RELEASE_KINDS = new Set(['github.merged', 'github.teammate-pr', 'jira.status-changed', 'jira.moved']);
+const BUILD_SETTLED = /already has a run|is worked by hand|is already held|Held: needs fixes/;
 const REPORTED_OPS = new Set<DuetOp['type']>(['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping']);
 const REPORT_COLUMNS = ['Tiket', 'Aksi', 'Hasil'];
 const REPORT_TITLE = 'Yang gw jalanin:';
@@ -337,6 +340,7 @@ export class DuetRunner {
       if (bucket === 'done' && !uatPassed(ticket) && !ticket.labels.includes(QA_ESCALATED)) continue;
       const kind = bucket === 'waiting' ? 'Waiting' : isUatBug(ticket.status) ? 'Fix UAT' : /uat ?merged/i.test(ticket.status ?? '') ? 'QA' : ticket.reviewWait?.prs.length ? 'Merge' : bucket === 'done' ? 'Follow-up' : 'Build';
       if (items.some((item) => !item.removed && item.ticketKey === ticket.key && (item.kind === kind || kind !== 'Waiting'))) continue;
+      if (items.some((item) => item.removed && item.ticketKey === ticket.key && item.kind === kind)) continue;
       const row = progressOf([ticket]).tickets[0];
       ops.push({
         op: 'upsert', id: null, ticketKey: ticket.key, kind, title: `${ticket.key} ${ticket.title}`.slice(0, 300), why: row.next, weight: kind === 'Waiting' || kind === 'Follow-up' ? 'light' : 'heavy',
@@ -726,16 +730,21 @@ export class DuetRunner {
     const capacity = await this.deps.conductor.capacity?.().catch(() => null) ?? null;
     const pending = capacity ? await this.deps.conductor.pendingBuilds?.().catch(() => 0) ?? 0 : 0;
     let free = capacity ? Math.max(0, capacity.free - pending) : 0;
+    const open = new Set(await this.deps.conductor.openBuilds?.().catch(() => [] as string[]) ?? []);
     for (const key of order) {
       if (free <= 0) break;
       const did = `Queued build ${key}`;
-      if (await this.ranToday(did)) continue;
+      if (open.has(key) || await this.ranToday(did) || await this.buildSettled(did)) continue;
       const result = await this.deps.conductor.enqueue({ kind: 'build', ticketKey: key, payload: { ticketKey: key }, dedupKey: `build:${key}:${this.today()}`, planItemId: null, reason: 'Duet flow: To Do, dependencies safe' });
       await this.record('Duet flow', did, result.reason ? `${result.state}: ${result.reason}` : result.state, key, result.jobId);
       if (!LIVE_STATES.has(result.state)) continue;
       free -= 1;
       rows.push([key, 'Mulai build (To Do ke In Progress)', result.state]);
     }
+  }
+
+  private async buildSettled(did: string): Promise<boolean> {
+    return (await this.recent(did, wibMidnight(this.deps.now()))).some((row) => BUILD_SETTLED.test(row.result));
   }
 
   /** D2: UAT TESTED with the UAT QA passed moves to Ready for Production through the status gate. */
@@ -758,6 +767,15 @@ export class DuetRunner {
       const did = `Queued proof ${ticket.key}`;
       const queued = (await this.recent(did, new Date(now.getTime() - PROOF_TTL_MS))).filter((row) => LIVE_STATES.has(row.result.split(':')[0]));
       if (!queued.length) {
+        const brake = (await this.deps.settings()).retryBrake !== false ? retryBrakeReason(this.deps.finishedRuns?.(ticket.key, 2) ?? []) : null;
+        if (brake) {
+          const signal = `retry-brake:${ticket.key}:${this.today()}`;
+          if (!(await this.deps.bus.has(signal))) {
+            await this.deps.bus.emit({ source: 'Duet', kind: 'duet.retry-brake', ticketKey: ticket.key, summary: `${ticket.key}: no QA rerun, ${brake}`, dedupKey: signal, payload: { quiet: true } });
+            rows.push([ticket.key, `Retry brake: tidak QA ulang, ${brake}`, 'held']);
+          }
+          continue;
+        }
         const result = await this.deps.conductor.enqueue({ kind: 'qa', ticketKey: ticket.key, payload: { prs: [], proof: true, escalated: true }, dedupKey: `proof:${ticket.key}:${this.today()}`, planItemId: null, reason: 'Duet flow: prove the QA-ESCALATED TCs' });
         await this.record('Duet flow', did, result.reason ? `${result.state}: ${result.reason}` : result.state, ticket.key, result.jobId);
         rows.push([ticket.key, 'Buktikan TC escalated (QA ulang)', result.state]);
@@ -771,8 +789,14 @@ export class DuetRunner {
       const counts = `${run.passed}/${run.failed}/${run.blocked}`;
       await this.deps.bus.emit({ source: 'Duet', kind: 'duet.escalated-proof', ticketKey: ticket.key, summary: `Proof run ${run.runId} of ${ticket.key}: ${run.verdict ?? run.state} ${counts}`, dedupKey: signal, payload: { quiet: true } });
       if (run.verdict === 'LOLOS') {
-        const state = await this.runOp({ type: 'jira-comment', ticketKey: ticket.key, text: `QA-ESCALATED dibuktikan ulang di lokal: LOLOS ${counts} (passed/failed/blocked). Penyebabnya lingkungan, bukan kode; mohon dites ulang.`, evidence: run.runId }, 'duet');
+        const autoRfp = (await this.deps.settings()).autoRfpAfterProof !== false;
+        const tail = autoRfp ? 'lolos QA lokal setelah merge, dipindah ke Ready for Production.' : 'mohon dites ulang.';
+        const state = await this.runOp({ type: 'jira-comment', ticketKey: ticket.key, text: `QA-ESCALATED dibuktikan ulang di lokal: LOLOS ${counts} (passed/failed/blocked). Penyebabnya lingkungan, bukan kode; ${tail}`, evidence: run.runId }, 'duet');
         rows.push([ticket.key, `Bukti LOLOS ${counts}, lanjut (komentar Jira)`, state]);
+        if (autoRfp && LIVE_STATES.has(state)) {
+          const moved = await this.runOp({ type: 'status', ticketKey: ticket.key, target: 'Ready for Production' }, 'duet');
+          rows.push([ticket.key, 'Pindah Ready for Production (bukti LOLOS)', moved]);
+        }
         continue;
       }
       const causes = nonCodeBlocks(run);
@@ -1038,6 +1062,23 @@ export class DuetRunner {
         if (this.lastJobId) this.rerunAfterSpec.set(bug.key, this.lastJobId);
         await this.deps.bus.emit({ source: 'Duet', kind: 'duet.spec-fix', ticketKey: bug.key, summary: `Spec fix for ${bug.key}: ${triage.evidence}`, dedupKey, payload: { quiet: true } });
         rows.push([bug.key, 'spec salah', triage.evidence, 'Perbaiki spec, lalu QA ulang']);
+        continue;
+      }
+      if (triage.cause === 'stale') {
+        const brake = (await this.deps.settings()).retryBrake !== false ? retryBrakeReason(this.deps.finishedRuns?.(bug.key, 2) ?? []) : null;
+        if (brake) {
+          const signal = `retry-brake:${bug.key}:${this.today()}`;
+          if (!(await this.deps.bus.has(signal))) {
+            await this.deps.bus.emit({ source: 'Duet', kind: 'duet.retry-brake', ticketKey: bug.key, summary: `${bug.key}: no QA rerun, ${brake}`, dedupKey: signal, payload: { quiet: true } });
+            rows.push([bug.key, 'basi', triage.evidence, `Retry brake: tidak QA ulang, ${brake}`]);
+          }
+          continue;
+        }
+        const result = await this.deps.conductor.enqueue({ kind: 'qa', ticketKey: bug.key, payload: { prs: [], rerun: true }, dedupKey: `stale:${bug.signal}`, planItemId: null, reason: 'Duet triage: the QA run is stale, rerun on current develop' });
+        await this.record('Duet triage', `Queued QA rerun ${bug.key}`, result.reason ? `${result.state}: ${result.reason}` : result.state, bug.key, result.jobId);
+        if (!LIVE_STATES.has(result.state)) continue;
+        await this.deps.bus.emit({ source: 'Duet', kind: 'duet.stale-rerun', ticketKey: bug.key, summary: `QA rerun for ${bug.key}: ${triage.evidence}`, dedupKey, payload: { quiet: true } });
+        rows.push([bug.key, 'basi', triage.evidence, 'QA ulang di develop terbaru']);
         continue;
       }
       if (triage.cause === 'environment') {

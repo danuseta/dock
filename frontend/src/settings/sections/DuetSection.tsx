@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLazyQuery, useMutation, useQuery } from '@apollo/client';
 import { Eye, RotateCcw, Save } from 'lucide-react';
-import { GET_DUET_DAILY, PREVIEW_DUET_AGENDA } from '../../graphql/queries';
-import { SET_DUET_DAILY } from '../../graphql/mutations';
+import { GET_DUET_AGENT, GET_DUET_DAILY, PREVIEW_DUET_AGENDA } from '../../graphql/queries';
+import { SET_DUET_DAILY, SET_DUET_SETTINGS } from '../../graphql/mutations';
 import { Badge, Button, Checkbox, Select, Textarea } from '../../components/ui';
 import { Markdown } from '../../chat/Markdown';
 import { SettingRow, SettingsCard } from '../SettingsParts';
+import type { DuetAgentInfo, DuetSettings } from '../../duet/types';
 import { AGENDA_PLACEHOLDERS, DEFAULT_AGENDA_TEMPLATE, WEEK_DAYS, workDaysText, type DuetDaily } from '../../duet/agenda';
 
 const HOURS = Array.from({ length: 23 }, (_, hour) => ({ value: String(hour), label: `${String(hour).padStart(2, '0')}:00` }));
@@ -14,6 +15,8 @@ const HOURS = Array.from({ length: 23 }, (_, hour) => ({ value: String(hour), la
 export const DuetSection = () => {
   const { data, loading } = useQuery<{ duetDaily: DuetDaily }>(GET_DUET_DAILY, { fetchPolicy: 'cache-and-network' });
   const [save, { loading: saving }] = useMutation(SET_DUET_DAILY, { refetchQueries: ['GetDuetDaily'], awaitRefetchQueries: true });
+  const agentQuery = useQuery<{ duetAgent: DuetAgentInfo }>(GET_DUET_AGENT, { fetchPolicy: 'cache-and-network' });
+  const [saveSettings, settingsState] = useMutation(SET_DUET_SETTINGS, { refetchQueries: ['GetDuetAgent'], awaitRefetchQueries: true });
   const [preview, previewState] = useLazyQuery<{ previewDuetAgenda: { text: string } }>(PREVIEW_DUET_AGENDA, { fetchPolicy: 'network-only' });
   const [template, setTemplate] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -26,6 +29,14 @@ export const DuetSection = () => {
     setError(null);
     const { enabled, startHour, workDays, showOnHome } = daily;
     save({ variables: { input: { enabled, startHour, workDays, showOnHome, template: daily.template, ...patch } } })
+      .catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'The setting was not saved'));
+  };
+  const settings = agentQuery.data?.duetAgent.settings;
+  const storeSettings = (patch: Partial<Pick<DuetSettings, 'autoRfpAfterProof' | 'retryBrake'>>) => {
+    if (!settings) return;
+    setError(null);
+    const { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, handsOff } = settings;
+    saveSettings({ variables: { input: { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, handsOff, ...patch } } })
       .catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'The setting was not saved'));
   };
   const toggleDay = (day: number, on: boolean) => {
@@ -59,6 +70,15 @@ export const DuetSection = () => {
         </SettingRow>
         <SettingRow label="Show the agenda on Home">
           <label className="flex items-center gap-2 text-sm"><Checkbox checked={Boolean(daily?.showOnHome)} disabled={busy} onChange={(event) => store({ showOnHome: event.target.checked })} />Agenda card on Home</label>
+        </SettingRow>
+      </SettingsCard>
+
+      <SettingsCard title="Automation" caption="What Duet does on its own once the evidence is in.">
+        <SettingRow label="Ready for Production after proof" help="On by default. Needs a LOLOS run started after the merge.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.autoRfpAfterProof ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ autoRfpAfterProof: event.target.checked })} />Move a proven QA-ESCALATED ticket to Ready for Production</label>
+        </SettingRow>
+        <SettingRow label="Retry brake" help="On by default. Stops a QA rerun when the last two runs gave the same result on the same commit.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.retryBrake ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ retryBrake: event.target.checked })} />Do not rerun QA that already gave the same result twice</label>
         </SettingRow>
       </SettingsCard>
 

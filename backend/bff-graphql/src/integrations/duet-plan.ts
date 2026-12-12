@@ -112,6 +112,22 @@ export function buggedTickets(tickets: Array<{ key: string; status: string | nul
   return [...out.values()];
 }
 
+export function staleRun(run: { runId: string; startedAt: string | null }, key: string, lastMerge: Date | null, gap: string | null): string | null {
+  const started = Date.parse(run.startedAt ?? '');
+  if (lastMerge && Number.isFinite(started) && started <= lastMerge.getTime()) return `run ${run.runId} started before the latest merge of ${key} (${lastMerge.toISOString()})`;
+  return gap;
+}
+
+export function approvalsLine(prs: Array<{ side: string | null; number: number; have: number; needed: number }>): string {
+  const sides = prs.map((pr) => pr.side);
+  return prs.map((pr) => `${(pr.side ?? 'PR').toUpperCase()}${sides.filter((side) => side === pr.side).length > 1 ? ` #${pr.number}` : ''} ${pr.have}/${pr.needed}`).join(', ');
+}
+
+export function bugLine(bug: BugTicket, triage: { cause: string; evidence: string } | null, commentFile: string | null): string {
+  const verdict = triage ? `; triage: ${triage.cause} (${triage.evidence.slice(0, 200)})` : '';
+  return `${bug.key}: ${bug.why}${verdict}${commentFile ? `; QA comment text: ${commentFile}` : ''}`;
+}
+
 export interface PlanRow {
   id: string;
   position: number;
@@ -307,7 +323,7 @@ export function lateWaits(board: BoardTicket[], now: Date, deadline: string | nu
   });
 }
 
-export type RevisionCause = 'code-bug' | 'spec-wrong' | 'environment' | 'unknown';
+export type RevisionCause = 'code-bug' | 'spec-wrong' | 'environment' | 'stale' | 'unknown';
 export interface RevisionEvidence {
   /** Local QA run counts and the failed or blocked TCs with their AC numbers and notes. */
   run?: { runId: string; failed: number; blocked: number; tcs: Array<{ id: string; state: string; ac: number[]; note: string | null }> } | null;
@@ -315,15 +331,24 @@ export interface RevisionEvidence {
   acCount?: number | null;
   /** The UAT QA comment text. */
   comment?: string | null;
+  error?: string | null;
+  stale?: string | null;
 }
 export interface Triage { cause: RevisionCause; evidence: string }
 
-const ENV_TEXT = /ECONNREFUSED|ETIMEDOUT|timed? ?out|executor|\b50[234]\b|network|not reachable|unreachable|workspace (was )?(down|off|mati)|server (down|mati)|login gagal karena env|environment|lingkungan|infra/i;
+export const QA_RESULT_START = /^\W{0,8}(@\S+\s+)?Hasil QA\b/i;
+
+export const isQaResultComment = (comment: { text: string; authorId?: string | null }, ownAccountId: string | null): boolean => QA_RESULT_START.test(comment.text.trim()) && !(ownAccountId && comment.authorId === ownAccountId);
+
+const ENV_TEXT = /ECONNREFUSED|ETIMEDOUT|timed? ?out|executor|\b50[234]\b|network|not reachable|unreachable|workspace (was )?(down|off|mati)|server (down|mati)|login gagal karena env|environment|lingkungan|infra|ERR_CONNECTION|net::ERR_|vite[^\n]{0,40}(exited|crashed|died|not running|stopped)|dev server (exited|crashed|died|down|not running|stopped)/i;
 
 /** Sorts a REVISION into a code bug, a wrong spec or the environment, quoting the evidence; only a code bug opens a fix session. */
 export function classifyRevision(input: RevisionEvidence): Triage {
+  if (input.stale) return { cause: 'stale', evidence: `${input.stale}; rerun QA on current develop` };
+  if (input.error) return { cause: 'environment', evidence: `run ${input.run?.runId ?? ''} infrastructure error: ${input.error.slice(0, 160)}` };
   if (input.comment !== undefined && input.comment !== null) {
     const text = input.comment.replace(/\s+/g, ' ').trim();
+    if (text && !QA_RESULT_START.test(text)) return { cause: 'unknown', evidence: 'the comment is not a QA result' };
     if (ENV_TEXT.test(text)) return { cause: 'environment', evidence: `QA comment: "${text.slice(0, 160)}"` };
     return text ? { cause: 'code-bug', evidence: `QA comment: "${text.slice(0, 160)}"` } : { cause: 'unknown', evidence: 'the QA comment has no text' };
   }

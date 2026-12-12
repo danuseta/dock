@@ -1,3 +1,4 @@
+import { isQaResultComment } from './duet-plan';
 import { lessonsLines } from './lessons';
 import { DEFAULT_UAT_BUG_FIX, type UatBugFixRule } from './ops-rules';
 import type { QaFixItem, QaFixResult } from './qa-local';
@@ -7,7 +8,7 @@ import type { DockMode } from '../mode';
 export const UAT_BUG_STATUS = 'UAT BUG / Improvement';
 export const UAT_FIX = 'UAT-FIX';
 
-export interface UatComment { id: string; created: string; body: unknown }
+export interface UatComment { id: string; created: string; body: unknown; authorId?: string | null }
 export interface UatFailedTc { id: string; severity: string | null; title: string; steps: string[] }
 export interface UatFinding { commentId: string; tcs: UatFailedTc[]; confluence: string | null; video: string | null }
 export interface UatFixReport { commentId: string; items: QaFixItem[] }
@@ -54,6 +55,8 @@ export function commentText(body: unknown): string {
   if (typeof body === 'string') return body;
   return body && typeof body === 'object' ? adfLines(body).join('\n') : '';
 }
+
+export const qaResultsOnly = (comments: UatComment[], ownAccountId: string | null): UatComment[] => comments.filter((comment) => isQaResultComment({ text: commentText(comment.body), authorId: comment.authorId }, ownAccountId));
 
 /**
  * The failed test cases of a QA comment "Hasil QA <KEY>: REVISION": each `<KEY>-TCnnn [Failed]` before the
