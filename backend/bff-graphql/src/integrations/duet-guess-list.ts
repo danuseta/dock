@@ -1,3 +1,5 @@
+import type { TicketStateStore } from './duet-dossier';
+
 /** A build of the developer with the guessed decisions that still wait on an answer. */
 export interface PendingGuesses { key: string; stage: string | null; decisions: Array<{ n: number; text: string }>; acFile: string | null }
 
@@ -43,8 +45,18 @@ export function withoutAsked(pending: PendingGuesses[], asked: Set<string>): Pen
 /** Counts how often each GUESS reached Duet in a wake, so a skipped one does not hold the list forever. */
 export class GuessShows {
   private readonly shown = new Map<string, number>();
+  ready: Promise<void> = Promise.resolve();
 
-  split(pending: PendingGuesses[]): { keep: PendingGuesses[]; giveUp: Array<{ key: string; n: number }> } {
+  constructor(private readonly state?: TicketStateStore, private readonly developer: () => string = () => '') {}
+
+  async restore(): Promise<void> {
+    for (const row of await this.state?.loadState(this.developer()).catch(() => []) ?? []) {
+      if (row.kind === 'guess-show' && Number.isFinite(Number(row.value))) this.shown.set(row.ref, Math.max(this.shown.get(row.ref) ?? 0, Number(row.value)));
+    }
+  }
+
+  async split(pending: PendingGuesses[]): Promise<{ keep: PendingGuesses[]; giveUp: Array<{ key: string; n: number }> }> {
+    await this.ready;
     const giveUp: Array<{ key: string; n: number }> = [];
     const keep = pending.map((item) => ({
       ...item,
@@ -57,10 +69,15 @@ export class GuessShows {
     return { keep, giveUp };
   }
 
-  count(lines: string[]): void {
+  async count(lines: string[]): Promise<void> {
+    await this.ready;
     for (const line of lines) {
       const match = LINE_ID.exec(line);
-      if (match) this.shown.set(`${match[1]}:${match[2]}`, (this.shown.get(`${match[1]}:${match[2]}`) ?? 0) + 1);
+      if (!match) continue;
+      const ref = `${match[1]}:${match[2]}`;
+      const next = (this.shown.get(ref) ?? 0) + 1;
+      this.shown.set(ref, next);
+      void this.state?.saveState(this.developer(), { ticketKey: match[1], kind: 'guess-show', ref, value: String(next) }).catch(() => undefined);
     }
   }
 

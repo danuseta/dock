@@ -32,11 +32,11 @@ export const DuetSection = () => {
       .catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'The setting was not saved'));
   };
   const settings = agentQuery.data?.duetAgent.settings;
-  const storeSettings = (patch: Partial<Pick<DuetSettings, 'autoRfpAfterProof' | 'retryBrake'>>) => {
+  const storeSettings = (patch: Partial<Pick<DuetSettings, 'autoRfpAfterProof' | 'retryBrake' | 'duetMcp'>>) => {
     if (!settings) return;
     setError(null);
-    const { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, handsOff } = settings;
-    saveSettings({ variables: { input: { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, handsOff, ...patch } } })
+    const { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, duetMcp, handsOff } = settings;
+    saveSettings({ variables: { input: { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, duetMcp, handsOff, ...patch } } })
       .catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'The setting was not saved'));
   };
   const toggleDay = (day: number, on: boolean) => {
@@ -79,6 +79,9 @@ export const DuetSection = () => {
         </SettingRow>
         <SettingRow label="Retry brake" help="On by default. Stops a QA rerun when the last two runs gave the same result on the same commit.">
           <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.retryBrake ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ retryBrake: event.target.checked })} />Do not rerun QA that already gave the same result twice</label>
+        </SettingRow>
+        <SettingRow label="Read-only MCP" help="On by default. Duet checks worktree, PR and QA state with read-only tools and gets a short prompt once the kit has connected to the tools. Until then, or when off, it keeps the long prompt and no tools.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.duetMcp ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ duetMcp: event.target.checked })} />Let Duet read DOCK state through MCP tools</label>
         </SettingRow>
       </SettingsCard>
 

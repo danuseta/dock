@@ -7,13 +7,14 @@ import { DEFAULT_DUET_SETTINGS } from '../integrations/duet-settings';
 import type { DuetMessageRow, DuetSessionRow, RunnerStore } from '../integrations/duet-store';
 import type { FinishedRun, UatReadyRow } from '../integrations/duet-uat-ready';
 import { DEFAULT_DUET_DAILY, type Agenda, type DuetDaily } from '../integrations/duet-agenda';
+import { MemoryTicketState, type TicketStateStore } from '../integrations/duet-dossier';
 import { decideStart, holdDecision, type StartDecision } from '../integrations/duet-start';
 
 const PR = 'https://github.com/o/ms-admin-cf-backend/pull/1568';
 const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 const block = (data: unknown) => `Done.\n\`\`\`duet\n${JSON.stringify(data)}\n\`\`\``;
 
-function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; qaAutoFix?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean; handsOff?: string[]; board?: () => RunnerBoard | null; capacity?: RunnerCapacity | null; pendingBuilds?: number; openBuilds?: string[]; autoRfpAfterProof?: boolean; retryBrake?: boolean; finishedRuns?: (key: string, count: number) => FinishedRun[]; labels?: (key: string) => string[]; prBase?: (url: string) => string | null; evidence?: (bug: BugTicket) => RevisionEvidence | null; latestRun?: (key: string) => RunnerQaRun | null; health?: () => string[]; cancel?: (jobId: string) => boolean; jobSession?: (jobId: string) => string | null; daily?: DuetDaily; agenda?: (template: string) => Agenda; decisions?: Map<string, StartDecision> } = {}) {
+function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; qaAutoFix?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean; handsOff?: string[]; board?: () => RunnerBoard | null; capacity?: RunnerCapacity | null; pendingBuilds?: number; openBuilds?: string[]; autoRfpAfterProof?: boolean; retryBrake?: boolean; finishedRuns?: (key: string, count: number) => FinishedRun[]; labels?: (key: string) => string[]; prBase?: (url: string) => string | null; evidence?: (bug: BugTicket) => RevisionEvidence | null; latestRun?: (key: string) => RunnerQaRun | null; health?: () => string[]; cancel?: (jobId: string) => boolean; jobSession?: (jobId: string) => string | null; daily?: DuetDaily; agenda?: (template: string) => Agenda; decisions?: Map<string, StartDecision>; state?: TicketStateStore } = {}) {
   let clock = options.now ?? new Date('2026-12-03T02:00:00Z');
   let ids = 0;
   const sessions = new Map<string, DuetSessionRow>();
@@ -132,6 +133,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
     ...(options.health ? { health: async () => options.health!() } : {}),
     ...(options.daily ? { daily: async () => options.daily!, agenda: async (template: string) => options.agenda!(template), lastAgenda: async () => agendas.at(-1) ?? null, saveAgenda: async (agenda: Agenda) => { agendas.push(agenda); } } : {}),
     ...(options.decisions ? { startDecisions: async () => options.decisions!, decideStarts: async (rows: Array<{ key: string }>) => { decided.push(rows.map((row) => row.key)); return []; } } : {}),
+    ...(options.state ? { state: options.state } : {}),
     newId: () => `id${++ids}`,
     setTimer: () => null,
     clearTimer: () => undefined,
@@ -941,6 +943,46 @@ describe('DuetRunner flow (lead)', () => {
     await env.runner.handleBugs([{ key: 'QRD-1647', why: 'local QA run r1 is REVISION', kind: 'Fix', signal: 'qa:env' }]);
     assert.deepEqual(env.jobs.map((job) => [job.kind, job.payload?.proof]), [['qa', true]]);
     assert.equal(env.jobs.some((job) => job.kind === 'task'), false, 'no fix session for the environment');
+  });
+
+  it('G1-1: after a restart on the same state store, triage and rerun-after-spec survive', async () => {
+    const state = new MemoryTicketState();
+    const evidence = { run: { runId: 'r1', failed: 1, blocked: 0, tcs: [{ id: 'TC032', state: 'failed', ac: [], note: 'no redirect to /login' }] }, acCount: 7 };
+    const before = setup({ state, evidence: () => evidence, jobSession: (jobId) => (jobId === 'j1' ? 's-spec' : null) });
+    await before.runner.handleBugs([{ key: 'QRD-1653', why: 'local QA run r1 is REVISION', kind: 'Fix', signal: 'qa:spec' }]);
+    await settle();
+    assert.equal(before.jobs.length, 1);
+    const after = setup({ state, jobSession: (jobId) => (jobId === 'j1' ? 's-spec' : null) });
+    assert.equal(after.runner.fixAllowed('QRD-1653', 'spec'), false);
+    await after.runner.restore();
+    assert.equal((await after.runner.triage({ key: 'QRD-1653', why: 'again', kind: 'Fix', signal: 'qa:spec' })).cause, 'spec-wrong', 'triage is not asked again');
+    await after.bus.emit({ source: 'Session', kind: 'session.turn-done', ticketKey: 'QRD-1653', summary: 'Task finished a turn', dedupKey: 'turn:9', payload: { sessionId: 's-spec' } });
+    await settle();
+    assert.deepEqual(after.jobs.map((job) => [job.kind, job.ticketKey]), [['qa', 'QRD-1653']], 'QA reruns after the spec fix though the backend restarted');
+    assert.equal((await state.loadState('Danu')).some((row) => row.kind === 'rerun-spec'), false, 'the rerun is consumed in the store');
+  });
+
+  it('a wake before restore finishes waits for it: a rerun key consumed first is not re-added', async () => {
+    const state = new MemoryTicketState();
+    await state.saveState('Danu', { ticketKey: 'QRD-1647', kind: 'rerun-spec', ref: 'QRD-1647', value: 'j1' });
+    const slow = Object.assign(Object.create(state), { loadState: async (developer: string) => { await new Promise((resolve) => setTimeout(resolve, 30)); return state.loadState(developer); } }) as TicketStateStore;
+    const t = setup({ state: slow, jobSession: () => 's-spec' });
+    t.runner.ready = t.runner.restore();
+    await t.bus.emit({ source: 'Session', kind: 'session.turn-done', ticketKey: 'QRD-1647', summary: 'Task finished a turn', dedupKey: 'turn:early', payload: { sessionId: 's-spec' } });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey]), [['qa', 'QRD-1647']]);
+    await t.bus.emit({ source: 'Session', kind: 'session.turn-done', ticketKey: 'QRD-1647', summary: 'Task finished a turn', dedupKey: 'turn:again', payload: { sessionId: 's-spec' } });
+    await settle();
+    assert.equal(t.jobs.length, 1, 'the key was consumed once');
+  });
+
+  it('restore keeps what the runner already knows instead of overwriting it', async () => {
+    const state = new MemoryTicketState();
+    await state.saveState('Danu', { ticketKey: 'QRD-1001', kind: 'triage', ref: 'qa:x', value: JSON.stringify({ cause: 'environment', evidence: 'old' }) });
+    const t = setup({ state, evidence: () => ({ run: { runId: 'r1', failed: 1, blocked: 0, tcs: [{ id: 'TC001', state: 'failed', ac: [], note: 'no redirect' }] }, acCount: 3 }) });
+    const first = await t.runner.triage({ key: 'QRD-1001', why: 'now', kind: 'Fix', signal: 'qa:x' });
+    await t.runner.restore();
+    assert.equal((await t.runner.triage({ key: 'QRD-1001', why: 'again', kind: 'Fix', signal: 'qa:x' })).evidence, first.evidence);
   });
 
   it('a stale REVISION queues a QA rerun on current develop and opens no fix; the retry brake stops it', async () => {

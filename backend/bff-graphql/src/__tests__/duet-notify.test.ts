@@ -56,7 +56,7 @@ describe('Duet notifications', () => {
     assert.deepEqual(readDuetSettings(null), DEFAULT_DUET_SETTINGS);
     assert.deepEqual(readDuetSettings('{"model":"sonnet","discordUserId":"bad"}'), { ...DEFAULT_DUET_SETTINGS, model: 'sonnet' });
     assert.throws(() => validateDuetSettings({ model: 'gpt', effort: 'high', pushNotify: true, discordDm: true }), /model must be/);
-    assert.deepEqual(validateDuetSettings({ model: 'opus', effort: 'max', pushNotify: false, discordDm: true, discordUserId: ' 123456789 ' }), { model: 'opus', effort: 'max', pushNotify: false, discordDm: true, discordUserId: '123456789', mergeDocsSync: false, autoRfpAfterProof: true, retryBrake: true, idleMinutes: 60, handsOff: [] });
+    assert.deepEqual(validateDuetSettings({ model: 'opus', effort: 'max', pushNotify: false, discordDm: true, discordUserId: ' 123456789 ' }), { model: 'opus', effort: 'max', pushNotify: false, discordDm: true, discordUserId: '123456789', mergeDocsSync: false, autoRfpAfterProof: true, retryBrake: true, duetMcp: true, idleMinutes: 60, handsOff: [] });
   });
 
   it('"Merge docs-sync PRs without asking" is off unless turned on', () => {

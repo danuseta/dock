@@ -30,6 +30,14 @@ describe('Duet read-only guard', () => {
     assert.equal(forbiddenTool({ items: [{ role: 'tool', text: 'Glob · **/*.ts' }, { role: 'assistant', text: 'Bash is fine' }] }), null);
   });
 
+  it('lets only the dock-duet MCP tools through, never another MCP', () => {
+    assert.equal(forbiddenTool({ events: [{ kind: 'tool', name: 'mcp__dock-duet__dock_pr' }, { kind: 'tool', name: 'mcp__dock-duet__dock_qa_run' }] }), null);
+    assert.equal(forbiddenTool({ items: [{ role: 'tool', text: 'mcp__dock-duet__dock_jobs · {}' }] }), null);
+    for (const name of ['mcp__atlassian__editJiraIssue', 'mcp__dock-duet2__dock_pr', 'mcp__dock-duet__', 'mcp__dock-duet__x/../y', 'xmcp__dock-duet__dock_pr', 'mcp__dock-duet', 'mcp__dock-duet__dock_unknown']) {
+      assert.equal(forbiddenTool({ events: [{ kind: 'tool', name }] }), name);
+    }
+  });
+
   it('stops a Duet turn that uses a forbidden tool, after recording it', async () => {
     const t = setup();
     await t.chat.activity({ sessionId: 'duet', replyTo: 1, events: [{ kind: 'tool', name: 'Bash' }] }, 'dock');

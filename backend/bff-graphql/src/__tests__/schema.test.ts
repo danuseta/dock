@@ -129,6 +129,7 @@ test('🛡️ [BFF GraphQL] Schema & Resolver Integrity Verification', async (t)
       'duetMessages',
       'duetPlan',
       'duetProgress',
+      'duetScore',
       'duetStartDecision',
       'duetStatus',
       'elevenLabsKeys',

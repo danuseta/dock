@@ -22,6 +22,7 @@ function fakeDuet(overrides: Partial<DuetFacade> = {}): DuetFacade & { calls: st
     events: async () => [],
     agentInfo: record('agentInfo', { slug: 'duet' }),
     progress: record('progress', { total: 0, tickets: [] }),
+    score: async () => [],
     health: record('health', { ok: true, problems: [] }),
     activity: async (kind) => {
       calls.push(`activity:${kind}`);

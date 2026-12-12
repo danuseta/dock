@@ -2378,6 +2378,25 @@ export const typeDefs = gql`
     waitsOn: [String!]!
   }
 
+  type DuetScoreLead {
+    state: String!
+    hours: Float!
+    count: Int!
+  }
+
+  type DuetScoreDay {
+    date: String!
+    "Worst Judge grade of the day's judged sessions."
+    judgeGrade: String
+    needYou: Int!
+    claimsCorrected: Int
+    laptopInterventions: Int
+    "Busy QA minutes over the work window 08:00-22:45 WIB, 0 to 1."
+    qaUtilisation: Float!
+    leadTimes: [DuetScoreLead!]!
+    quotaUsed: Int
+  }
+
   type DuetProgress {
     date: String!
     sprint: String
@@ -2436,6 +2455,8 @@ export const typeDefs = gql`
     autoRfpAfterProof: Boolean!
     "No QA rerun when the last two runs gave the same verdict and counts on the same commit."
     retryBrake: Boolean!
+    "Duet reads worktree, PR and QA state through the read-only dock-duet MCP and a lean prompt."
+    duetMcp: Boolean!
     "Minutes without DOCK activity after which the work session ends and Duet writes the recap."
     idleMinutes: Int!
     "Ticket keys Duet never acts on: no op, no session, no GUESS."
@@ -2499,6 +2520,7 @@ export const typeDefs = gql`
     mergeDocsSync: Boolean
     autoRfpAfterProof: Boolean
     retryBrake: Boolean
+    duetMcp: Boolean
     idleMinutes: Int
     handsOff: [String!]
   }
@@ -3581,6 +3603,8 @@ export const typeDefs = gql`
     duetEvents(limit: Int): [DuetEvent!]!
     duetAgent: DuetAgentInfo!
     duetProgress: DuetProgress!
+    "The Duet scorecard of the last days (newest first); a metric the data cannot tell is null."
+    duetScore(days: Int): [DuetScoreDay!]!
     duetHealth: DuetHealth!
     conductorStatus: ConductorStatus!
     duetDaily: DuetDaily!

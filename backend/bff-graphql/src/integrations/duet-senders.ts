@@ -1,3 +1,6 @@
+const SECRET = /(?<![A-Za-z0-9])(dock_ing_[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|ATATT[A-Za-z0-9_-]{20,}|xox[abp]-[A-Za-z0-9-]+|sk-ant-[A-Za-z0-9_-]{20,}|https:\/\/(?:discord(?:app)?\.com)\/api\/webhooks\/\S+)/g;
+export const maskSecrets = (text: string) => text.replace(SECRET, '[secret removed]');
+
 export interface SenderResult { ok: boolean; result: string }
 export interface SenderPr { url: string; number: number; checks: string; status: string }
 export interface SenderAcLine { label: string; covered: boolean }
@@ -53,7 +56,7 @@ export class DuetSenders {
     if (!(await this.evidenceOk(key, evidence).catch(() => false))) {
       return { ok: false, result: `Refused: ${evidence.slice(0, 120)} is not a PR of ${key}, a known QA run or a blackboard or video file` };
     }
-    const body = `${text}\n\nEvidence: ${evidence}`;
+    const body = maskSecrets(`${text}\n\nEvidence: ${evidence}`);
     const id = await this.deps.addComment(key, body);
     return { ok: true, result: `Commented on ${key}${id ? ` (comment ${id})` : ''}` };
   }
@@ -73,7 +76,7 @@ export class DuetSenders {
     if (!thread) return { ok: false, result: `Held: no Discord thread for ${key}` };
     if (!webhookUrl) return { ok: false, result: 'Held: no Discord webhook in Settings' };
     const users = Array.isArray(payload.users) ? payload.users.map(String).filter((id) => /^\d{5,25}$/.test(id)) : [];
-    const id = await this.deps.post(webhookUrl, text, thread, users);
+    const id = await this.deps.post(webhookUrl, maskSecrets(text), thread, users);
     if (id) await this.deps.posted(id).catch(() => undefined);
     return { ok: true, result: `Posted to the ${key} thread (message ${id})` };
   }

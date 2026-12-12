@@ -111,7 +111,7 @@ export class Worktrees {
   }
 
   /** Every linked worktree of each repo, with what a cleanup would check. */
-  async list(): Promise<WorktreeList> {
+  async list(readOnly = false): Promise<WorktreeList> {
     const rules = await this.deps.rules().catch(() => DEFAULT_WORKTREE_MERGED);
     const history = await this.history();
     let paths: KitPaths;
@@ -163,7 +163,7 @@ export class Worktrees {
       row.refusals = refusalsOf(row);
       rows.push(row);
     }
-    if (sinceChanged) await this.deps.cacheSet('mergedSince', since).catch(() => undefined);
+    if (sinceChanged && !readOnly) await this.deps.cacheSet('mergedSince', since).catch(() => undefined);
     return { root: paths.root, mode: rules.mode, days: rules.days, rows, history, error: errors.length ? errors.join('; ') : null };
   }
 

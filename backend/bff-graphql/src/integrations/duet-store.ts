@@ -2,6 +2,8 @@ import { Prisma, type PrismaClient } from '@prisma/client';
 import { prisma } from '../storage/client';
 import type { DuetBusStore, StoredEvent } from './duet-bus';
 import type { PlanRow } from './duet-plan';
+import { dayRange, type ScoreMetrics, type ScoreRows, type ScoreSource } from './duet-score';
+import type { Dossier, DossierStore, StateKind, StateRow, TicketStateStore } from './duet-dossier';
 
 export interface ActionInput { developer?: string; source: string; saw: string; did: string; result: string; ticketKey?: string | null; jobId?: string | null }
 export interface MessageInput { developer: string; role: 'duet' | 'user'; level?: string; text: string; actions?: unknown[] | null; override?: string | null; table?: { columns: string[]; rows: string[][] } | null }
@@ -39,7 +41,19 @@ export interface RunnerStore {
 const MAX_TEXT = 4000;
 const cut = (value: string, max = MAX_TEXT) => value.slice(0, max);
 
-export class DuetStore implements DuetBusStore, RunnerStore {
+export interface DuetPolicyRow { id: string; developer: string; rule: string; scope: string; enabled: boolean; source: string; createdAt: Date; updatedAt: Date }
+export interface DuetClaimRow { id: string; developer: string; ticketKey: string | null; text: string; evidenceRef: string | null; verified: boolean; critic: string | null; createdAt: Date; updatedAt: Date }
+
+const parseList = (raw: string | null | undefined) => {
+  try {
+    const list = JSON.parse(raw ?? '[]');
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+};
+
+export class DuetStore implements DuetBusStore, RunnerStore, TicketStateStore, DossierStore {
   constructor(private readonly db: PrismaClient = prisma) {}
 
   session(developer: string) {
@@ -185,6 +199,111 @@ export class DuetStore implements DuetBusStore, RunnerStore {
 
   openDecisions(developer: string) {
     return this.db.duetDecision.findMany({ where: { developer, answeredAt: null }, orderBy: { createdAt: 'asc' }, take: 50 });
+  }
+
+  async loadState(developer: string): Promise<StateRow[]> {
+    await this.db.duetTicketState.deleteMany({ where: { developer, updatedAt: { lt: new Date(Date.now() - 30 * 24 * 3600_000) } } }).catch(() => undefined);
+    return (await this.db.duetTicketState.findMany({ where: { developer } })).map((row) => ({ ticketKey: row.ticketKey, kind: row.kind as StateKind, ref: row.ref, value: row.value }));
+  }
+
+  saveState(developer: string, row: StateRow) {
+    const data = { ticketKey: row.ticketKey, value: cut(row.value, 2000) };
+    return this.db.duetTicketState.upsert({ where: { developer_kind_ref: { developer, kind: row.kind, ref: row.ref } }, create: { developer, kind: row.kind, ref: row.ref, ...data }, update: data });
+  }
+
+  deleteState(developer: string, kind: StateKind, ref: string) {
+    return this.db.duetTicketState.deleteMany({ where: { developer, kind, ref } });
+  }
+
+  async dossier(developer: string, ticketKey: string): Promise<Dossier | null> {
+    const row = await this.db.duetDossier.findUnique({ where: { developer_ticketKey: { developer, ticketKey } } });
+    if (!row) return null;
+    let triage: Dossier['triage'] = null;
+    try {
+      triage = row.triage ? JSON.parse(row.triage) : null;
+    } catch {
+      triage = null;
+    }
+    return { ticketKey, triage, decisions: parseList(row.decisions), attempts: parseList(row.attempts), qaRunId: row.qaRunId, qaVerdict: row.qaVerdict, testedHeadBe: row.testedHeadBe, testedHeadFe: row.testedHeadFe };
+  }
+
+  saveDossier(developer: string, dossier: Dossier) {
+    const data = {
+      triage: dossier.triage ? JSON.stringify(dossier.triage) : null, decisions: JSON.stringify(dossier.decisions), attempts: JSON.stringify(dossier.attempts),
+      qaRunId: dossier.qaRunId, qaVerdict: dossier.qaVerdict, testedHeadBe: dossier.testedHeadBe, testedHeadFe: dossier.testedHeadFe,
+    };
+    return this.db.duetDossier.upsert({ where: { developer_ticketKey: { developer, ticketKey: dossier.ticketKey } }, create: { developer, ticketKey: dossier.ticketKey, ...data }, update: data });
+  }
+
+  policies(developer: string, enabledOnly = false): Promise<DuetPolicyRow[]> {
+    return this.db.duetPolicy.findMany({ where: { developer, ...(enabledOnly ? { enabled: true } : {}) }, orderBy: { createdAt: 'asc' }, take: 200 });
+  }
+
+  addPolicy(developer: string, rule: string, scope = 'all', source: 'owner' | 'auto' = 'owner') {
+    return this.db.duetPolicy.create({ data: { developer, rule: cut(rule, 1000), scope: cut(scope, 100), source } });
+  }
+
+  setPolicyEnabled(id: string, enabled: boolean) {
+    return this.db.duetPolicy.update({ where: { id }, data: { enabled } });
+  }
+
+  claims(developer: string, take: number, ticketKey?: string): Promise<DuetClaimRow[]> {
+    return this.db.duetClaim.findMany({ where: { developer, ...(ticketKey ? { ticketKey } : {}) }, orderBy: { createdAt: 'desc' }, take });
+  }
+
+  addClaim(developer: string, input: { ticketKey?: string | null; text: string; evidenceRef?: string | null }) {
+    return this.db.duetClaim.create({ data: { developer, ticketKey: input.ticketKey ?? null, text: cut(input.text, 1000), evidenceRef: input.evidenceRef ?? null } });
+  }
+
+  updateClaim(id: string, data: { verified?: boolean; critic?: string | null }) {
+    return this.db.duetClaim.update({ where: { id }, data });
+  }
+
+  scoreSource(developer: string): ScoreSource {
+    return {
+      rows: (date) => this.scoreRows(developer, date),
+      cached: async (date) => {
+        const row = await this.db.duetScoreDay.findUnique({ where: { developer_date: { developer, date } } });
+        try {
+          return row ? JSON.parse(row.metrics) as ScoreMetrics : null;
+        } catch {
+          return null;
+        }
+      },
+      save: (date, metrics) => this.db.duetScoreDay.upsert({ where: { developer_date: { developer, date } }, create: { developer, date, metrics: JSON.stringify(metrics) }, update: { metrics: JSON.stringify(metrics) } }),
+    };
+  }
+
+  private async scoreRows(developer: string, date: string): Promise<ScoreRows> {
+    const { start, end } = dayRange(date);
+    const within = { gte: start, lt: end };
+    const [sessions, needYou, ownerMessages, claimTotal, claimCorrected, qaJobs, moves, session] = await Promise.all([
+      this.db.judgeSession.findMany({ where: { day: date, status: 'judged' }, select: { grade: true } }),
+      this.db.duetMessage.count({ where: { developer, role: 'duet', level: 'need-you', at: within } }),
+      this.db.duetMessage.count({ where: { developer, role: 'user', at: within } }),
+      this.db.duetClaim.count({ where: { developer, createdAt: within } }),
+      this.db.duetClaim.count({ where: { developer, createdAt: within, critic: 'corrected' } }),
+      this.db.conductorJob.findMany({ where: { kind: 'qa', startedAt: { not: null, lt: end }, OR: [{ finishedAt: null }, { finishedAt: { gt: start } }] }, select: { startedAt: true, finishedAt: true } }),
+      this.db.conductorJob.findMany({ where: { kind: 'status', state: 'done', finishedAt: { not: null }, ticketKey: { not: null } }, select: { ticketKey: true, payload: true, finishedAt: true }, orderBy: { finishedAt: 'desc' }, take: 2000 }),
+      this.db.duetSession.findUnique({ where: { developer } }),
+    ]);
+    return {
+      grades: sessions.map((row) => row.grade),
+      needYou,
+      ownerMessages,
+      claims: { total: claimTotal, corrected: claimCorrected },
+      qaJobs: qaJobs.flatMap((job) => (job.startedAt ? [{ startedAt: job.startedAt, finishedAt: job.finishedAt }] : [])),
+      statusMoves: moves.flatMap((job) => {
+        let target: unknown = null;
+        try {
+          target = JSON.parse(job.payload).target;
+        } catch {
+          target = null;
+        }
+        return job.ticketKey && job.finishedAt && typeof target === 'string' ? [{ ticketKey: job.ticketKey, target, finishedAt: job.finishedAt }] : [];
+      }),
+      turns: session?.turnsDay === date ? session.turns : null,
+    };
   }
 }
 

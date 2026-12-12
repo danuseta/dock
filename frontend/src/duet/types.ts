@@ -97,6 +97,7 @@ export interface DuetSettings {
   mergeDocsSync: boolean;
   autoRfpAfterProof: boolean;
   retryBrake: boolean;
+  duetMcp: boolean;
   handsOff?: string[];
 }
 
@@ -127,6 +128,23 @@ export interface DuetProgress {
   waiting: number;
   percent: number;
   tickets: DuetProgressTicket[];
+}
+
+export interface DuetScoreLead {
+  state: string;
+  hours: number;
+  count: number;
+}
+
+export interface DuetScoreDay {
+  date: string;
+  judgeGrade: string | null;
+  needYou: number;
+  claimsCorrected: number | null;
+  laptopInterventions: number | null;
+  qaUtilisation: number;
+  leadTimes: DuetScoreLead[];
+  quotaUsed: number | null;
 }
 
 export interface DuetAgentInfo {

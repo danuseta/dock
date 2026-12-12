@@ -10,11 +10,12 @@ import { sessionUrl } from '../chat/sessionRoute';
 import { isPhone } from '../lib/phone';
 import { cn } from '../lib/cn';
 import { CACHED_QUERY_OPTIONS } from '../lib/queryPolicy';
-import { GET_DUET_ACTIONS, GET_DUET_AGENT, GET_DUET_MESSAGES, GET_DUET_PLAN, GET_DUET_PROGRESS, GET_DUET_STATUS } from '../graphql/queries';
+import { GET_DUET_ACTIONS, GET_DUET_AGENT, GET_DUET_MESSAGES, GET_DUET_PLAN, GET_DUET_PROGRESS, GET_DUET_SCORE, GET_DUET_STATUS } from '../graphql/queries';
 import { ADD_PLAN_ITEM, ANSWER_DUET, DUET_ACTIVITY, LOCK_PLAN_ITEM, MARK_DUET_SEEN, MOVE_PLAN_ITEM, REMOVE_PLAN_ITEM, SEND_DUET_MESSAGE, SET_DUET_PAUSED, SET_PLAN_ITEM_STATE, START_DUET } from '../graphql/mutations';
 import { DuetProgressPanel } from '../duet/DuetProgressPanel';
+import { DuetScoreStrip } from '../duet/DuetScoreStrip';
 import { DuetSettingsDialog } from '../duet/DuetSettingsDialog';
-import { PLAN_FILTERS, actionTarget, TIMELINE_SHOWN, filterPlan, firstUnseenId, matchesFilter, moveTarget, openCount, reorder, workableLine, type DuetAction, type DuetAgentInfo, type DuetHealth, type DuetMessage, type DuetPlan, type DuetProgress, type DuetStatus, type MessageAction, type PlanFilter, type PlanItem } from '../duet/types';
+import { PLAN_FILTERS, actionTarget, TIMELINE_SHOWN, filterPlan, firstUnseenId, matchesFilter, moveTarget, openCount, reorder, workableLine, type DuetAction, type DuetAgentInfo, type DuetHealth, type DuetMessage, type DuetPlan, type DuetProgress, type DuetScoreDay, type DuetStatus, type MessageAction, type PlanFilter, type PlanItem } from '../duet/types';
 
 const POLL_MS = 5000;
 const SLOW_POLL_MS = 30000;
@@ -129,6 +130,7 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
   const { data: actionData, loading: actionsLoading, error: actionsError, refetch: refetchActions } = useQuery<{ duetActions: DuetAction[] }>(GET_DUET_ACTIONS, poll);
   const { data: agentData, refetch: refetchAgent } = useQuery<{ duetAgent: DuetAgentInfo }>(GET_DUET_AGENT, { ...CACHED_QUERY_OPTIONS, skip: false });
   const { data: progressData } = useQuery<{ duetProgress: DuetProgress | null; duetHealth: DuetHealth | null }>(GET_DUET_PROGRESS, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? SLOW_POLL_MS : 0 });
+  const { data: scoreData } = useQuery<{ duetScore: DuetScoreDay[] }>(GET_DUET_SCORE, { ...CACHED_QUERY_OPTIONS, variables: { days: 7 }, pollInterval: visible ? SLOW_POLL_MS * 4 : 0 });
   const [reportActivity, activityState] = useMutation(DUET_ACTIVITY);
   const [sendMessage, sendState] = useMutation<{ sendDuetMessage: DuetMessage }>(SEND_DUET_MESSAGE);
   const [answer] = useMutation<{ answerDuet: DuetMessage }>(ANSWER_DUET);
@@ -272,6 +274,8 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
           <Button variant="ghost" onClick={() => setSettingsOpen(true)}><Settings2 size={15} aria-hidden="true" />Settings</Button>
         </div>
       </header>
+
+      <DuetScoreStrip days={scoreData?.duetScore ?? []} />
 
       {problems.length > 0 && (
         <div className="mb-4 flex-none rounded-md border border-status-conflict/40 bg-status-conflict-bg px-4 py-3 text-sm text-status-conflict" role="alert">

@@ -842,6 +842,80 @@ model DuetDecision {
   @@index([developer, answeredAt])
 }
 
+model DuetTicketState {
+  id        String   @id @default(uuid())
+  developer String
+  ticketKey String
+  /// triage | rerun-spec | open-ask | revision | guess-show
+  kind      String
+  ref       String
+  value     String
+  updatedAt DateTime @updatedAt
+
+  @@unique([developer, kind, ref])
+  @@index([developer, ticketKey])
+}
+
+model DuetDossier {
+  id           String   @id @default(uuid())
+  developer    String
+  ticketKey    String
+  /// JSON { cause, evidence, at }
+  triage       String?
+  /// JSON [{ text, at }]
+  decisions    String   @default("[]")
+  /// JSON [{ what, at, result }]
+  attempts     String   @default("[]")
+  qaRunId      String?
+  qaVerdict    String?
+  testedHeadBe String?
+  testedHeadFe String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([developer, ticketKey])
+}
+
+model DuetPolicy {
+  id        String   @id @default(uuid())
+  developer String
+  rule      String
+  scope     String   @default("all")
+  enabled   Boolean  @default(true)
+  /// owner | auto
+  source    String   @default("owner")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([developer, enabled])
+}
+
+model DuetClaim {
+  id          String   @id @default(uuid())
+  developer   String
+  ticketKey   String?
+  text        String
+  evidenceRef String?
+  verified    Boolean  @default(false)
+  /// ok | corrected | rejected
+  critic      String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([developer, createdAt])
+}
+
+model DuetScoreDay {
+  id        String   @id @default(uuid())
+  developer String
+  date      String
+  /// JSON of the day's counters
+  metrics   String
+  createdAt DateTime @default(now())
+
+  @@unique([developer, date])
+}
+
 model ConductorJob {
   id         String    @id @default(uuid())
   /// task | qa | resume | merge | status | jira-comment | discord-post | guess | notify

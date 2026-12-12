@@ -2196,7 +2196,7 @@ export const GET_DUET_AGENT = gql`
       gates { name detail }
       authority { may gate }
       instances { developer state detail }
-      settings { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake handsOff }
+      settings { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake duetMcp handsOff }
       limits { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
       health { ok problems }
     }
@@ -2210,6 +2210,15 @@ export const GET_DUET_PROGRESS = gql`
       tickets { key title status bucket next waitsOn }
     }
     duetHealth { ok problems }
+  }
+`;
+
+export const GET_DUET_SCORE = gql`
+  query GetDuetScore($days: Int) {
+    duetScore(days: $days) {
+      date judgeGrade needYou claimsCorrected laptopInterventions qaUtilisation quotaUsed
+      leadTimes { state hours count }
+    }
   }
 `;
 

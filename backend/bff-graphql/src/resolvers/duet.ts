@@ -10,6 +10,7 @@ export interface DuetFacade {
   events(limit?: number | null): Promise<unknown[]>;
   agentInfo(): Promise<unknown>;
   progress(): Promise<unknown>;
+  score(days?: number | null): Promise<unknown[]>;
   health(): Promise<unknown>;
   activity(kind: string): Promise<boolean>;
   start(): Promise<unknown>;
@@ -85,6 +86,7 @@ export function createDuetResolvers(deps: DuetResolverDeps) {
       duetProgress: async () => (workspace()
         ? deps.duet().progress().catch(inputError)
         : { date: today(), sprint: null, deadline: null, total: 0, done: 0, running: 0, todo: 0, waiting: 0, percent: 0, tickets: [] }),
+      duetScore: async (_: unknown, { days }: { days?: number | null }) => (workspace() ? deps.duet().score(days ?? null).catch(inputError) : []),
       duetHealth: async () => (workspace() ? deps.duet().health().catch(inputError) : { ok: false, problems: [DUET_WORKSPACE_ONLY] }),
       conductorStatus: async () => run(() => deps.conductor().status()),
       duetDaily: async () => run(() => deps.duet().daily()),

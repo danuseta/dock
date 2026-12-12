@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { DuetSenders, discordGate, type DuetSendersDeps, type SenderPr } from '../integrations/duet-senders';
+import { DuetSenders, discordGate, maskSecrets, type DuetSendersDeps, type SenderPr } from '../integrations/duet-senders';
 
 const green: SenderPr[] = [{ url: 'u1', number: 1346, checks: 'passing', status: 'open' }, { url: 'u2', number: 1348, checks: 'passing', status: 'open' }];
 
@@ -84,5 +84,27 @@ describe('Duet senders', () => {
   it('is held without a thread or a webhook', async () => {
     assert.match((await setup({ thread: async () => null }).senders.discordPost({ ticketKey: 'QRD-1', text: 'x' })).result, /no Discord thread/);
     assert.match((await setup({ webhookUrl: async () => null }).senders.discordPost({ ticketKey: 'QRD-1', text: 'x' })).result, /no Discord webhook/);
+  });
+});
+
+describe('maskSecrets', () => {
+  const token = `dock_ing_${'a1B2'.repeat(8)}`;
+  const github = `ghp_${'x'.repeat(30)}`;
+
+  it('replaces ingest, GitHub, Atlassian and Slack tokens', () => {
+    const text = `a ${token} b ${github} c github_pat_${'y'.repeat(25)} d ATATT${'z'.repeat(25)} e xoxb-123-abc`;
+    const out = maskSecrets(text);
+    assert.equal(out, 'a [secret removed] b [secret removed] c [secret removed] d [secret removed] e [secret removed]');
+    assert.equal(maskSecrets('QRD-1001 passed'), 'QRD-1001 passed');
+    assert.equal(maskSecrets(`_${github} https://discord.com/api/webhooks/123/abc_DEF-1 sk-ant-${'k'.repeat(24)}`), '_[secret removed] [secret removed] [secret removed]');
+  });
+
+  it('masks a Jira comment and a Discord post before they are sent', async () => {
+    const t = setup();
+    await t.senders.jiraComment({ ticketKey: 'QRD-1', text: `leaked ${token}`, evidence: '20261203T091000Z' });
+    await t.senders.discordPost({ ticketKey: 'QRD-1', text: `leaked ${github}` });
+    const sent = t.calls.join('\n');
+    assert.ok(!sent.includes(token) && !sent.includes(github));
+    assert.equal((sent.match(/\[secret removed\]/g) ?? []).length, 2);
   });
 });

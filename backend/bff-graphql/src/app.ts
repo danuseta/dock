@@ -17,6 +17,7 @@ import { createAgentLookRouter } from './routes/agent-looks';
 import { createWorkspaceFilesRouter } from './routes/workspace-files';
 import { createQaLocalRouter } from './routes/qa-local';
 import { createBrainProxyRouter } from './routes/brain';
+import { createDuetMcpRouter } from './routes/duet-mcp';
 import { createChatAttachmentRouter } from './routes/chat-attachments';
 import { createBlackboardRouter } from './routes/blackboard';
 import { createDiscordFilesRouter } from './routes/discord-files';
@@ -70,6 +71,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<JidisAp
   }
   app.use('/ingest/orchestrator', createOrchestratorIngestRouter());
   app.use('/ingest/brain', createBrainProxyRouter());
+  if (mode === 'workspace') app.use('/ingest/duet-mcp', createDuetMcpRouter());
   if (mode === 'workspace') app.use('/api/chat/attachments', createChatAttachmentRouter());
   if (mode === 'workspace') app.use('/api/blackboard', createBlackboardRouter());
   if (mode === 'workspace') app.use('/api/discord', createDiscordFilesRouter());

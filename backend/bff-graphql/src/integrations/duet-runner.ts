@@ -9,6 +9,7 @@ import {
 } from './duet-plan';
 import { bootPrompt, failedTurnPrompt, retryPrompt, wakePrompt, type PromptFacts } from './duet-prompt';
 import { parseDuetReply, type DuetOp, type DuetReply, type DuetSayAction, type DuetTable, type PlanUpsertOp } from './duet-protocol';
+import type { Dossiers, StateKind, TicketStateStore } from './duet-dossier';
 import type { DuetSettings } from './duet-settings';
 import type { NotifyInput } from './duet-notify';
 import type { DuetMessageRow, RunnerStore } from './duet-store';
@@ -58,6 +59,8 @@ export interface DuetRunnerDeps {
   /** True when local QA is on and runs the ticket: it sends a REVISION run's failed TCs to the Task session itself once triage says code bug. */
   qaAutoFix?(key: string): Promise<boolean>;
   finishedRuns?(key: string, count: number): FinishedRun[];
+  state?: TicketStateStore;
+  dossier?: Dossiers;
   /** The developer's UAT MERGED tickets and whether each may move to UAT CHECK; `fresh` skips the short cache. */
   uatReady?(fresh: boolean): Promise<UatReadyRow[] | null>;
   /** The signature of the last UAT CHECK proposal posted, and saving a new one. */
@@ -191,8 +194,29 @@ export class DuetRunner {
   private readonly rerunAfterSpec = new Map<string, string>();
   private readonly openAsks = new Map<string, string>();
   private readonly latestRevision = new Map<string, string>();
+  ready: Promise<void> = Promise.resolve();
 
   constructor(private readonly deps: DuetRunnerDeps) {}
+
+  private persist(ticketKey: string, kind: StateKind, ref: string, value: string | null) {
+    const state = this.deps.state;
+    if (!state) return;
+    void (value === null ? state.deleteState(this.developer, kind, ref) : state.saveState(this.developer, { ticketKey, kind, ref, value })).catch(() => undefined);
+  }
+
+  async restore(): Promise<void> {
+    for (const row of await this.deps.state?.loadState(this.developer).catch(() => []) ?? []) {
+      if (row.kind === 'triage') {
+        try {
+          if (!this.triaged.has(row.ref)) this.triaged.set(row.ref, JSON.parse(row.value));
+        } catch {
+          continue;
+        }
+      } else if (row.kind === 'rerun-spec') { if (!this.rerunAfterSpec.has(row.ref)) this.rerunAfterSpec.set(row.ref, row.value); }
+      else if (row.kind === 'open-ask') { if (!this.openAsks.has(row.ref)) this.openAsks.set(row.ref, row.value); }
+      else if (row.kind === 'revision') { if (!this.latestRevision.has(row.ref)) this.latestRevision.set(row.ref, row.value); }
+    }
+  }
 
   private get developer() { return this.deps.developer(); }
   private today() { return wibDay(this.deps.now()); }
@@ -453,7 +477,7 @@ export class DuetRunner {
     if (event.kind === 'conductor.interrupted') void this.say(`Workspace sempat mati: ${event.summary}. Job yang terputus gw lanjutkan.`, 'important').catch(() => undefined);
     if (event.kind === 'github.merged' && event.ticketKey) void this.expireAsks(event.ticketKey).catch(() => undefined);
     if (event.kind === 'qa.run-finished') void this.triageRun(event).catch(() => undefined);
-    if (event.kind === 'session.turn-done' && event.ticketKey && this.rerunAfterSpec.has(event.ticketKey)) void this.rerunAfterSpecFix(event).catch(() => undefined);
+    if (event.kind === 'session.turn-done' && event.ticketKey) void this.rerunAfterSpecFix(event).catch(() => undefined);
     if (isQuiet(event)) return;
     if (event.dueAt && event.dueAt.getTime() > this.deps.now().getTime()) {
       void this.armReminder();
@@ -667,9 +691,11 @@ export class DuetRunner {
 
   /** An open question about a ticket goes stale once a newer merge of it lands (E2). */
   private async expireAsks(key: string): Promise<void> {
+    await this.ready;
     const id = this.openAsks.get(key);
     if (!id) return;
     this.openAsks.delete(key);
+    this.persist(key, 'open-ask', key, null);
     const message = await this.deps.store.message(id);
     if (message && !message.resolved) await this.deps.store.resolveMessage(id, `Expired: a newer merge of ${key} landed · ${hhmm(this.deps.now())}`);
   }
@@ -926,7 +952,10 @@ export class DuetRunner {
         if (asksWorkOrder(op)) return refuse('the work order is Duet\'s to decide: fill free slots in plan order instead of asking');
         const decision = await this.deps.store.addDecision(this.developer, op.ticketKey, op.question, op.choices);
         const asked = await this.say(op.question, 'need-you', op.choices.map((choice, index) => ({ id: `choice-${index + 1}`, label: choice.slice(0, 40), primary: index === 0, decisionId: decision.id })), op.ticketKey);
-        if (op.ticketKey) this.openAsks.set(op.ticketKey, asked.id);
+        if (op.ticketKey) {
+          this.openAsks.set(op.ticketKey, asked.id);
+          this.persist(op.ticketKey, 'open-ask', op.ticketKey, asked.id);
+        }
         return 'asked';
       }
       case 'for-lead': {
@@ -985,6 +1014,7 @@ export class DuetRunner {
       { id: 'later', label: 'Later', primary: false, decisionId: decision.id },
     ], bug.key);
     this.openAsks.set(bug.key, asked.id);
+    this.persist(bug.key, 'open-ask', bug.key, asked.id);
     await this.deps.bus.emit({ source: 'Duet', kind: 'duet.fix-asked', ticketKey: bug.key, summary: `Asked the developer before a fix session for ${bug.key}: ${bug.why}`, dedupKey: `fix-asked:${bug.signal}` });
   }
 
@@ -1011,6 +1041,7 @@ export class DuetRunner {
 
   /** QA reruns after the spec-fix job's own session finished a turn, not after any session of the ticket. */
   private async rerunAfterSpecFix(event: StoredEvent): Promise<void> {
+    await this.ready;
     const key = event.ticketKey;
     const jobId = key ? this.rerunAfterSpec.get(key) : undefined;
     if (!key || !jobId || !this.deps.conductor.jobSession) return;
@@ -1023,18 +1054,25 @@ export class DuetRunner {
     const own = await this.deps.conductor.jobSession(jobId).catch(() => null);
     if (!own || own !== sessionId) return;
     this.rerunAfterSpec.delete(key);
+    this.persist(key, 'rerun-spec', key, null);
     await this.runOp({ type: 'qa', ticketKey: key, prs: [] }, 'duet');
   }
 
   /** Sorts a bug signal into code bug, wrong spec or environment with its evidence (E5); a Jira UAT BUG with nothing to read stays a code bug. */
   async triage(bug: BugTicket): Promise<Triage> {
-    if (bug.signal.startsWith('qa:')) this.latestRevision.set(bug.key.toUpperCase(), bug.signal);
+    await this.ready;
+    if (bug.signal.startsWith('qa:')) {
+      this.latestRevision.set(bug.key.toUpperCase(), bug.signal);
+      this.persist(bug.key.toUpperCase(), 'revision', bug.key.toUpperCase(), bug.signal);
+    }
     const known = this.triaged.get(bug.signal);
     if (known) return known;
     const evidence = await this.deps.triageEvidence?.(bug).catch(() => null) ?? null;
     let triage = classifyRevision(evidence ?? {});
     if (triage.cause === 'unknown' && autoFix(bug)) triage = { cause: 'code-bug', evidence: bug.why };
     this.triaged.set(bug.signal, triage);
+    this.persist(bug.key.toUpperCase(), 'triage', bug.signal, JSON.stringify({ ...triage, evidence: triage.evidence.slice(0, 600) }));
+    void this.deps.dossier?.recordTriage(bug.key, triage).catch(() => undefined);
     return triage;
   }
 
@@ -1059,7 +1097,10 @@ export class DuetRunner {
         this.lastJobId = null;
         const state = await this.runOp({ type: 'task', ticketKey: bug.key, prompt: `Spec fix ${bug.key}: ${triage.evidence}. Change only the local QA spec so it follows the AC (no product code), then report with the usual checkpoint.`, fix: false }, 'duet', { specFix: true });
         if (!LIVE_STATES.has(state)) continue;
-        if (this.lastJobId) this.rerunAfterSpec.set(bug.key, this.lastJobId);
+        if (this.lastJobId) {
+          this.rerunAfterSpec.set(bug.key, this.lastJobId);
+          this.persist(bug.key, 'rerun-spec', bug.key, this.lastJobId);
+        }
         await this.deps.bus.emit({ source: 'Duet', kind: 'duet.spec-fix', ticketKey: bug.key, summary: `Spec fix for ${bug.key}: ${triage.evidence}`, dedupKey, payload: { quiet: true } });
         rows.push([bug.key, 'spec salah', triage.evidence, 'Perbaiki spec, lalu QA ulang']);
         continue;
