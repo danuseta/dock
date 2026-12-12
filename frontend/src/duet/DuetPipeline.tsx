@@ -16,6 +16,7 @@ export const DuetPipeline: React.FC<{ tickets: DuetPipelineTicket[]; onOpen: (ke
                   <span className="block font-mono text-[0.8rem] font-bold text-accent">{ticket.key}</span>
                   {ticket.title && <span className="block truncate text-xs text-secondary-foreground">{ticket.title}</span>}
                   {ticket.state === 'held' && <span className="block text-xs text-status-warn">Held</span>}
+                  {ticket.deploy && <span className={cn('block truncate text-xs', ticket.deploy.deployed ? 'text-status-merged' : 'text-status-warn')} title={ticket.deploy.summary}>{ticket.deploy.deployed ? `Deployed${ticket.deploy.sha ? ` ${ticket.deploy.sha}` : ''}` : 'Not deployed'}</span>}
                 </button>
               </li>
             ))}

@@ -111,8 +111,19 @@ export interface DuetSettings {
   shellOps: boolean;
   limitResume: boolean;
   quotaPlanner: boolean;
+  autoGuess: boolean;
+  escalation: boolean;
+  needYouQuota: number;
+  digestHours: number;
+  ownerOverride: boolean;
   claimCritic: boolean;
   delegationCheck: boolean;
+  schedule: boolean;
+  riskRadar: boolean;
+  workspaceOffAt: string;
+  teamNudge: boolean;
+  uatLiaison: boolean;
+  uatLiaisonReply: boolean;
   handsOff?: string[];
 }
 
@@ -162,7 +173,13 @@ export interface DuetScoreDay {
   quotaUsed: number | null;
 }
 
-export interface DuetPipelineTicket { key: string; title: string | null; state: string; since: string; reason: string }
+export interface DuetPipelineDeploy { deployed: boolean; sha: string | null; summary: string }
+export interface DuetPipelineTicket { key: string; title: string | null; state: string; since: string; reason: string; deploy?: DuetPipelineDeploy | null }
+export interface DuetCapacitySlot { key: string; startAt: string; endAt: string; running: boolean }
+export interface DuetCapacityRow { key: string; state: string; etaAt: string | null; minutes: number | null; position: number | null; warnings: string[] }
+export interface DuetCapacity { enabled: boolean; offAt: string; now: string; slots: DuetCapacitySlot[]; rows: DuetCapacityRow[] }
+export interface DuetRisk { enabled: boolean; total: number; done: number; byStatus: Array<{ status: string; count: number }>; atRisk: Array<{ key: string; level: string; reasons: string[] }> }
+export interface DuetDraft { id: string; kind: string; ticketKey: string; channel: string; text: string; evidence: string | null; context: string; at: string; state: string; result: string | null }
 
 export interface DuetDossier {
   ticketKey: string;
@@ -279,3 +296,28 @@ export const deadlineLabel = (deadline: string | null, now: Date = new Date()): 
 };
 
 export const HEARTBEAT_MS = 5 * 60 * 1000;
+
+export interface DuetPolicy {
+  id: string;
+  scope: string;
+  text: string;
+  priority: number;
+  expiresAt: string | null;
+  source: string;
+  enabled: boolean;
+  seeded: boolean;
+  informational: boolean;
+}
+
+export interface DuetDigestItem {
+  id: string;
+  at: string;
+  text: string;
+  ticketKey: string | null;
+}
+
+export interface DuetDigestBucket {
+  from: string;
+  to: string;
+  items: DuetDigestItem[];
+}

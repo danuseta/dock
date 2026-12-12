@@ -1,16 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLazyQuery, useMutation, useQuery } from '@apollo/client';
 import { Eye, RotateCcw, Save } from 'lucide-react';
-import { GET_DUET_AGENT, GET_DUET_DAILY, PREVIEW_DUET_AGENDA } from '../../graphql/queries';
-import { SET_DUET_DAILY, SET_DUET_SETTINGS } from '../../graphql/mutations';
-import { Badge, Button, Checkbox, Select, Textarea } from '../../components/ui';
+import { GET_DUET_AGENT, GET_DUET_DAILY, GET_DUET_OVERRIDE_PREVIEW, GET_DUET_POLICIES, PREVIEW_DUET_AGENDA } from '../../graphql/queries';
+import { DUET_ADD_POLICY, DUET_OVERRIDE_APPROVALS, DUET_SET_POLICY, SET_DUET_DAILY, SET_DUET_SETTINGS } from '../../graphql/mutations';
+import { Badge, Button, Checkbox, Input, Select, Textarea } from '../../components/ui';
 import { Markdown } from '../../chat/Markdown';
 import { SettingRow, SettingsCard } from '../SettingsParts';
-import type { DuetAgentInfo, DuetSettings } from '../../duet/types';
+import { DuetPolicyList } from '../../duet/DuetPolicyList';
+import { DuetOverrideForm } from '../../duet/DuetOverrideForm';
+import type { DuetAgentInfo, DuetPolicy, DuetSettings } from '../../duet/types';
 import { AGENDA_PLACEHOLDERS, DEFAULT_AGENDA_TEMPLATE, WEEK_DAYS, workDaysText, type DuetDaily } from '../../duet/agenda';
 
 const TURN_CAPS = [50, 100, 150, 200, 300, 500, 1000];
 const turnCapOptions = (current: number | undefined) => (current && !TURN_CAPS.includes(current) ? [...TURN_CAPS, current].sort((a, b) => a - b) : TURN_CAPS).map((count) => ({ value: String(count), label: String(count) }));
+const QUOTAS = [1, 2, 3, 5, 8, 10, 20];
+const DIGEST_HOURS = [1, 2, 3, 4, 6, 12, 24];
+const countOptions = (list: number[], current: number | undefined) => (current && !list.includes(current) ? [...list, current].sort((a, b) => a - b) : list).map((count) => ({ value: String(count), label: String(count) }));
 const HOURS = Array.from({ length: 23 }, (_, hour) => ({ value: String(hour), label: `${String(hour).padStart(2, '0')}:00` }));
 
 /** Settings › Duet: the daily session and the agenda template it opens with. */
@@ -19,6 +24,14 @@ export const DuetSection = () => {
   const [save, { loading: saving }] = useMutation(SET_DUET_DAILY, { refetchQueries: ['GetDuetDaily'], awaitRefetchQueries: true });
   const agentQuery = useQuery<{ duetAgent: DuetAgentInfo }>(GET_DUET_AGENT, { fetchPolicy: 'cache-and-network' });
   const [saveSettings, settingsState] = useMutation(SET_DUET_SETTINGS, { refetchQueries: ['GetDuetAgent'], awaitRefetchQueries: true });
+  const policiesQuery = useQuery<{ duetPolicies: DuetPolicy[] }>(GET_DUET_POLICIES, { fetchPolicy: 'cache-and-network' });
+  const [addPolicy, addPolicyState] = useMutation(DUET_ADD_POLICY, { refetchQueries: ['GetDuetPolicies'], awaitRefetchQueries: true });
+  const [setPolicy, setPolicyState] = useMutation(DUET_SET_POLICY, { refetchQueries: ['GetDuetPolicies'], awaitRefetchQueries: true });
+  const [overrideApprovals, overrideState] = useMutation<{ duetOverrideApprovals: { ok: boolean; reason: string } }>(DUET_OVERRIDE_APPROVALS);
+  const [lookupOverride, lookupState] = useLazyQuery<{ duetOverridePreview: { headSha: string; title: string } }>(GET_DUET_OVERRIDE_PREVIEW, { fetchPolicy: 'network-only' });
+  const [notice, setNotice] = useState<string | null>(null);
+  const [askPin, setAskPin] = useState(false);
+  const [overridePin, setOverridePin] = useState('');
   const [preview, previewState] = useLazyQuery<{ previewDuetAgenda: { text: string } }>(PREVIEW_DUET_AGENDA, { fetchPolicy: 'network-only' });
   const [template, setTemplate] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -34,11 +47,11 @@ export const DuetSection = () => {
       .catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'The setting was not saved'));
   };
   const settings = agentQuery.data?.duetAgent.settings;
-  const storeSettings = (patch: Partial<Pick<DuetSettings, 'autoRfpAfterProof' | 'retryBrake' | 'flakyQuarantine' | 'qaAutoHeal' | 'duetMcp' | 'fsm' | 'reconcile' | 'reconcileWeekends' | 'reliableEvents' | 'turnCap' | 'stopOps' | 'clearQaLabels' | 'qaPriority' | 'shellOps' | 'limitResume' | 'quotaPlanner' | 'claimCritic' | 'delegationCheck'>>) => {
+  const storeSettings = (patch: Partial<Pick<DuetSettings, 'autoRfpAfterProof' | 'retryBrake' | 'flakyQuarantine' | 'qaAutoHeal' | 'duetMcp' | 'fsm' | 'reconcile' | 'reconcileWeekends' | 'reliableEvents' | 'turnCap' | 'stopOps' | 'clearQaLabels' | 'qaPriority' | 'shellOps' | 'limitResume' | 'quotaPlanner' | 'autoGuess' | 'escalation' | 'needYouQuota' | 'digestHours' | 'ownerOverride' | 'claimCritic' | 'delegationCheck' | 'schedule' | 'riskRadar' | 'workspaceOffAt' | 'teamNudge' | 'uatLiaison' | 'uatLiaisonReply'>>, pin?: string) => {
     if (!settings) return;
     setError(null);
-    const { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, flakyQuarantine, qaAutoHeal, duetMcp, fsm, reconcile, reconcileWeekends, reliableEvents, turnCap, stopOps, clearQaLabels, qaPriority, shellOps, limitResume, quotaPlanner, claimCritic, delegationCheck, handsOff } = settings;
-    saveSettings({ variables: { input: { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, flakyQuarantine, qaAutoHeal, duetMcp, fsm, reconcile, reconcileWeekends, reliableEvents, turnCap, stopOps, clearQaLabels, qaPriority, shellOps, limitResume, quotaPlanner, claimCritic, delegationCheck, handsOff, ...patch } } })
+    const { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, flakyQuarantine, qaAutoHeal, duetMcp, fsm, reconcile, reconcileWeekends, reliableEvents, turnCap, stopOps, clearQaLabels, qaPriority, shellOps, limitResume, quotaPlanner, autoGuess, escalation, needYouQuota, digestHours, ownerOverride, claimCritic, delegationCheck, handsOff } = settings;
+    saveSettings({ variables: { input: { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, flakyQuarantine, qaAutoHeal, duetMcp, fsm, reconcile, reconcileWeekends, reliableEvents, turnCap, stopOps, clearQaLabels, qaPriority, shellOps, limitResume, quotaPlanner, autoGuess, escalation, needYouQuota, digestHours, ownerOverride, claimCritic, delegationCheck, handsOff, ...patch }, ...(pin ? { pin } : {}) } })
       .catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'The setting was not saved'));
   };
   const toggleDay = (day: number, on: boolean) => {
@@ -124,12 +137,76 @@ export const DuetSection = () => {
         <SettingRow label="Quota planner" help="On by default. When under 20% of the weekly Claude quota is left, Duet skips wakes that carry only routine events.">
           <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.quotaPlanner ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ quotaPlanner: event.target.checked })} />Skip routine wakes when under 20% of the weekly quota is left</label>
         </SettingRow>
+        <SettingRow label="Schedule" help="On by default. The Capacity card shows each ticket's ETA from the single QA slot, the queue, the merge order and blockers, and warns when it passes the time the Coder workspace shuts down.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.schedule ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ schedule: event.target.checked })} />Show the QA schedule and ETA warnings</label>
+        </SettingRow>
+        <SettingRow label="Workspace off time" help="The time (WIB) the Coder workspace shuts down. An ETA after it gets a warning.">
+          <Input aria-label="Workspace off time" className="w-28" placeholder="23:00" defaultValue={settings?.workspaceOffAt ?? '23:00'} key={settings?.workspaceOffAt ?? 'off'} disabled={!settings || settingsState.loading} onBlur={(event) => { const value = event.target.value.trim(); if (/^([01]\d|2[0-3]):[0-5]\d$/.test(value) && value !== settings?.workspaceOffAt) storeSettings({ workspaceOffAt: value }); }} />
+        </SettingRow>
+        <SettingRow label="Risk radar" help="On by default. The Risk radar card shows the sprint burndown and the tickets with repeated REVISIONs, a spent retry budget, flaky TCs, a stale QA result or a blocker older than 2 days.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.riskRadar ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ riskRadar: event.target.checked })} />Show the sprint burndown and tickets at risk</label>
+        </SettingRow>
+        <SettingRow label="Team nudges" help="Off by default. A nudge to a teammate blocker (open more than 2 days) or to a reviewer (PR waiting more than 1 day) is always drafted on the Blockers & review card for you to send with your PIN. On, Duet posts it itself in the ticket's Discord thread.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.teamNudge ?? false} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ teamNudge: event.target.checked })} />Post team nudges without asking</label>
+        </SettingRow>
+        <SettingRow label="UAT liaison" help="On by default. Duet reads the Jira comments of your tickets in UAT, classifies the UAT agent's replies and drafts retest steps. One need-you is raised when the same failure, or no reply at all, shows on 2 or more tickets.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.uatLiaison ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ uatLiaison: event.target.checked })} />Read UAT comments and draft replies</label>
+        </SettingRow>
+        <SettingRow label="UAT liaison replies" help="Off by default. A drafted reply with retest steps waits on the Blockers & review card. On, Duet posts it as a Jira comment itself.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.uatLiaisonReply ?? false} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ uatLiaisonReply: event.target.checked })} />Post UAT replies without asking</label>
+        </SettingRow>
         <SettingRow label="Claim critic" help="On by default. Every claim in a Duet reply is checked against the same read-only tool: a wrong claim is struck and replaced with the tool's fact, a claim without evidence is marked as not confirmed.">
           <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.claimCritic ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ claimCritic: event.target.checked })} />Check what Duet claims before it is shown</label>
         </SettingRow>
         <SettingRow label="Delegation check" help="On by default. When a Task session says it is done, DOCK checks the commit, CI and the QA run after merge, and sends the session back with what is missing.">
           <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.delegationCheck ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ delegationCheck: event.target.checked })} />Verify a Task session's done report</label>
         </SettingRow>
+      </SettingsCard>
+
+      <SettingsCard title="Policies" caption="Rules from your answers. Duet quotes them when it decides without you.">
+        <SettingRow label="Auto-confirm test GUESS" help="Off by default. A GUESS about tests or test data whose answer quotes the AC is confirmed by Duet and cites the policy. A product decision always goes to you.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.autoGuess ?? false} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ autoGuess: event.target.checked })} />Let Duet confirm a test or data GUESS from an AC quote</label>
+        </SettingRow>
+        <DuetPolicyList
+          policies={policiesQuery.data?.duetPolicies ?? []}
+          busy={addPolicyState.loading || setPolicyState.loading}
+          onToggle={(id, enabled) => { setError(null); setPolicy({ variables: { id, enabled } }).catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'The policy was not saved')); }}
+          onAdd={(draft) => { setError(null); addPolicy({ variables: { input: { text: draft.text, scope: draft.scope || null, priority: draft.priority, expiresAt: draft.expiresAt } } }).catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'The policy was not saved')); }}
+        />
+      </SettingsCard>
+
+      <SettingsCard title="Escalation" caption="How loudly Duet speaks: L1 feed, L2 digest, L3 a need-you card.">
+        <SettingRow label="Tiered escalation" help="On by default. Duet's need-you cards count against a daily quota; past it a card needs a reason or it waits in the digest.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.escalation ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ escalation: event.target.checked })} />Hold back need-you cards past the daily quota</label>
+        </SettingRow>
+        <SettingRow label="Need-you quota" help="Cards per day, WIB (default 5).">
+          <Select aria-label="Need-you quota" value={String(settings?.needYouQuota ?? 5)} disabled={!settings || settingsState.loading} onValueChange={(value) => storeSettings({ needYouQuota: Number(value) })} options={countOptions(QUOTAS, settings?.needYouQuota)} />
+        </SettingRow>
+        <SettingRow label="Digest window" help="Hours per digest group (default 2).">
+          <Select aria-label="Digest window" value={String(settings?.digestHours ?? 2)} disabled={!settings || settingsState.loading} onValueChange={(value) => storeSettings({ digestHours: Number(value) })} options={countOptions(DIGEST_HOURS, settings?.digestHours)} />
+        </SettingRow>
+      </SettingsCard>
+
+      <SettingsCard title="Owner override" caption="Merge a pull request of your own ticket without the approval count. CI, requested changes and the impact check still hold." danger>
+        <SettingRow label="Owner override" help="Off by default. Switching it on asks for your master PIN. Duet can never use it: only this form can, with your master PIN. It is logged and announced in the ticket's Discord thread without a ping.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.ownerOverride ?? false} disabled={!settings || settingsState.loading} onChange={(event) => { if (!event.target.checked) storeSettings({ ownerOverride: false }); else setAskPin(true); }} />Allow the approvals override</label>
+          {askPin && !settings?.ownerOverride && (
+            <div className="mt-2 flex flex-wrap items-center gap-2" aria-label="Confirm the owner override">
+              <Input aria-label="Master PIN to switch on" className="w-40" type="password" autoComplete="off" placeholder="Master PIN" value={overridePin} onChange={(event) => setOverridePin(event.target.value)} />
+              <Button variant="danger" size="sm" disabled={settingsState.loading || !overridePin} onClick={() => { storeSettings({ ownerOverride: true }, overridePin); setOverridePin(''); setAskPin(false); }}>Switch on</Button>
+              <Button variant="ghost" size="sm" onClick={() => { setOverridePin(''); setAskPin(false); }}>Cancel</Button>
+            </div>
+          )}
+        </SettingRow>
+        <DuetOverrideForm
+          enabled={settings?.ownerOverride ?? false}
+          busy={overrideState.loading}
+          bound={lookupState.loading ? null : lookupState.data?.duetOverridePreview ?? null}
+          onLookup={(key, prNumber) => { setError(null); lookupOverride({ variables: { key, prNumber } }).catch(() => undefined); }}
+          onSubmit={(request) => { setError(null); setNotice(null); overrideApprovals({ variables: request }).then((result) => setNotice(`Queued: ${result.data?.duetOverrideApprovals.reason ?? 'ok'}`)).catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'The override was not queued')); }}
+        />
+        {lookupState.error && <p className="mt-2 text-xs text-status-conflict">{lookupState.error.message}</p>}
+        {notice && <p className="mt-2 text-xs text-status-merged">{notice}</p>}
       </SettingsCard>
 
       <SettingsCard title="Agenda template" caption="Lines with an empty list are left out. A day with nothing on the agenda gets one line.">

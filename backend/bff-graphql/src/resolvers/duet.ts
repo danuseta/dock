@@ -12,6 +12,18 @@ export interface DuetFacade {
   progress(): Promise<unknown>;
   score(days?: number | null): Promise<unknown[]>;
   pipeline(): Promise<unknown[]>;
+  capacity(): Promise<unknown>;
+  risk(): Promise<unknown>;
+  drafts(): Promise<unknown[]>;
+  sendDraft(id: string): Promise<unknown>;
+  dismissDraft(id: string): Promise<boolean>;
+  policies(): Promise<unknown[]>;
+  digest(): Promise<unknown[]>;
+  addPolicy(input: unknown): Promise<unknown>;
+  setPolicy(id: string, enabled: boolean): Promise<unknown>;
+  overrideApprovals(key: string, prNumber: number, reason: string, expectedSha: string): Promise<unknown>;
+  overridePreview(key: string, prNumber: number): Promise<unknown>;
+  ownerOverrideOn(): Promise<boolean>;
   ownsTicket(key: string): Promise<boolean>;
   dossier(key: string): Promise<unknown>;
   claims(key?: string | null): Promise<unknown[]>;
@@ -52,7 +64,26 @@ export interface DuetResolverDeps {
   duet: () => DuetFacade;
   conductor: () => ConductorFacade;
   mode: () => string;
+  pin?: (pin: string, context: unknown) => Promise<boolean>;
   now?: () => Date;
+}
+
+export interface PinGuardContext {
+  pinRateLimiter: { retryAfterSeconds(key: string): number; recordFailure(key: string): void; reset(key: string): void };
+  clientKey: string;
+}
+
+export function rateLimitedPin(hasPin: () => Promise<boolean>, verify: (pin: string) => Promise<boolean>) {
+  return async (pin: string, context: unknown): Promise<boolean> => {
+    if (!(await hasPin())) return false;
+    const { pinRateLimiter, clientKey } = context as PinGuardContext;
+    const retryAfter = pinRateLimiter.retryAfterSeconds(clientKey);
+    if (retryAfter > 0) throw new GraphQLError('Too many PIN attempts. Try again later.', { extensions: { code: 'RATE_LIMITED', retryAfter } });
+    pinRateLimiter.recordFailure(clientKey);
+    if (!(await verify(pin))) return false;
+    pinRateLimiter.reset(clientKey);
+    return true;
+  };
 }
 
 export const DUET_WORKSPACE_ONLY = 'Duet runs on the workspace DOCK only';
@@ -96,6 +127,15 @@ export function createDuetResolvers(deps: DuetResolverDeps) {
         : { date: today(), sprint: null, deadline: null, total: 0, done: 0, running: 0, todo: 0, waiting: 0, percent: 0, tickets: [] }),
       duetScore: async (_: unknown, { days }: { days?: number | null }) => (workspace() ? deps.duet().score(days ?? null).catch(inputError) : []),
       duetPipeline: async () => (workspace() ? deps.duet().pipeline().catch(inputError) : []),
+      duetPolicies: async () => (workspace() ? deps.duet().policies().catch(inputError) : []),
+      duetDigest: async () => (workspace() ? deps.duet().digest().catch(inputError) : []),
+      duetOverridePreview: async (_: unknown, { key, prNumber }: { key: string; prNumber: number }) => run(async () => {
+        if (!(await deps.duet().ownsTicket(key))) throw new OrchestratorInputError('Unknown ticket');
+        return deps.duet().overridePreview(key, prNumber);
+      }),
+      duetCapacity: async () => (workspace() ? deps.duet().capacity().catch(inputError) : { enabled: true, offAt: '23:00', now: new Date().toISOString(), slots: [], rows: [] }),
+      duetRisk: async () => (workspace() ? deps.duet().risk().catch(inputError) : { enabled: true, total: 0, done: 0, byStatus: [], atRisk: [] }),
+      duetDrafts: async () => (workspace() ? deps.duet().drafts().catch(inputError) : []),
       duetDossier: async (_: unknown, { key }: { key: string }) => run(async () => {
         if (!(await deps.duet().ownsTicket(key))) throw new OrchestratorInputError('Unknown ticket');
         return deps.duet().dossier(key);
@@ -113,7 +153,12 @@ export function createDuetResolvers(deps: DuetResolverDeps) {
     Mutation: {
       startDuet: async () => run(() => deps.duet().start()),
       setDuetPaused: async (_: unknown, { paused }: { paused: boolean }) => run(() => deps.duet().setPaused(paused)),
-      setDuetSettings: async (_: unknown, { input }: { input: unknown }) => run(() => deps.duet().setSettings(input)),
+      setDuetSettings: async (_: unknown, { input, pin }: { input: { ownerOverride?: boolean | null }; pin?: string | null }, context: unknown) => run(async () => {
+        if (input?.ownerOverride === true && !(await deps.duet().ownerOverrideOn())) {
+          if (!deps.pin || !pin || !(await deps.pin(pin, context))) throw new OrchestratorInputError('The master PIN is required to enable the owner override');
+        }
+        return deps.duet().setSettings(input);
+      }),
       sendDuetMessage: async (_: unknown, { text }: { text: string }) => run(() => deps.duet().send(text)),
       answerDuet: async (_: unknown, { messageId, actionId }: { messageId: string; actionId: string }) => run(() => deps.duet().answer(messageId, actionId)),
       markDuetSeen: async () => run(() => deps.duet().markSeen()),
@@ -125,6 +170,11 @@ export function createDuetResolvers(deps: DuetResolverDeps) {
       setPlanItemState: async (_: unknown, { id, state }: { id: string; state: string }) => run(() => deps.duet().setPlanItemState(id, state)),
       setConductorLimits: async (_: unknown, { input }: { input: unknown }) => run(() => deps.conductor().setLimits(input)),
       setDuetDaily: async (_: unknown, { input }: { input: unknown }) => run(() => deps.duet().setDaily(input)),
+      duetSendDraft: async (_: unknown, { id, pin }: { id: string; pin: string }, context: unknown) => run(async () => {
+        if (!deps.pin || !pin || !(await deps.pin(pin, context))) throw new OrchestratorInputError('The master PIN is required');
+        return deps.duet().sendDraft(id);
+      }),
+      duetDismissDraft: async (_: unknown, { id }: { id: string }) => run(() => deps.duet().dismissDraft(id)),
       duetQaStop: async (_: unknown, { key }: { key: string }) => run(async () => {
         if (!(await deps.duet().ownsTicket(key))) throw new OrchestratorInputError('Unknown ticket');
         return deps.duet().qaStop(key);
@@ -132,6 +182,13 @@ export function createDuetResolvers(deps: DuetResolverDeps) {
       duetQaPrioritize: async (_: unknown, { key }: { key: string }) => run(async () => {
         if (!(await deps.duet().ownsTicket(key))) throw new OrchestratorInputError('Unknown ticket');
         return deps.duet().qaPrioritize(key);
+      }),
+      duetAddPolicy: async (_: unknown, { input }: { input: unknown }) => run(() => deps.duet().addPolicy(input)),
+      duetSetPolicy: async (_: unknown, { id, enabled }: { id: string; enabled: boolean }) => run(() => deps.duet().setPolicy(id, enabled)),
+      duetOverrideApprovals: async (_: unknown, { key, prNumber, reason, expectedSha, pin }: { key: string; prNumber: number; reason: string; expectedSha: string; pin: string }, context: unknown) => run(async () => {
+        if (!deps.pin || !pin || !(await deps.pin(pin, context))) throw new OrchestratorInputError('The master PIN is required');
+        if (!(await deps.duet().ownsTicket(key))) throw new OrchestratorInputError('Unknown ticket');
+        return deps.duet().overrideApprovals(key, prNumber, reason, expectedSha);
       }),
       holdDuetStart: async (_: unknown, { ticketKey }: { ticketKey: string }) => run(() => deps.duet().holdStart(ticketKey)),
       askDuetStartAgain: async (_: unknown, { ticketKey }: { ticketKey: string }) => run(() => deps.duet().askStartAgain(ticketKey)),

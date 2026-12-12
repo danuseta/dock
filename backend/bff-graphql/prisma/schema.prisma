@@ -884,6 +884,9 @@ model DuetPolicy {
   enabled   Boolean  @default(true)
   /// owner | auto
   source    String   @default("owner")
+  priority  Int      @default(0)
+  expiresAt DateTime?
+  tag       String   @default("")
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

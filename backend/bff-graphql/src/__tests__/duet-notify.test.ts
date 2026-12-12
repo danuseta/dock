@@ -16,12 +16,22 @@ function setup(settings: Partial<DuetSettings> = {}) {
 }
 
 describe('Duet notifications', () => {
-  it('need-you goes to push and Discord DM, important to push, info to the feed only', async () => {
+  it('need-you goes to push and Discord DM, important waits for the digest, info to the feed only', async () => {
     const t = setup();
     await t.notify.notify({ level: 'need-you', title: 'Duet needs you', body: 'Merge QRD-1647?', actions: [{ id: 'merge', label: 'Merge' }, { id: 'later', label: 'Later' }] });
     await t.notify.notify({ level: 'important', title: 'Duet', body: 'QA REVISION on 1641' });
     await t.notify.notify({ level: 'info', title: 'Duet', body: 'CI green' });
-    assert.deepEqual(t.calls, ['push:/duet:Merge|Later', 'dm:123456789:**Duet needs you**', 'push:/duet:']);
+    assert.deepEqual(t.calls, ['push:/duet:Merge|Later', 'dm:123456789:**Duet needs you**']);
+  });
+
+  it('with escalation off important still pushes; the digest push is one push for the pending count', async () => {
+    const off = setup({ escalation: false });
+    await off.notify.notify({ level: 'important', title: 'Duet', body: 'QA REVISION on 1641' });
+    assert.deepEqual(off.calls, ['push:/duet:']);
+    const on = setup();
+    assert.equal(await on.notify.pushDigest(0), false);
+    assert.equal(await on.notify.pushDigest(3), true);
+    assert.deepEqual(on.calls, ['push:/duet:']);
   });
 
   it('respects the settings and records a missing Discord id once', async () => {

@@ -279,3 +279,15 @@ test('labelsToClear keeps only QA-* labels added before the run started', async 
   const started = Date.parse('2026-12-01T12:00:00.000Z');
   assert.deepStrictEqual(labelsToClear(['QA-PASSED', 'QA-FAILED', 'urgent', 'QA-OLD'], added, started), ['QA-PASSED', 'QA-OLD']);
 });
+
+test('merge gate: the approvals override waives only the approval count, only for the head it was given on; CI, requested changes and impact still hold', async () => {
+  const none = { checks: 'passing' as const, reviewDecision: 'none' as const };
+  const given = { override: 'approvals' as const, overrideSha: 'sha-1552' };
+  assert.strictEqual((await world({ signal: { [BE]: none } }).mergeGate('QRD-1', [BE], given)).ok, true);
+  assert.strictEqual((await world({ needed: 2, signal: { [BE]: none } }).mergeGate('QRD-1', [BE], given)).ok, true);
+  assert.strictEqual((await world({ signal: { [BE]: none } }).mergeGate('QRD-1', [BE], { override: 'approvals', overrideSha: 'sha-old' })).reason, 'BE #1552 is not approved');
+  assert.strictEqual((await world({ signal: { [BE]: none } }).mergeGate('QRD-1', [BE], { override: 'approvals' })).reason, 'BE #1552 is not approved');
+  assert.strictEqual((await world({ signal: { [BE]: { checks: 'failing', reviewDecision: 'none' } } }).mergeGate('QRD-1', [BE], given)).reason, 'CI failing on BE #1552');
+  assert.strictEqual((await world({ signal: { [BE]: { checks: 'passing', reviewDecision: 'changes_requested' } } }).mergeGate('QRD-1', [BE], given)).reason, 'BE #1552 is waiting on requested changes');
+  assert.strictEqual((await world({ signal: { [BE]: none } }).mergeGate('QRD-1', [BE, FE], { override: 'impact' })).reason, 'BE #1552 is not approved');
+});

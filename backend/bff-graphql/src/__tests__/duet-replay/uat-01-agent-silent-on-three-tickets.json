@@ -1,0 +1,64 @@
+{
+  "id": "uat-01-agent-silent-on-three-tickets",
+  "cause": "environment",
+  "kind": "uat-liaison",
+  "source": "audit incident C3 on 12 Dec: the UAT agent did not reply on three tickets at once; fake keys",
+  "reconstructed": true,
+  "input": {
+    "now": "2026-12-12T08:30:00.000Z",
+    "tickets": [
+      {
+        "key": "QRD-1101",
+        "status": "UAT CHECK",
+        "since": "2026-12-12T01:10:00.000Z",
+        "evidence": "20261212T010000Z",
+        "steps": [],
+        "comments": [
+          {
+            "id": "o-QRD-1101",
+            "at": "2026-12-12T01:10:00.000Z",
+            "own": true,
+            "text": "Ready for UAT, merged and deployed."
+          }
+        ]
+      },
+      {
+        "key": "QRD-1102",
+        "status": "UAT CHECK",
+        "since": "2026-12-12T01:15:00.000Z",
+        "evidence": "20261212T010000Z",
+        "steps": [],
+        "comments": [
+          {
+            "id": "o-QRD-1102",
+            "at": "2026-12-12T01:15:00.000Z",
+            "own": true,
+            "text": "Ready for UAT, merged and deployed."
+          }
+        ]
+      },
+      {
+        "key": "QRD-1103",
+        "status": "UAT CHECK",
+        "since": "2026-12-12T01:20:00.000Z",
+        "evidence": "20261212T010000Z",
+        "steps": [],
+        "comments": [
+          {
+            "id": "o-QRD-1103",
+            "at": "2026-12-12T01:20:00.000Z",
+            "own": true,
+            "text": "Ready for UAT, merged and deployed."
+          }
+        ]
+      }
+    ]
+  },
+  "shouldHave": {
+    "environment": [
+      "QRD-1101",
+      "QRD-1102",
+      "QRD-1103"
+    ]
+  }
+}

@@ -19,6 +19,7 @@ export interface DuetSendersDeps {
   evidenceFile(key: string, path: string): Promise<boolean>;
   /** Open teammate pull requests that block the ticket ("is blocked by" tickets). */
   blockingPrs(key: string): Promise<string[]>;
+  blockedByTeammate(key: string): Promise<boolean>;
   /** Keeps the id of a message Duet posted, so the Discord source skips it. */
   posted(messageId: string): Promise<unknown>;
 }
@@ -61,12 +62,23 @@ export class DuetSenders {
     return { ok: true, result: `Commented on ${key}${id ? ` (comment ${id})` : ''}` };
   }
 
-  async discordPost(payload: { ticketKey?: unknown; text?: unknown; users?: unknown; ping?: unknown }): Promise<SenderResult> {
+  async announce(key: string, text: string): Promise<SenderResult> {
+    const [thread, webhookUrl] = await Promise.all([this.deps.thread(key), this.deps.webhookUrl()]);
+    if (!thread) return { ok: false, result: `no Discord thread for ${key}` };
+    if (!webhookUrl) return { ok: false, result: 'no Discord webhook in Settings' };
+    const id = await this.deps.post(webhookUrl, maskSecrets(text), thread, []);
+    if (id) await this.deps.posted(id).catch(() => undefined);
+    return { ok: true, result: `Posted to the ${key} thread (message ${id})` };
+  }
+
+  async discordPost(payload: { ticketKey?: unknown; text?: unknown; users?: unknown; ping?: unknown; blocker?: unknown }): Promise<SenderResult> {
     const key = String(payload.ticketKey ?? '');
     const text = String(payload.text ?? '').trim();
     if (!key || !text) return { ok: false, result: 'A Discord post needs a ticket and a text' };
     if (payload.ping === true) {
       if ((await this.deps.blockingPrs(key)).length === 0) return { ok: false, result: `Held: no open teammate PR blocks ${key}` };
+    } else if (payload.blocker === true) {
+      if (!(await this.deps.blockedByTeammate(key))) return { ok: false, result: `Held: the board does not show ${key} blocked by a teammate ticket` };
     } else {
       const [prs, ac] = await Promise.all([this.deps.pullRequests(key), this.deps.acLines(key)]);
       const held = discordGate(prs, ac);
@@ -75,7 +87,7 @@ export class DuetSenders {
     const [thread, webhookUrl] = await Promise.all([this.deps.thread(key), this.deps.webhookUrl()]);
     if (!thread) return { ok: false, result: `Held: no Discord thread for ${key}` };
     if (!webhookUrl) return { ok: false, result: 'Held: no Discord webhook in Settings' };
-    const users = Array.isArray(payload.users) ? payload.users.map(String).filter((id) => /^\d{5,25}$/.test(id)) : [];
+    const users = payload.blocker !== true && Array.isArray(payload.users) ? payload.users.map(String).filter((id) => /^\d{5,25}$/.test(id)) : [];
     const id = await this.deps.post(webhookUrl, maskSecrets(text), thread, users);
     if (id) await this.deps.posted(id).catch(() => undefined);
     return { ok: true, result: `Posted to the ${key} thread (message ${id})` };

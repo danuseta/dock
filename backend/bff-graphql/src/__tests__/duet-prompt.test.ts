@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { conductorJobLines, doneLines, DUET_VOICE, MAX_PROMPT_CHARS, shownGuessLines, wakePrompt } from '../integrations/duet-prompt';
+import { conductorJobLines, doneLines, DUET_PROTOCOL, DUET_VOICE, MAX_PROMPT_CHARS, shownGuessLines, wakePrompt } from '../integrations/duet-prompt';
 import { GuessShows, guessLines } from '../integrations/duet-guess-list';
 
 const job = (kind: string, ticketKey: string, state: string, extra: { holdReason?: string; result?: string } = {}) => ({
@@ -191,4 +191,20 @@ test('the shell op is listed in the protocol only when shell ops are on', async 
   assert.doesNotMatch(lean(false), /clear-qa-labels, shell/);
   assert.match(lean(true), /clear-qa-labels, shell/);
   assert.ok(lean(true).length <= 2900);
+});
+
+test('the wake facts carry the need-you count and at most the policies that fit in the lean wake', () => {
+  const policies = ['QRD-1001: Keep the export CSV (until 2026-12-20)'];
+  const prompt = wakePrompt({ lines: ['- [QA] x'], facts: leanFacts({ needYou: 'need-you today: 3/5', policies }), conductor: null });
+  assert.ok(prompt.includes('need-you today: 3/5'));
+  assert.ok(prompt.includes('Keep the export CSV'));
+  assert.ok(prompt.length <= 2900, `${prompt.length}`);
+  assert.match(prompt, /A need-you over quota needs "reason"/);
+  const crowded = wakePrompt({ lines: Array.from({ length: 15 }, (_, index) => `- [QA] event ${index} ${'x'.repeat(200)}`), facts: leanFacts({ needYou: 'need-you today: 3/5', policies, memory: Array.from({ length: 10 }, (_, index) => `rule ${index} ${'y'.repeat(80)}`) }), conductor: null });
+  assert.ok(crowded.length <= 2900, `${crowded.length}`);
+  assert.ok(!crowded.includes('Policies in play') || !crowded.includes('…[cut]'));
+});
+
+test('the boot protocol keeps the plain-text table rule', () => {
+  assert.ok(DUET_PROTOCOL.includes('(no markdown, no HTML)'));
 });

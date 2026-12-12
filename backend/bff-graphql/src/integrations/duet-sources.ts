@@ -33,6 +33,7 @@ export interface DuetSourcesDeps {
   qaComments(key: string): Promise<SourceQaComment[]>;
   closedTexts: string[];
   delegation?(turn: { sessionId: string; ticketKey: string | null }): Promise<void>;
+  team?(): Promise<void>;
   now(): Date;
 }
 
@@ -109,6 +110,7 @@ export class DuetSources {
       }
       await this.deps.cacheSet('jira-status', now);
       await this.readQaComments(tickets.filter((ticket) => !isClosed(ticket.status)).map((ticket) => ticket.key));
+      await this.deps.team?.().catch(() => undefined);
     });
   }
 

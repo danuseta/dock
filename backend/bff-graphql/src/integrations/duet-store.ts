@@ -20,6 +20,7 @@ export interface RunnerStore {
   planItems(developer: string, date: string): Promise<PlanRow[]>;
   savePlan(developer: string, date: string, rows: PlanRow[]): Promise<void>;
   addMessage(input: MessageInput): Promise<DuetMessageRow>;
+  countMessages?(developer: string, where: Prisma.DuetMessageWhereInput): Promise<number>;
   message(id: string): Promise<DuetMessageRow | null>;
   resolveMessage(id: string, resolved: string): Promise<DuetMessageRow>;
   /** True only for the one caller that moved the message from unanswered to answered. */
@@ -41,7 +42,7 @@ export interface RunnerStore {
 const MAX_TEXT = 4000;
 const cut = (value: string, max = MAX_TEXT) => value.slice(0, max);
 
-export interface DuetPolicyRow { id: string; developer: string; rule: string; scope: string; enabled: boolean; source: string; createdAt: Date; updatedAt: Date }
+export interface DuetPolicyRow { id: string; developer: string; rule: string; scope: string; enabled: boolean; source: string; priority: number; expiresAt: Date | null; tag: string; createdAt: Date; updatedAt: Date }
 export interface DuetClaimRow { id: string; developer: string; ticketKey: string | null; text: string; evidenceRef: string | null; verified: boolean; critic: string | null; createdAt: Date; updatedAt: Date }
 
 const parseList = (raw: string | null | undefined) => {
@@ -52,6 +53,8 @@ const parseList = (raw: string | null | undefined) => {
     return [];
   }
 };
+
+const seeding = new Map<string, Promise<number>>();
 
 export class DuetStore implements DuetBusStore, RunnerStore, TicketStateStore, DossierStore {
   constructor(private readonly db: PrismaClient = prisma) {}
@@ -239,8 +242,28 @@ export class DuetStore implements DuetBusStore, RunnerStore, TicketStateStore, D
     return this.db.duetPolicy.findMany({ where: { developer, ...(enabledOnly ? { enabled: true } : {}) }, orderBy: { createdAt: 'asc' }, take: 200 });
   }
 
-  addPolicy(developer: string, rule: string, scope = 'all', source: 'owner' | 'auto' = 'owner') {
-    return this.db.duetPolicy.create({ data: { developer, rule: cut(rule, 1000), scope: cut(scope, 100), source } });
+  addPolicy(developer: string, rule: string, scope = 'all', source: 'owner' | 'auto' = 'owner', extra: { priority?: number; expiresAt?: Date | null; tag?: string } = {}) {
+    return this.db.duetPolicy.create({ data: { developer, rule: cut(rule, 1000), scope: cut(scope, 100), source, priority: extra.priority ?? 0, expiresAt: extra.expiresAt ?? null, tag: extra.tag ?? '' } });
+  }
+
+  seedPolicies(developer: string, seeds: Array<{ tag: string; rule: string; scope?: string; priority?: number }>): Promise<number> {
+    const running = seeding.get(developer);
+    if (running) return running;
+    const run = this.seedOnce(developer, seeds).finally(() => seeding.delete(developer));
+    seeding.set(developer, run);
+    return run;
+  }
+
+  private async seedOnce(developer: string, seeds: Array<{ tag: string; rule: string; scope?: string; priority?: number }>): Promise<number> {
+    const known = new Set((await this.db.duetPolicy.findMany({ where: { developer, tag: { not: '' } }, select: { tag: true } })).map((row) => row.tag));
+    let added = 0;
+    for (const seed of seeds) {
+      if (known.has(seed.tag)) continue;
+      known.add(seed.tag);
+      await this.addPolicy(developer, seed.rule, seed.scope ?? 'all', 'owner', { priority: seed.priority, tag: seed.tag });
+      added += 1;
+    }
+    return added;
   }
 
   setPolicyEnabled(id: string, enabled: boolean) {

@@ -4,10 +4,16 @@ import path from 'node:path';
 import test from 'node:test';
 import { criticText, type ClaimResult, type ToolFetch } from '../integrations/duet-critic';
 import { approvalsLine, classifyRevision, type RevisionEvidence } from '../integrations/duet-plan';
+import { DuetRunner } from '../integrations/duet-runner';
+import { DEFAULT_DUET_SETTINGS } from '../integrations/duet-settings';
+import { DuetGuess } from '../integrations/duet-guess';
+import { POLICY_SEEDS, POLICY_TAGS, findRule, type PolicyRule } from '../integrations/duet-policy';
 import { parseDuetReply } from '../integrations/duet-protocol';
+import { liaison, type UatTicket } from '../integrations/duet-uat-liaison';
 import { MAX_PROMPT_CHARS, wakePrompt, type PromptFacts } from '../integrations/duet-prompt';
 
 interface Expect {
+  environment?: string[] | null;
   prompt?: string[];
   promptMax?: number;
   claims?: { ok: number; corrected: number; unconfirmed: number };
@@ -18,12 +24,16 @@ interface Expect {
   refused?: number;
   cause?: string;
   line?: string;
+  applied?: boolean;
+  ownerAsked?: boolean;
+  cites?: string[];
+  levels?: string[];
 }
 
 interface Scenario {
   id: string;
   cause: string;
-  kind?: 'triage' | 'approvals' | 'judge-row';
+  kind?: 'triage' | 'approvals' | 'judge-row' | 'guess-policy' | 'escalation' | 'uat-liaison';
   answerText?: string | null;
   source: string;
   wake?: { lines: string[]; facts: PromptFacts; conductor: string | null };
@@ -45,6 +55,56 @@ async function replay(scenario: Scenario): Promise<void> {
   }
   if (scenario.kind === 'approvals') {
     assert.equal(approvalsLine(scenario.input as Parameters<typeof approvalsLine>[0]), want.line);
+    return;
+  }
+  if (scenario.kind === 'guess-policy') {
+    const input = scenario.input as { ticketKey: string; ac: string; decision: { n: number; status: string; text: string }; job: { n: number; answer: 'change'; text: string; quote: { source: 'ac'; ref: string; text: string } } };
+    const rules: PolicyRule[] = POLICY_SEEDS.map((seed, index) => ({ id: `p${index}`, scope: 'all', text: seed.rule, priority: seed.priority, expiresAt: null, source: 'owner', enabled: true, tag: seed.tag }));
+    const answers: string[] = [];
+    const asked: string[] = [];
+    const guess = new DuetGuess({
+      acText: async () => input.ac,
+      contractText: async () => null,
+      artifactText: async () => null,
+      run: async () => ({ key: input.ticketKey, decisions: [input.decision] }),
+      confirm: async () => undefined,
+      answerTicket: async (_key, text) => { answers.push(text); },
+      askDeveloper: async () => { asked.push('ask'); },
+      askChange: async () => { asked.push('change'); },
+      autoRule: async () => { const rule = findRule(rules, POLICY_TAGS.guessCitesAc, new Date()); return rule ? { id: rule.id, rule: rule.text } : null; },
+    });
+    await guess.run({ ticketKey: input.ticketKey, ...input.job });
+    assert.equal(answers.length === 1, want.applied, `applied ${answers.length}`);
+    assert.equal(asked.length === 1, want.ownerAsked, `asked ${asked.join(',')}`);
+    for (const text of want.cites ?? []) assert.ok(answers[0]?.includes(text), `the decision lost: ${text}`);
+    return;
+  }
+  if (scenario.kind === 'escalation') {
+    const input = scenario.input as { quota: number; events: Array<{ kind: 'system' | 'ask' | 'say'; text: string; reason: string | null }> };
+    const clock = new Date('2026-12-12T03:00:00.000Z');
+    const messages: Array<{ id: string; role: string; level: string; at: Date }> = [];
+    const store = {
+      addMessage: async (row: { role: string; level?: string }) => { const stored = { ...row, id: `m${messages.length + 1}`, level: row.level ?? 'info', at: clock }; messages.push(stored); return stored; },
+      countMessages: async (_developer: string, where: { role?: string; level?: string; at?: { gte?: Date } }) => messages.filter((row) => (!where.role || row.role === where.role) && (!where.level || row.level === where.level) && (!where.at?.gte || row.at >= where.at.gte)).length,
+      addDecision: async () => ({ id: 'd1' }),
+      recordAction: async () => undefined,
+    };
+    const runner = new DuetRunner({
+      developer: () => 'Danu', now: () => clock, store, settings: async () => ({ ...DEFAULT_DUET_SETTINGS, needYouQuota: input.quota }), notify: async () => undefined,
+      myKeys: async () => new Set<string>(), conductor: {}, bus: {},
+    } as never);
+    for (const event of input.events) {
+      if (event.kind === 'system') await runner.say(event.text, 'need-you');
+      else if (event.kind === 'say') await runner.say(event.text, 'need-you', [], null, null, null, { reason: event.reason, gated: true });
+      else await runner.runOp({ type: 'ask', question: event.text, choices: ['yes', 'no'], ticketKey: null, reason: event.reason }, 'duet');
+    }
+    assert.deepEqual(messages.map((row) => row.level), want.levels);
+    return;
+  }
+  if (scenario.kind === 'uat-liaison') {
+    const input = scenario.input as { now: string; tickets: UatTicket[] };
+    const report = liaison(input.tickets, { now: new Date(input.now) });
+    assert.deepEqual(report.environment ? report.environment.keys : null, want.environment);
     return;
   }
   if (scenario.kind === 'judge-row') {
@@ -76,7 +136,7 @@ async function replay(scenario: Scenario): Promise<void> {
 }
 
 test('the replay folder holds the scenarios and each has an id, a cause and a source', () => {
-  assert.ok(scenarios.length >= 34, `${scenarios.length}`);
+  assert.ok(scenarios.length >= 38, `${scenarios.length}`);
   assert.equal(new Set(scenarios.map((scenario) => scenario.id)).size, scenarios.length);
   for (const scenario of scenarios) assert.ok(scenario.id && scenario.cause && scenario.source, scenario.id);
 });

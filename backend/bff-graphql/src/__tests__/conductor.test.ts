@@ -318,6 +318,7 @@ test('a developer-approved merge held past 2 h is stale; a fresh or first run is
   assert.strictEqual(staleApproval({ ...job, attempts: 1 }, { approvedBy: 'developer', approvedAt }, NOW), false);
   assert.strictEqual(staleApproval(job, { approvedBy: 'developer', approvedAt: new Date(NOW.getTime() - 3600_000).toISOString() }, NOW), false);
   assert.strictEqual(staleApproval(job, { approvedAt }, NOW), false);
+  assert.strictEqual(staleApproval({ ...job, attempts: 1 }, { approvedBy: 'developer', approvedAt, override: 'approvals' }, NOW), true);
   assert.strictEqual(staleApproval({ attempts: 3, createdAt: new Date(NOW.getTime() - 5 * 3600_000) }, { approvedBy: 'developer' }, NOW), true);
 });
 

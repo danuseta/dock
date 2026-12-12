@@ -16,6 +16,7 @@ function setup(over: Partial<DuetSendersDeps> = {}) {
     qaRunIds: async () => ['20261203T091000Z'],
     evidenceFile: async (_key, file) => file === 'qa/report.md',
     blockingPrs: async () => [],
+    blockedByTeammate: async () => true,
     posted: async (id) => { calls.push(`posted:${id}`); },
     ...over,
   };
@@ -79,6 +80,14 @@ describe('Duet senders', () => {
     assert.deepEqual(await held.senders.discordPost({ ticketKey: 'QRD-1', text: 'ping', users: ['123456789'], ping: true }), { ok: false, result: 'Held: no open teammate PR blocks QRD-1' });
     const t = setup({ pullRequests: async () => [], acLines: async () => null, blockingPrs: async () => ['https://github.com/o/r/pull/9'] });
     assert.equal((await t.senders.discordPost({ ticketKey: 'QRD-1', text: 'ping', users: ['123456789'], ping: true })).ok, true);
+  });
+
+  it('a blocker nudge needs the board to show the ticket blocked by a teammate, not an open PR, and never pings anyone', async () => {
+    const held = setup({ pullRequests: async () => [], acLines: async () => null, blockedByTeammate: async () => false });
+    assert.match((await held.senders.discordPost({ ticketKey: 'QRD-1', text: 'nudge', blocker: true })).result, /not show QRD-1 blocked by a teammate/);
+    const t = setup({ pullRequests: async () => [], acLines: async () => null });
+    assert.equal((await t.senders.discordPost({ ticketKey: 'QRD-1', text: 'nudge', users: ['123456789'], blocker: true })).ok, true);
+    assert.deepEqual(t.calls, ['post:1200000000000000001::nudge', 'posted:999']);
   });
 
   it('is held without a thread or a webhook', async () => {

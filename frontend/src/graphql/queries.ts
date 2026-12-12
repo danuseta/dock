@@ -2196,7 +2196,7 @@ export const GET_DUET_AGENT = gql`
       gates { name detail }
       authority { may gate }
       instances { developer state detail }
-      settings { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake flakyQuarantine qaAutoHeal duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap stopOps clearQaLabels qaPriority shellOps limitResume quotaPlanner claimCritic delegationCheck handsOff }
+      settings { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake flakyQuarantine qaAutoHeal duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap stopOps clearQaLabels qaPriority shellOps limitResume quotaPlanner autoGuess escalation needYouQuota digestHours ownerOverride claimCritic delegationCheck schedule riskRadar workspaceOffAt teamNudge uatLiaison uatLiaisonReply handsOff }
       limits { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
       health { ok problems }
     }
@@ -2224,7 +2224,25 @@ export const GET_DUET_SCORE = gql`
 
 export const GET_DUET_PIPELINE = gql`
   query GetDuetPipeline {
-    duetPipeline { key title state since reason }
+    duetPipeline { key title state since reason deploy { deployed sha summary } }
+  }
+`;
+
+export const GET_DUET_CAPACITY = gql`
+  query GetDuetCapacity {
+    duetCapacity { enabled offAt now slots { key startAt endAt running } rows { key state etaAt minutes position warnings } }
+  }
+`;
+
+export const GET_DUET_RISK = gql`
+  query GetDuetRisk {
+    duetRisk { enabled total done byStatus { status count } atRisk { key level reasons } }
+  }
+`;
+
+export const GET_DUET_DRAFTS = gql`
+  query GetDuetDrafts {
+    duetDrafts { id kind ticketKey channel text evidence context at state result }
   }
 `;
 
@@ -2255,6 +2273,24 @@ export const GET_DUET_QA_CONTROL = gql`
       quarantined { key tcs }
       flakyQuarantine
     }
+  }
+`;
+
+export const GET_DUET_POLICIES = gql`
+  query GetDuetPolicies {
+    duetPolicies { id scope text priority expiresAt source enabled seeded informational }
+  }
+`;
+
+export const GET_DUET_OVERRIDE_PREVIEW = gql`
+  query GetDuetOverridePreview($key: String!, $prNumber: Int!) {
+    duetOverridePreview(key: $key, prNumber: $prNumber) { headSha title }
+  }
+`;
+
+export const GET_DUET_DIGEST = gql`
+  query GetDuetDigest {
+    duetDigest { from to items { id at text ticketKey } }
   }
 `;
 

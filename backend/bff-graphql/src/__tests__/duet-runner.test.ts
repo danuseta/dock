@@ -41,6 +41,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
       return row;
     },
     message: async (id) => messages.find((row) => row.id === id) ?? null,
+    countMessages: async (_dev, where) => messages.filter((row) => (!where.role || row.role === where.role) && (!where.level || row.level === where.level) && (!(where.at as { gte?: Date } | undefined)?.gte || row.at >= (where.at as { gte: Date }).gte)).length,
     resolveMessage: async (id, resolved) => Object.assign(messages.find((row) => row.id === id)!, { resolved }),
     claimMessage: async (id, resolved) => {
       const row = messages.find((item) => item.id === id);
@@ -1519,5 +1520,94 @@ describe('DuetRunner docs-sync PRs', () => {
       await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
       assert.equal(failed.size, 0);
     });
+  });
+});
+
+describe('DuetRunner G4 escalation and owner override', () => {
+  const say = (text: string, level: 'info' | 'important' | 'need-you', reason?: string) => ({ text, level, actions: [], ...(reason ? { reason } : {}) });
+  const reply = (items: ReturnType<typeof say>[]) => ({ say: items, plan: [], do: [], seen: [], refused: [] });
+
+  it('a model need-you past the daily quota without a reason drops to the digest; with a reason it stays', async () => {
+    const t = setup({ settings: { needYouQuota: 2 } });
+    await t.runner.apply(reply([say('one', 'need-you'), say('two', 'need-you'), say('three', 'need-you'), say('four', 'need-you', 'the deploy waits on you')]));
+    assert.deepEqual(t.messages.map((row) => row.level), ['need-you', 'need-you', 'important', 'need-you']);
+    assert.ok(t.actions.some((row) => row.did.startsWith('Held a need-you for the digest')));
+  });
+
+  it('the quota counts a system need-you but never downgrades it', async () => {
+    const t = setup({ settings: { needYouQuota: 1 } });
+    await t.runner.say('merge ask', 'need-you');
+    await t.runner.say('another system ask', 'need-you');
+    await t.runner.apply(reply([say('model chatter', 'need-you')]));
+    assert.deepEqual(t.messages.map((row) => row.level), ['need-you', 'need-you', 'important']);
+  });
+
+  const ask = (question: string, reason?: string) => ({ type: 'ask' as const, question, choices: ['yes', 'no'], ticketKey: null, ...(reason ? { reason } : {}) });
+
+  it('an ask op is gated like a say: past the quota without a reason it drops to the digest and keeps its buttons', async () => {
+    const t = setup({ settings: { needYouQuota: 1 } });
+    await t.runner.runOp(ask('first'), 'duet');
+    await t.runner.runOp(ask('second'), 'duet');
+    assert.deepEqual(t.messages.map((row) => row.level), ['need-you', 'important']);
+    assert.equal(JSON.parse(t.messages[1].actions ?? '[]').length, 2);
+  });
+
+  it('with a reason a need-you stays past the quota, up to twice the quota', async () => {
+    const t = setup({ settings: { needYouQuota: 2 } });
+    await t.runner.say('system ask one', 'need-you');
+    await t.runner.say('system ask two', 'need-you');
+    await t.runner.runOp(ask('third', 'the deploy waits on you'), 'duet');
+    await t.runner.runOp(ask('fourth', 'the deploy waits on you'), 'duet');
+    await t.runner.runOp(ask('fifth', 'the deploy waits on you'), 'duet');
+    await t.runner.runOp(ask('sixth'), 'duet');
+    assert.deepEqual(t.messages.map((row) => row.level), ['need-you', 'need-you', 'need-you', 'need-you', 'important', 'important']);
+  });
+
+  it('the wake facts carry the need-you count against the quota', async () => {
+    const t = setup({ settings: { needYouQuota: 3 } });
+    await t.runner.say('system ask', 'need-you');
+    const facts = await (t.runner as unknown as { withBoard(facts: object, board: null): Promise<{ needYou?: string }> }).withBoard({ plan: [], bugs: [] }, null);
+    assert.equal(facts.needYou, 'need-you today: 1/3');
+  });
+
+  it('escalation off keeps every level as asked', async () => {
+    const t = setup({ settings: { needYouQuota: 1, escalation: false } });
+    await t.runner.apply(reply([say('a', 'need-you'), say('b', 'need-you')]));
+    assert.deepEqual(t.messages.map((row) => row.level), ['need-you', 'need-you']);
+  });
+
+  const target = { ticketKey: 'QRD-1001', prUrl: 'https://github.com/acme/api/pull/7', prNumber: 7, reason: 'the reviewer is away this week', overrideSha: 'sha-7' };
+  const own = { myKeys: async () => new Set(['QRD-1001']) };
+
+  it('the owner override queues an approvals-waived merge, records approvedBy developer and announces it', async () => {
+    const told: string[] = [];
+    const t = setup({ settings: { ownerOverride: true }, deps: { ...own, announce: async (key: string, text: string) => { told.push(`${key}:${text}`); return { ok: true, result: 'posted' }; } } });
+    const out = await t.runner.overrideApprovals(target);
+    assert.equal(out.ok, true);
+    assert.deepEqual(t.jobs.map((job) => ({ kind: job.kind, ...job.payload })), [{ kind: 'merge', prs: [target.prUrl], dependsOn: [], approvedBy: 'developer', approvedAt: t.jobs[0].payload!.approvedAt, override: 'approvals', overrideBy: 'owner-button', overrideReason: target.reason, overrideSha: 'sha-7' }]);
+    assert.ok(t.actions.some((row) => row.did.includes('approvedBy developer') && row.did.includes(target.reason)));
+    assert.equal(told.length, 1);
+    assert.match(told[0], /^QRD-1001:The owner queued a merge of #7 with the approval override\. Reason: the reviewer is away/);
+  });
+
+  it('the owner override is refused when the setting is off, for a teammate ticket, a hands-off ticket and without a reason', async () => {
+    await assert.rejects(() => setup().runner.overrideApprovals(target), /switched off/);
+    const on = { ownerOverride: true };
+    await assert.rejects(() => setup({ settings: on, deps: own }).runner.overrideApprovals({ ...target, ticketKey: 'QRD-2002' }), /not one of your tickets/);
+    await assert.rejects(() => setup({ settings: on, handsOff: ['QRD-1001'], deps: own }).runner.overrideApprovals(target), /hands-off/);
+    await assert.rejects(() => setup({ settings: on, deps: own }).runner.overrideApprovals({ ...target, reason: '  ' }), /reason is required/);
+    const off = setup();
+    await assert.rejects(() => off.runner.overrideApprovals(target));
+    assert.deepEqual(off.jobs, []);
+  });
+
+  it('Duet can never carry an override: the runner refuses an op or an extra with one', async () => {
+    const t = setup({ settings: { ownerOverride: true }, deps: own });
+    const merge = { type: 'merge' as const, ticketKey: 'QRD-1001', prs: [target.prUrl], dependsOn: [] };
+    assert.equal(await t.runner.runOp({ ...merge, override: 'approvals' } as typeof merge, 'duet'), 'refused');
+    assert.equal(await t.runner.runOp(merge, 'duet', { override: 'approvals' }), 'refused');
+    assert.equal(await t.runner.runOp(merge, 'duet', { approvedBy: 'developer' }), 'refused');
+    assert.equal(await t.runner.runOp(merge, 'developer', { override: 'approvals' }), 'refused');
+    assert.deepEqual(t.jobs, []);
   });
 });

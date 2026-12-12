@@ -1,0 +1,31 @@
+{
+  "id": "g4-03b-guess-seed-default-categories-asks-owner",
+  "cause": "guess-change-asked-owner",
+  "source": "security-w4 M1: a product decision that looks like test or data wording must still go to the owner",
+  "reconstructed": true,
+  "kind": "guess-policy",
+  "input": {
+    "ticketKey": "QRD-1005",
+    "ac": "- New workspaces get the default categories\n- The list shows ten rows per page",
+    "decision": {
+      "n": 80,
+      "status": "GUESS",
+      "text": "Seed the default categories for new workspaces"
+    },
+    "job": {
+      "n": 80,
+      "answer": "change",
+      "text": "seed the default categories for every new workspace",
+      "quote": {
+        "source": "ac",
+        "ref": "QRD-1005",
+        "text": "New workspaces get the default categories"
+      }
+    }
+  },
+  "shouldHave": {
+    "applied": false,
+    "ownerAsked": true,
+    "cites": []
+  }
+}

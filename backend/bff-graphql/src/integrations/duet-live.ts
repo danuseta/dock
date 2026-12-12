@@ -15,7 +15,7 @@ import { blackboard } from './blackboard';
 import { STALE_TEXT, SILENT_TEXT, chatService } from './chat';
 import { TAKEN_HARD_TEXT } from './chat-interactions';
 import { parsePull, prSide } from './conductor-gates';
-import { cancelJob, clearQaLabels, conductor, conductorActive, conductorGates, mergeApprovalsNeeded, sentByDock, stopWork, useMergeAsk, useMyKeys } from './conductor-live';
+import { cancelJob, clearQaLabels, conductor, conductorActive, conductorGates, mergeApprovalsNeeded, sentByDock, stopWork, useApprovalsOverride, useMergeAsk, useMyKeys } from './conductor-live';
 import { conductorStore } from './conductor-store';
 import type { JobInput } from './conductor';
 import { confluenceFrom } from './confluence';
@@ -29,6 +29,9 @@ import { reporterName } from './dock-issues';
 import { DUET_DAILY_KEY, agendaFrom, buildAgenda, readDuetDaily, validateDuetDaily, type Agenda, type DuetDaily } from './duet-agenda';
 import { DuetBus } from './duet-bus';
 import { DuetGuess, codePaths, stripHtml } from './duet-guess';
+import { POLICY_SEEDS, POLICY_TAGS, findRule, matchPolicies, policyActive, policyFacts, ruleFromAnswer, visiblePolicies, type PolicyRule } from './duet-policy';
+import { digestBuckets, digestPushDue } from './duet-escalate';
+import { liveLedgerConfirm, writeOverride } from './ledger-confirm';
 import { Dossiers } from './duet-dossier';
 import { duetScore, type ScoreDay } from './duet-score';
 import { FSM_TABLE } from './duet-fsm';
@@ -36,7 +39,7 @@ import { GuessShows, guessLines, withoutAsked, type PendingGuesses } from './due
 import { guardDuetChat } from './duet-guard';
 import { DuetNotify } from './duet-notify';
 import {
-  applyPlanOps, approvalsLine, bugLine, buggedTickets, findContract, isClosed, isQaResultComment, staleRun, isDoneStatus, isPastDev, isTodoStatus, mergeOrder, moveItem, openBlockers, ticketOrEpicContract, wibDay, workableToday,
+  applyPlanOps, approvalsLine, bugLine, buggedTickets, findContract, isClosed, isQaResultComment, QA_RESULT_START, staleRun, isDoneStatus, isPastDev, isTodoStatus, mergeOrder, moveItem, openBlockers, ticketOrEpicContract, wibDay, workableToday,
   type BoardTicket, type BugTicket, type MergeTicket, type PlanRow, type PlanTicket, type QaLite, type RevisionEvidence,
 } from './duet-plan';
 import { conductorJobLines, doneLines, DUET_AUTHORITY, DUET_EVENTS, DUET_GATES, DUET_PROMPT, DUET_PROMPT_VERSION, DUET_PROTOCOL, duetProtocol, shownGuessLines } from './duet-prompt';
@@ -44,9 +47,10 @@ import { criticText, delegationGaps, DELEGATION_PROMPT_START, delegationPrompt, 
 import { DuetMcp, firstLine, framed, mcpWired } from './duet-mcp';
 import { PLAN_KINDS } from './duet-protocol';
 import { Reconciler, RECONCILE_MS } from './duet-reconcile';
-import { DuetRunner, readActions, sessionBusy, type RunnerBoard, type RunnerFacts } from './duet-runner';
+import { maskSecrets } from './duet-senders';
+import { DuetRunner, MAX_COMMENTS_PER_DAY, MAX_POSTS_PER_HOUR, readActions, sessionBusy, type RunnerBoard, type RunnerFacts } from './duet-runner';
 import { DuetSenders, type SenderPr } from './duet-senders';
-import { DUET_MEMORY_KEY, DUET_SETTINGS_KEY, readDuetSettings, readMemory, validateDuetSettings, type DuetSettings } from './duet-settings';
+import { DEFAULT_DUET_SETTINGS, DUET_MEMORY_KEY, DUET_SETTINGS_KEY, readDuetSettings, readMemory, validateDuetSettings, type DuetSettings } from './duet-settings';
 import { DuetSources, ownMessage } from './duet-sources';
 import { START_DECISIONS_KEY, decideStart, holdDecision, readStartDecisions, sameDecision, storedDecisions, type StartDecision } from './duet-start';
 import { duetStore, type DuetMessageRow } from './duet-store';
@@ -64,8 +68,14 @@ import { RUN_ID } from './qa-local';
 import { finishedQaRuns, latestQaRun, qaDir, qaEnabled, qaTestedHeads, qaTickets, stopQaRunner } from './qa-local-live';
 import { findBinary, isFile, runShell, shellEnv, type ShellDeps } from './duet-ops';
 import { prisma } from '../storage/client';
-import { logSignals, partialMissing, qaControlScan, quarantinedTcs, touchMap } from './qa-run-extras';
+import { historyFlaky, logSignals, partialMissing, qaControlScan, quarantinedTcs, touchMap } from './qa-run-extras';
 import { deployGateFor } from './deploy-gate-live';
+import { assess, type Risk, type RiskTicket } from './duet-risk';
+import { averageMinutes, DEFAULT_QA_MINUTES, remainingMinutes, schedule, type Schedule } from './duet-schedule';
+import { memoOf } from './duet-memo';
+import { nudgeDrafts, replyDrafts, TeamDrafts, type Draft } from './duet-team';
+import { liaison, type UatEnvironment, type UatReport, type UatTicket } from './duet-uat-liaison';
+import { LOW_QUOTA_PERCENT, quotaLeft } from './duet-budget';
 import { worktrees } from './worktrees-live';
 import { CONTRACT_PARENT_KEY, contractTitle } from './sprint-contract';
 import { commentText, parseUatComment } from './uat-bug';
@@ -208,11 +218,11 @@ async function postedIds(): Promise<string[]> {
   return Array.isArray(value) ? value.map(String) : [];
 }
 
-async function prsWithSignals(key: string): Promise<Array<SenderPr & { repo: string; title: string; reviewDecision: string; approvals?: string[] }>> {
+async function prsWithSignals(key: string): Promise<Array<SenderPr & { repo: string; title: string; reviewDecision: string; approvals?: string[]; headSha: string }>> {
   const prs = (await github.cachedPullRequestsForTicket(key)) ?? [];
   const live = prs.filter((pr) => pr.status === 'open' || pr.status === 'draft');
   const signals = (live.length ? await github.getPullRequestSignals(key, live) : {}) as Record<string, { checks: string; reviewDecision: string; approvals?: string[] }>;
-  return prs.map((pr) => ({ url: pr.url, number: pr.number, status: pr.status, repo: pr.repo, title: pr.title, checks: signals[pr.url]?.checks ?? 'none', reviewDecision: signals[pr.url]?.reviewDecision ?? 'none', approvals: signals[pr.url]?.approvals }));
+  return prs.map((pr) => ({ url: pr.url, number: pr.number, status: pr.status, repo: pr.repo, title: pr.title, checks: signals[pr.url]?.checks ?? 'none', reviewDecision: signals[pr.url]?.reviewDecision ?? 'none', approvals: signals[pr.url]?.approvals, headSha: pr.headSha }));
 }
 
 async function approvalCounts(key: string, prs: Array<{ title: string; reviewDecision: string; approvals?: string[] }>): Promise<(pr: { reviewDecision: string; approvals?: string[] }) => { have: number; needed: number; complete: boolean }> {
@@ -365,6 +375,13 @@ async function unfinishedBuilds(): Promise<string[]> {
     .map((run) => `${run.key}: ledger stage ${run.stage}${run.stage === 'evidence' ? ', no demo video yet (the Discord post waits on it)' : ''}`);
 }
 
+async function policyFactLines(items: PlanRow[]): Promise<string[]> {
+  const rules = await policyRules();
+  const now = new Date();
+  const hits = items.filter((item) => !item.removed && item.ticketKey).flatMap((item) => matchPolicies(rules, { text: planLine(item), ticketKey: item.ticketKey }, now));
+  return policyFacts(hits);
+}
+
 async function facts(items: PlanRow[]): Promise<RunnerFacts> {
   const { rows, plan, waits } = await planTickets();
   const { workable, held } = workableToday(plan, (key) => waits.get(key) ?? null);
@@ -416,6 +433,7 @@ async function facts(items: PlanRow[]): Promise<RunnerFacts> {
     guesses: await openGuesses(rows).then((open) => guessLines(open)).catch(() => []),
     unfinished: await unfinishedBuilds().catch(() => []),
     bugs,
+    policies: await policyFactLines(items).catch(() => []),
     memory: readMemory(await setting(DUET_MEMORY_KEY)),
     decisions: (await duetStore.openDecisions(developer()).catch(() => [])).map((item) => `${item.ticketKey ? `${item.ticketKey}: ` : ''}${item.question}`),
     mcp: mcpWired((await readSettings()).duetMcp),
@@ -634,6 +652,21 @@ const discordDm = new DiscordDm({
 const recordAction = (input: { source: string; saw: string; did: string; result: string; ticketKey?: string | null; jobId?: string | null }) =>
   duetStore.recordAction({ developer: developer(), ...input });
 
+const DIGEST_PUSH_KEY = 'digest-pushed-at';
+
+async function digestPushTick(now = new Date()): Promise<boolean> {
+  const settings = await readSettings();
+  if (!settings.escalation) return false;
+  const stored = await storage.getCache(SOURCES_CACHE, DIGEST_PUSH_KEY).catch(() => null);
+  const parsed = typeof stored === 'string' ? new Date(stored) : null;
+  const last = parsed && !Number.isNaN(parsed.getTime()) ? parsed : null;
+  const pending = await duetStore.countMessages(developer(), { role: 'duet', level: 'important', at: { gt: last ?? wibMidnight(now) } });
+  if (!digestPushDue({ last, now, hours: settings.digestHours, pending })) return false;
+  await duetNotify.pushDigest(pending);
+  await storage.upsertCache(SOURCES_CACHE, DIGEST_PUSH_KEY, now.toISOString(), 0);
+  return true;
+}
+
 export const duetNotify = new DuetNotify({
   settings: readSettings,
   push: (message) => pushService.send(message),
@@ -749,11 +782,7 @@ export const duetMcp = new DuetMcp({
       attempts: dossier.attempts.map((item) => ({ ...item, what: framed(item.what), result: framed(item.result) })),
     };
   },
-  policy: async (key) => {
-    const own = await myKeys();
-    const scoped = (scope: string) => /^[A-Z][A-Z0-9_]*-\d+$/.test(scope);
-    return (await duetStore.policies(developer())).filter((row) => (key ? row.scope === key || !scoped(row.scope) : !scoped(row.scope) || own.has(row.scope))).slice(0, 40).map((row) => ({ id: row.id, rule: row.rule.slice(0, 300), scope: row.scope, enabled: row.enabled, source: row.source }));
-  },
+  policy: async (key) => visiblePolicies(await policyRules(), key, await myKeys(), new Date()),
 });
 
 const toolFetch: ToolFetch = async (tool, args) => {
@@ -882,6 +911,7 @@ export const duetRunner = new DuetRunner({
     const window = chatService.statusSnapshot('workspace').limits?.sevenDay;
     return window ? { usedPercentage: window.usedPercentage, resetsAt: window.resetsAt ? new Date(window.resetsAt) : null } : null;
   },
+  announce: (key, text) => duetSenders.announce(key, text),
   conductorSummary: async () => {
     const view = await conductor.view();
     if (!view) return null;
@@ -984,6 +1014,7 @@ export const duetSources = new DuetSources({
   },
   closedTexts: [TAKEN_HARD_TEXT, STALE_TEXT, SILENT_TEXT],
   delegation: checkDelegation,
+  team: () => teamMemo(),
   now: () => new Date(),
 });
 
@@ -1017,8 +1048,16 @@ const duetSenders = new DuetSenders({
     }
     return open;
   },
+  blockedByTeammate: async (key) => (await boardMemo().catch(() => null))?.tickets.some((ticket) => ticket.key === key && ticket.teammate && ticket.waitKeys.length > 0) ?? false,
   posted: async (id) => storage.upsertCache(SOURCES_CACHE, POSTED_KEY, [...(await postedIds()), id].slice(-200), 0),
 });
+
+const policyRules = async (): Promise<PolicyRule[]> => {
+  await duetStore.seedPolicies(developer(), POLICY_SEEDS.map(({ tag, rule, priority }) => ({ tag, rule, priority })));
+  return (await duetStore.policies(developer())).map((row) => ({ id: row.id, scope: row.scope, text: row.rule, priority: row.priority, expiresAt: row.expiresAt, source: row.source, enabled: row.enabled, tag: row.tag }));
+};
+
+const policyView = (rule: PolicyRule, now = new Date()) => ({ id: rule.id, scope: rule.scope, text: rule.text, priority: rule.priority, expiresAt: rule.expiresAt?.toISOString() ?? null, source: rule.source, enabled: rule.enabled && policyActive(rule, now), seeded: rule.tag !== '', informational: rule.tag !== '' && rule.tag !== POLICY_TAGS.guessCitesAc });
 
 const duetGuess = new DuetGuess({
   acText: async (key) => (await jiraAPI.getTicket(key))?.acceptanceCriteria ?? null,
@@ -1050,6 +1089,11 @@ const duetGuess = new DuetGuess({
   answerTicket: async (key, text) => chatService.answerTicket(key, text, await orchestratorService.machines()),
   askDeveloper: (key, n, why) => askGuessDeveloper(key, n, why),
   askChange: (job, source) => duetRunner.confirmGuess({ type: 'guess', ...job }, source),
+  autoRule: async () => {
+    if (!(await readSettings()).autoGuess) return null;
+    const rule = findRule(await policyRules(), POLICY_TAGS.guessCitesAc, new Date());
+    return rule ? { id: rule.id, rule: rule.text } : null;
+  },
   saveAc: (key, text) => saveAcFile(key, text),
 });
 
@@ -1064,7 +1108,8 @@ const payloadOf = (raw: string): Record<string, any> => {
 
 conductor.register('jira-comment', async (job) => duetSenders.jiraComment(payloadOf(job.payload)));
 conductor.register('discord-post', async (job) => {
-  const out = await duetSenders.discordPost(payloadOf(job.payload));
+  const { ticketKey, text, users, ping } = payloadOf(job.payload);
+  const out = await duetSenders.discordPost({ ticketKey, text, users, ping });
   return !out.ok && out.result.startsWith('Held: ') ? { ...out, held: out.result.slice('Held: '.length) } : out;
 });
 conductor.register('guess', async (job) => {
@@ -1079,6 +1124,180 @@ conductor.register('notify', async (job) => {
 conductor.setTimeline(recordAction, async (event) => (/^conductor\.(job-finished|slot-free)$/.test(event.kind) && !(await readSettings()).reconcile ? null : duetBus.emit(event)));
 useMyKeys(myKeys);
 useMergeAsk((op, why, override) => duetRunner.askMerge(op, why, override));
+useApprovalsOverride(async () => (await readSettings()).ownerOverride === true);
+
+const TEAM_MEMO_MS = 60_000;
+const MERGE_MEMO_MS = 5 * 60_000;
+const DEPLOY_RETRY_MS = 10 * 60_000;
+const LIAISON_MEMO_MS = 5 * 60_000;
+const DRAFTS_KEY = 'team-drafts';
+const DRAFTS_DONE_KEY = 'team-drafts-done';
+const UAT_ENV_KEY = 'uat-environment';
+const DEPLOY_STATES = new Set(['uat-merged', 'qa', 'uat-check', 'uat-bug']);
+const UAT_STATUS = /uat (merged|check|bug)/i;
+const readDrafts = (value: unknown): Draft[] => (Array.isArray(value) ? value.filter((item): item is Draft => !!item && typeof item === 'object' && typeof (item as Draft).id === 'string') : []);
+
+const boardMemo = memoOf(TEAM_MEMO_MS, board);
+
+const mergeSteps = memoOf(MERGE_MEMO_MS, async (): Promise<Map<string, { order: number; ready: boolean }>> => {
+  const rows = (await myTickets()).filter((ticket) => !isClosed(ticket.status));
+  const merge: MergeTicket[] = [];
+  for (const ticket of rows) {
+    const prs = await prsWithSignals(ticket.key).catch(() => []);
+    if (!prs.length) continue;
+    const count = await approvalCounts(ticket.key, prs);
+    merge.push({
+      ticketKey: ticket.key,
+      prs: prs.filter((pr) => pr.status !== 'closed').map((pr) => ({ url: pr.url, side: prSide(pr.url), number: pr.number, checks: pr.checks, approved: count(pr).complete, merged: pr.status === 'merged' })),
+      blocks: rows.filter((other) => blockedByKeys(other).includes(ticket.key)).length,
+    });
+  }
+  return new Map(mergeOrder(merge).map((step) => [step.ticketKey, { order: step.order, ready: step.ready }]));
+});
+
+const emptyCapacity = (settings: DuetSettings, now: Date): DuetCapacityView => ({ enabled: settings.schedule, offAt: settings.workspaceOffAt, now: now.toISOString(), slots: [], rows: [] });
+
+const capacityMemo = memoOf(TEAM_MEMO_MS, async (): Promise<DuetCapacityView> => {
+  const settings = await readSettings();
+  const now = new Date();
+  if (!settings.schedule || dockMode() !== 'workspace') return emptyCapacity(settings, now);
+  const own = new Map((await myTickets()).map((ticket) => [String(ticket.key).toUpperCase(), ticket]));
+  const states = [...duetRunner.fsmStates()].filter(([key]) => own.has(key));
+  const merge = await mergeSteps().catch(() => new Map<string, { order: number; ready: boolean }>());
+  const averages: Record<string, number> = {};
+  for (const [key] of states) {
+    const minutes = averageMinutes(finishedQaRuns(key, 5).map((item) => item.run));
+    if (minutes) averages[key] = minutes;
+  }
+  const control = await duetService.qaControl();
+  const active = control.active ? { key: control.active.key, remainingMinutes: remainingMinutes(averages[control.active.key] ?? DEFAULT_QA_MINUTES, control.active.startedAt ? (now.getTime() - Date.parse(control.active.startedAt)) / 60_000 : 0) } : null;
+  const window = chatService.statusSnapshot('workspace').limits?.sevenDay;
+  const left = quotaLeft(window ? { usedPercentage: window.usedPercentage, resetsAt: window.resetsAt ? new Date(window.resetsAt) : null } : null, now);
+  return {
+    enabled: true,
+    ...schedule({
+      now, offAt: settings.workspaceOffAt, active, queue: control.queue.map((job) => job.key), averages, quotaLow: left !== null && left < LOW_QUOTA_PERCENT,
+      tickets: states.map(([key, record]) => ({ key, state: record.state, mergeOrder: merge.get(key)?.order ?? null, mergeReady: merge.get(key)?.ready ?? false, waitsOn: record.state === 'blocked' ? blockedByKeys(own.get(key)) : [] })),
+    }),
+  };
+});
+
+const riskMemo = memoOf(TEAM_MEMO_MS, async (): Promise<DuetRiskView> => {
+  const settings = await readSettings();
+  if (!settings.riskRadar || dockMode() !== 'workspace') return { enabled: settings.riskRadar, total: 0, done: 0, byStatus: [], atRisk: [] };
+  const rows = (await myTickets()).filter((ticket) => String(ticket.sprintState ?? '').toUpperCase() === 'ACTIVE');
+  const waits = new Map((await boardMemo().catch(() => null))?.tickets.map((ticket) => [ticket.key, ticket]) ?? []);
+  const now = Date.now();
+  const tickets: RiskTicket[] = rows.map((ticket) => {
+    const key = String(ticket.key);
+    const runs = finishedQaRuns(key, 10);
+    const since = waits.get(key)?.since ?? null;
+    const finished = Date.parse(runs[0]?.run.finishedAt ?? '');
+    return {
+      key, status: ticket.status ?? null, revisions: runs.filter((item) => /revision/i.test(item.run.verdict ?? '')).length, braked: retryBrakeReason(runs.slice(0, 2)) !== null,
+      flaky: historyFlaky(key, runs[0]?.commit ?? null), staleQa: UAT_STATUS.test(String(ticket.status ?? '')) && Number.isFinite(finished) && now - finished > 2 * 24 * 3600_000,
+      blockerDays: since ? (now - Date.parse(since)) / (24 * 3600_000) : null, blockedBy: waits.get(key)?.waitKeys.join(', ') || null,
+    };
+  });
+  return { enabled: true, ...assess(tickets) };
+});
+
+const openPrOf = async (key: string, prNumber: number) => {
+  const pr = (await prsWithSignals(key.toUpperCase())).find((row) => row.number === prNumber && (row.status === 'open' || row.status === 'draft'));
+  if (!pr) throw new OrchestratorInputError(`#${prNumber} is not an open pull request of ${key.toUpperCase()}`);
+  return pr;
+};
+
+const deployMemo = new Map<string, { at: number; sig: string; value: DuetDeployView | null }>();
+const deployFlight = new Map<string, Promise<DuetDeployView | null>>();
+const mergedSig = async (key: string) => ((await github.cachedPullRequestsForTicket(key).catch(() => null)) ?? []).filter((pr) => pr.status === 'merged').map((pr) => `${pr.url}@${pr.headSha}`).sort().join(',');
+async function deployOf(key: string): Promise<DuetDeployView | null> {
+  const sig = await mergedSig(key);
+  const known = deployMemo.get(key);
+  if (known && known.sig === sig && (known.value?.deployed === true || Date.now() - known.at <= (known.value ? DEPLOY_RETRY_MS : TEAM_MEMO_MS))) return known.value;
+  const flying = deployFlight.get(key);
+  if (flying) return flying;
+  const flight = deployGateFor(key).then((gate): DuetDeployView => ({ deployed: gate.ready, sha: (gate.repos.find((repo) => repo.mergeSha)?.mergeSha ?? '').slice(0, 7) || null, summary: gate.summary.slice(0, 200) })).catch(() => null).then((value) => {
+    deployMemo.set(key, { at: Date.now(), sig, value });
+    return value;
+  }).finally(() => { deployFlight.delete(key); });
+  deployFlight.set(key, flight);
+  return flight;
+}
+
+const teamDrafts = new TeamDrafts({
+  read: async () => readDrafts(await storage.getCache(SOURCES_CACHE, DRAFTS_KEY).catch(() => null)),
+  write: async (drafts) => {
+    await storage.upsertCache(SOURCES_CACHE, DRAFTS_KEY, drafts, 0);
+  },
+  readDone: async () => {
+    const value = await storage.getCache(SOURCES_CACHE, DRAFTS_DONE_KEY).catch(() => null);
+    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+  },
+  writeDone: async (ids) => {
+    await storage.upsertCache(SOURCES_CACHE, DRAFTS_DONE_KEY, ids, 0);
+  },
+  handsOff: async () => new Set((await readSettings()).handsOff.map((key) => key.toUpperCase())),
+  active: async () => {
+    const session = await duetStore.session(developer());
+    return !!session && !session.paused;
+  },
+  hold: async (draft, auto) => {
+    const now = new Date();
+    const did = `Queued ${draft.channel === 'jira' ? 'jira-comment' : 'discord-post'} ${draft.ticketKey}`;
+    const today = (await duetStore.actionsDid(developer(), did, wibMidnight(now))).filter((row) => !/^dropped/.test(row.result));
+    if (today.some((row) => row.saw === `Team draft ${draft.kind}` && row.result.startsWith('sent'))) return `a ${draft.kind} draft for ${draft.ticketKey} was already sent today`;
+    if (!auto) return null;
+    if (draft.channel === 'jira') return today.length >= MAX_COMMENTS_PER_DAY ? `${MAX_COMMENTS_PER_DAY} Jira comments on ${draft.ticketKey} today already` : null;
+    const hour = today.filter((row) => row.at.getTime() > now.getTime() - 3600_000);
+    return hour.length >= MAX_POSTS_PER_HOUR ? `${MAX_POSTS_PER_HOUR} Discord posts on ${draft.ticketKey} in the last hour already` : null;
+  },
+  record: (draft, result) => recordAction({ source: 'Duet', saw: `Team draft ${draft.kind}`, did: `Queued ${draft.channel === 'jira' ? 'jira-comment' : 'discord-post'} ${draft.ticketKey}`, result, ticketKey: draft.ticketKey }),
+  send: (draft) => (draft.channel === 'jira'
+    ? duetSenders.jiraComment({ ticketKey: draft.ticketKey, text: draft.text, evidence: draft.evidence })
+    : duetSenders.discordPost({ ticketKey: draft.ticketKey, text: draft.text, blocker: true })),
+});
+
+const liaisonMemo = memoOf(LIAISON_MEMO_MS, async (): Promise<UatReport> => {
+  const client = await jiraClient();
+  if (!client) return { findings: [], environment: null };
+  const own = await ownJiraId(client);
+  const states = duetRunner.fsmStates();
+  const mine = await myKeys();
+  const uat: UatTicket[] = [];
+  for (const ticket of (await myTickets()).filter((row) => mine.has(String(row.key).toUpperCase()) && UAT_STATUS.test(String(row.status ?? '')))) {
+    const key = String(ticket.key);
+    const run = finishedQaRuns(key, 1)[0]?.run ?? null;
+    const pr = ((await github.cachedPullRequestsForTicket(key).catch(() => null)) ?? []).find((item) => item.status === 'merged' || item.status === 'open');
+    const comments = (await client.comments(key).catch(() => [])).map((comment) => ({ id: comment.id, at: comment.created, own: comment.authorId === own && !QA_RESULT_START.test(commentText(comment.body).trim()), text: commentText(comment.body) }));
+    const failed = run?.tcs.filter((tc) => tc.state === 'failed' || tc.state === 'blocked') ?? [];
+    uat.push({ key, status: ticket.status ?? null, since: states.get(key.toUpperCase())?.since ?? null, comments, deployed: (await deployOf(key))?.deployed === true, evidence: run?.runId ?? pr?.url ?? null, steps: (failed.length ? failed : run?.tcs.slice(0, 3) ?? []).map((tc) => `${tc.id}: ${tc.title}`) });
+  }
+  return liaison(uat, { now: new Date() });
+});
+
+async function raiseEnvironment(environment: UatEnvironment): Promise<void> {
+  const signature = `${environment.signature}:${environment.keys.join(',')}:${wibDay(new Date())}`;
+  if ((await storage.getCache(SOURCES_CACHE, UAT_ENV_KEY).catch(() => null)) === signature) return;
+  await storage.upsertCache(SOURCES_CACHE, UAT_ENV_KEY, signature, 0);
+  await duetRunner.say(`UAT looks like an environment problem, not a code bug: ${environment.reason} (${environment.keys.join(', ')}). Check the UAT environment before anyone reruns QA or fixes code.`, 'need-you');
+}
+
+const teamMemo = memoOf(TEAM_MEMO_MS, async (): Promise<void> => {
+  if (dockMode() !== 'workspace') return;
+  const settings = await readSettings();
+  const now = new Date();
+  const mine = await myKeys();
+  const fresh: Draft[] = [];
+  const view = await boardMemo().catch(() => null);
+  if (view) fresh.push(...nudgeDrafts(view.tickets.filter((ticket) => mine.has(ticket.key.toUpperCase())), now));
+  if (settings.uatLiaison) {
+    const report = await liaisonMemo();
+    fresh.push(...replyDrafts(report.findings, now));
+    if (report.environment) await raiseEnvironment(report.environment);
+  }
+  await teamDrafts.refresh(fresh, settings);
+});
 
 export interface DuetStatusView { developer: string; state: string; sessionId: string | null; paused: boolean; since: string | null; unseen: number; needsYou: number; promptVersion: string; actionsToday: number }
 export interface DuetPlanItemView extends Omit<PlanRow, 'removed' | 'sessionId' | 'session'> { date: string; session: string | null; sessionId: string | null; updatedAt: string }
@@ -1086,7 +1305,11 @@ export interface DuetPlanView { date: string; items: DuetPlanItemView[]; workabl
 export interface DuetMessageView { id: string; role: string; level: string; text: string; at: string; actions: Array<{ id: string; label: string; primary: boolean; href: string | null }>; resolved: string | null; unseen: boolean; table: { columns: string[]; rows: string[][] } | null }
 export interface DuetProgressView { date: string; sprint: string | null; deadline: string | null; total: number; done: number; running: number; todo: number; waiting: number; percent: number; tickets: Array<{ key: string; title: string; status: string | null; bucket: string; next: string; waitsOn: string[] }> }
 export interface DuetHealthView { ok: boolean; problems: string[] }
-export interface DuetPipelineView { key: string; title: string | null; state: string; since: string; reason: string }
+export interface DuetDeployView { deployed: boolean; sha: string | null; summary: string }
+export interface DuetPipelineView { key: string; title: string | null; state: string; since: string; reason: string; deploy: DuetDeployView | null }
+export interface DuetCapacityView extends Schedule { enabled: boolean }
+export interface DuetRiskView extends Risk { enabled: boolean }
+export type DuetDraftView = Draft
 export interface DuetQaControlView {
   active: { key: string; runId: string; done: number; total: number; startedAt: string | null } | null;
   queue: Array<{ jobId: string; key: string; state: string; position: number; first: boolean; holdReason: string | null }>;
@@ -1224,10 +1447,46 @@ export const duetService = {
   async pipeline(): Promise<DuetPipelineView[]> {
     if (dockMode() !== 'workspace') return [];
     const own = new Map((await myTickets()).map((ticket) => [String(ticket.key).toUpperCase(), ticket]));
-    return [...duetRunner.fsmStates()].filter(([key]) => own.has(key)).map(([key, record]) => {
+    const chip = (await readSettings()).schedule;
+    return Promise.all([...duetRunner.fsmStates()].filter(([key]) => own.has(key)).map(async ([key, record]) => {
       const ticket = own.get(key);
       const waits = blockedByKeys(ticket);
-      return { key, title: ticket.title ? String(ticket.title) : null, state: record.state, since: record.since, reason: record.state === 'blocked' && waits.length ? `Waits on ${waits.join(', ')}` : FSM_TABLE[record.state].exit };
+      const deploy = chip && DEPLOY_STATES.has(record.state) ? await deployOf(key) : null;
+      return { key, deploy, title: ticket.title ? String(ticket.title) : null, state: record.state, since: record.since, reason: record.state === 'blocked' && waits.length ? `Waits on ${waits.join(', ')}` : FSM_TABLE[record.state].exit };
+    }));
+  },
+
+  async capacity(): Promise<DuetCapacityView> {
+    if (dockMode() !== 'workspace') return emptyCapacity(DEFAULT_DUET_SETTINGS, new Date());
+    return capacityMemo();
+  },
+
+  async risk(): Promise<DuetRiskView> {
+    if (dockMode() !== 'workspace') return { enabled: true, total: 0, done: 0, byStatus: [], atRisk: [] };
+    return riskMemo();
+  },
+
+  async drafts(): Promise<DuetDraftView[]> {
+    if (dockMode() !== 'workspace') return [];
+    return teamDrafts.list();
+  },
+
+  async dismissDraft(id: string): Promise<boolean> {
+    requireWorkspace();
+    const draft = (await teamDrafts.list()).find((item) => item.id === id);
+    if (!draft || !(await duetService.ownsTicket(draft.ticketKey))) throw new OrchestratorInputError('Unknown draft');
+    await teamDrafts.dismiss(id).catch((error: unknown) => {
+      throw new OrchestratorInputError(error instanceof Error ? error.message : 'The dismiss failed');
+    });
+    return true;
+  },
+
+  async sendDraft(id: string): Promise<DuetDraftView> {
+    requireWorkspace();
+    const draft = (await teamDrafts.list()).find((item) => item.id === id);
+    if (!draft || !(await duetService.ownsTicket(draft.ticketKey))) throw new OrchestratorInputError('Unknown draft');
+    return teamDrafts.sendOne(id).catch((error: unknown) => {
+      throw new OrchestratorInputError(error instanceof Error ? error.message : 'The send failed');
     });
   },
 
@@ -1264,6 +1523,53 @@ export const duetService = {
     if (payload.first === true) throw new OrchestratorInputError('That QA job is already first');
     if (!(await conductor.prioritizeQa(job.ticketKey ?? key))) throw new OrchestratorInputError('The QA job could not be moved');
     return { ok: true, reason: 'moved first' };
+  },
+
+  async policies() {
+    requireWorkspace();
+    return (await policyRules()).sort((a, b) => b.priority - a.priority || a.text.localeCompare(b.text)).map((rule) => policyView(rule));
+  },
+
+  async addPolicy(input: unknown) {
+    requireWorkspace();
+    const fields = input && typeof input === 'object' ? input as Record<string, unknown> : {};
+    const rule = ruleFromAnswer({ text: String(fields.text ?? ''), scope: typeof fields.scope === 'string' ? fields.scope : null, priority: typeof fields.priority === 'number' ? fields.priority : null, expiresAt: typeof fields.expiresAt === 'string' ? fields.expiresAt : null }, new Date());
+    const row = await duetStore.addPolicy(developer(), rule.text, rule.scope, 'owner', { priority: rule.priority, expiresAt: rule.expiresAt });
+    return policyView({ id: row.id, scope: row.scope, text: row.rule, priority: row.priority, expiresAt: row.expiresAt, source: row.source, enabled: row.enabled, tag: row.tag });
+  },
+
+  async setPolicy(id: string, enabled: boolean) {
+    requireWorkspace();
+    const known = (await policyRules()).find((rule) => rule.id === id);
+    if (!known) throw new OrchestratorInputError('Unknown policy');
+    return policyView({ ...known, enabled: (await duetStore.setPolicyEnabled(id, enabled)).enabled });
+  },
+
+  async digest() {
+    requireWorkspace();
+    const [settings, rows] = await Promise.all([readSettings(), duetStore.messages(developer(), 400)]);
+    const since = Date.now() - 24 * 3600_000;
+    return digestBuckets(rows.filter((row) => row.role === 'duet' && row.level === 'important' && row.at.getTime() >= since), settings.digestHours, wibMidnight(new Date()));
+  },
+
+  async overridePreview(key: string, prNumber: number) {
+    requireWorkspace();
+    const pr = await openPrOf(key, prNumber);
+    return { headSha: pr.headSha, title: pr.title };
+  },
+
+  async overrideApprovals(key: string, prNumber: number, reason: string, expectedSha: string) {
+    requireWorkspace();
+    const pr = await openPrOf(key, prNumber);
+    if (!pr.headSha) throw new OrchestratorInputError('PR head unknown, refresh and try again');
+    if (pr.headSha !== expectedSha) throw new OrchestratorInputError(`#${prNumber} head moved to ${pr.headSha.slice(0, 7)}, refresh and try again`);
+    const out = await duetRunner.overrideApprovals({ ticketKey: key, prUrl: pr.url, prNumber, reason, overrideSha: pr.headSha });
+    await writeOverride(liveLedgerConfirm((ledger, from) => orchestratorService.ingestLedger(ledger, new Date(), from)), key.toUpperCase(), `Owner override in DOCK: merge of #${prNumber} queued without the approval count at head ${pr.headSha.slice(0, 7)}. Reason: ${maskSecrets(reason.trim()).slice(0, 300)}`).catch(() => undefined);
+    return out;
+  },
+
+  async ownerOverrideOn(): Promise<boolean> {
+    return (await readSettings()).ownerOverride === true;
   },
 
   async ownsTicket(key: string): Promise<boolean> {
@@ -1328,7 +1634,7 @@ export const duetService = {
     const fields = input && typeof input === 'object' ? input as Record<string, unknown> : {};
     const current = await readSettings();
     const settings = validateDuetSettings(input && typeof input === 'object'
-      ? { ...fields, idleMinutes: fields.idleMinutes ?? current.idleMinutes, handsOff: fields.handsOff ?? current.handsOff, autoRfpAfterProof: fields.autoRfpAfterProof ?? current.autoRfpAfterProof, retryBrake: fields.retryBrake ?? current.retryBrake, flakyQuarantine: fields.flakyQuarantine ?? current.flakyQuarantine, duetMcp: fields.duetMcp ?? current.duetMcp, claimCritic: fields.claimCritic ?? current.claimCritic, delegationCheck: fields.delegationCheck ?? current.delegationCheck, criticModel: fields.criticModel ?? current.criticModel, fsm: fields.fsm ?? current.fsm, reconcile: fields.reconcile ?? current.reconcile, reconcileWeekends: fields.reconcileWeekends ?? current.reconcileWeekends, reliableEvents: fields.reliableEvents ?? current.reliableEvents, turnCap: fields.turnCap ?? current.turnCap, stopOps: fields.stopOps ?? current.stopOps, clearQaLabels: fields.clearQaLabels ?? current.clearQaLabels, qaPriority: fields.qaPriority ?? current.qaPriority, shellOps: fields.shellOps ?? current.shellOps, limitResume: fields.limitResume ?? current.limitResume, quotaPlanner: fields.quotaPlanner ?? current.quotaPlanner, qaAutoHeal: fields.qaAutoHeal ?? current.qaAutoHeal }
+      ? { ...fields, idleMinutes: fields.idleMinutes ?? current.idleMinutes, handsOff: fields.handsOff ?? current.handsOff, autoRfpAfterProof: fields.autoRfpAfterProof ?? current.autoRfpAfterProof, retryBrake: fields.retryBrake ?? current.retryBrake, flakyQuarantine: fields.flakyQuarantine ?? current.flakyQuarantine, duetMcp: fields.duetMcp ?? current.duetMcp, claimCritic: fields.claimCritic ?? current.claimCritic, delegationCheck: fields.delegationCheck ?? current.delegationCheck, criticModel: fields.criticModel ?? current.criticModel, fsm: fields.fsm ?? current.fsm, reconcile: fields.reconcile ?? current.reconcile, reconcileWeekends: fields.reconcileWeekends ?? current.reconcileWeekends, reliableEvents: fields.reliableEvents ?? current.reliableEvents, turnCap: fields.turnCap ?? current.turnCap, stopOps: fields.stopOps ?? current.stopOps, clearQaLabels: fields.clearQaLabels ?? current.clearQaLabels, qaPriority: fields.qaPriority ?? current.qaPriority, shellOps: fields.shellOps ?? current.shellOps, limitResume: fields.limitResume ?? current.limitResume, quotaPlanner: fields.quotaPlanner ?? current.quotaPlanner, autoGuess: fields.autoGuess ?? current.autoGuess, escalation: fields.escalation ?? current.escalation, needYouQuota: fields.needYouQuota ?? current.needYouQuota, digestHours: fields.digestHours ?? current.digestHours, ownerOverride: fields.ownerOverride ?? current.ownerOverride, qaAutoHeal: fields.qaAutoHeal ?? current.qaAutoHeal, schedule: fields.schedule ?? current.schedule, riskRadar: fields.riskRadar ?? current.riskRadar, workspaceOffAt: fields.workspaceOffAt ?? current.workspaceOffAt, teamNudge: fields.teamNudge ?? current.teamNudge, uatLiaison: fields.uatLiaison ?? current.uatLiaison, uatLiaisonReply: fields.uatLiaisonReply ?? current.uatLiaisonReply }
       : input);
     await storage.upsertSetting(DUET_SETTINGS_KEY, JSON.stringify(settings), 'Duet: model, effort, push and Discord DM');
     return settings;
@@ -1502,6 +1808,7 @@ let guarded = false;
 export function startDuet(): void {
   if (started || dockMode() !== 'workspace') return;
   started = true;
+  policyRules().catch(() => undefined);
   duetRunner.ready = duetRunner.restore().catch(() => undefined);
   guessShows.ready = guessShows.restore().catch(() => undefined);
   guardDuetChat(chatService, {
@@ -1539,6 +1846,7 @@ export function startDuet(): void {
     setInterval(() => { void nudgeGuesses().catch((error) => console.warn('[Duet] GUESS nudge failed:', error instanceof Error ? error.message : 'unknown error')); }, 2 * 60_000),
     setInterval(() => { void duetSources.discordTick(); }, 60_000),
     setInterval(() => { void duetReconciler.tick().catch((error) => console.warn('[Duet] reconcile failed:', error instanceof Error ? error.message : 'unknown error')); }, RECONCILE_MS),
+    setInterval(() => { void digestPushTick().catch((error) => console.warn('[Duet] digest push failed:', error instanceof Error ? error.message : 'unknown error')); }, 60_000),
     setInterval(() => { void duetRunner.dailyTick().catch((error) => console.warn('[Duet] daily session failed:', error instanceof Error ? error.message : 'unknown error')); }, 60_000),
   );
   for (const timer of timers) timer.unref();

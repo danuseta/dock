@@ -24,7 +24,7 @@ export type DuetOp =
   | { type: 'ping'; ticketKey: string; text: string; users: string[] }
   | { type: 'guess'; ticketKey: string; n: number; answer: 'keep' | 'change'; text: string | null; quote: GuessQuote }
   | { type: 'remind'; at: string; text: string; ticketKey: string | null }
-  | { type: 'ask'; question: string; choices: string[]; ticketKey: string | null }
+  | { type: 'ask'; question: string; choices: string[]; ticketKey: string | null; reason?: string | null }
   | { type: 'for-lead'; ticketKey: string | null; url: string; text: string }
   | { type: 'docs-merge'; prs: string[] }
   | { type: 'stop'; ticketKey: string; what: 'qa' | 'task' }
@@ -35,7 +35,7 @@ export type DuetOp =
 export interface DuetSayAction { id: string; label: string; primary: boolean; href?: string; op?: DuetOp; ops?: DuetOp[]; decisionId?: string; done?: string; undoJob?: string }
 /** A plain-text table of a Duet message: 2 to 5 columns, at most 20 rows. */
 export interface DuetTable { columns: string[]; rows: string[][] }
-export interface DuetSay { text: string; level: DuetLevel; actions: DuetSayAction[]; table?: DuetTable | null }
+export interface DuetSay { text: string; level: DuetLevel; actions: DuetSayAction[]; table?: DuetTable | null; reason?: string }
 
 export interface PlanUpsertOp {
   op: 'upsert';
@@ -75,6 +75,7 @@ export const TABLE_MAX_ROWS = 20;
 const MAX_COLUMN = 40;
 const MAX_CELL = 300;
 const CODE_REF = /^[\w./ -]+:\d+(?:-\d+)?$/;
+export const OVERRIDE_FIELDS = ['override', 'overrideBy', 'overrideReason', 'approvedBy', 'approvedAt', 'overrideSha', 'expectedSha'];
 const CONFIRMED_BY_DOCK = new Set<DuetOpType>(['merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'task', 'qa', 'docs-merge', 'stop', 'clear-qa-labels', 'shell']);
 
 export const isReservedActionId = (id: string) => id === 'merge' || id === 'merge-anyway' || id === 'later' || /^(choice|uat|docs)-/i.test(id) || /^undo:/i.test(id);
@@ -106,6 +107,7 @@ export function parseClaims(input: unknown): DuetClaim[] {
 
 export function validateOp(input: unknown): OpCheck<DuetOp> {
   if (!isRecord(input)) return fail('an op must be an object');
+  if (OVERRIDE_FIELDS.some((field) => field in input)) return fail('an op never carries an override: only the owner button in DOCK sets one');
   const type = str(input.type, 40);
   if (!(DUET_OP_TYPES as readonly string[]).includes(type)) return fail(`Refused op ${type || '(none)'}`);
   const ticketKey = key(input.ticketKey);
@@ -182,7 +184,7 @@ export function validateOp(input: unknown): OpCheck<DuetOp> {
     case 'ask': {
       const question = str(input.question, 1000);
       if (!question) return fail('ask needs a question');
-      return { ok: true, value: { type: 'ask', question, choices: list(input.choices, 6), ticketKey } };
+      return { ok: true, value: { type: 'ask', question, choices: list(input.choices, 6), ticketKey, reason: str(input.reason, 300) || null } };
     }
     case 'for-lead': {
       const url = str(input.url, 500);
@@ -296,7 +298,8 @@ function sayItem(input: unknown, refused: string[]): DuetSay | null {
     if (CONFIRMED_BY_DOCK.has(op.value.type)) { refused.push(`action ${id}: put ${op.value.type} in "do"; DOCK asks the developer itself`); continue; }
     actions.push({ id, label, primary: raw.primary === true, op: op.value });
   }
-  return table ? { text, level, actions, table } : { text, level, actions };
+  const reason = str(input.reason, 200);
+  return { text, level, actions, ...(table ? { table } : {}), ...(reason ? { reason } : {}) };
 }
 
 export function lastDuetBlock(text: string): { from: number; to: number; body: string } | null {
@@ -317,6 +320,7 @@ export function parseDuetReply(text: string | null | undefined): { ok: true; rep
   }
   if (!isRecord(data)) return { ok: false, error: 'the duet block must be a JSON object' };
   const refused: string[] = [];
+  if (OVERRIDE_FIELDS.some((field) => field in data)) refused.push('an override field in the reply: only the owner button in DOCK sets one');
   const rawSay = typeof data.say === 'string' ? [{ text: data.say }] : Array.isArray(data.say) ? data.say : [];
   if (data.table !== undefined && data.table !== null && isRecord(rawSay[0]) && rawSay[0].table === undefined) rawSay[0] = { ...rawSay[0], table: data.table };
   else if (data.table !== undefined && data.table !== null && !rawSay.length) refused.push('table: a table needs a say text');

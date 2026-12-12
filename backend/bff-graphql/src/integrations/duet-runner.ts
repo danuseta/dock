@@ -8,7 +8,7 @@ import {
   QA_WAIT_DEPENDENCY, uatPassed, wibDay, WIB_OFFSET_MS, type BoardTicket, type BugTicket, type PlanRow, type Progress, type RevisionEvidence, type Triage,
 } from './duet-plan';
 import { bootPrompt, failedTurnPrompt, retryPrompt, wakePrompt, type PromptFacts } from './duet-prompt';
-import { parseDuetReply, type DuetOp, type DuetReply, type DuetSayAction, type DuetTable, type PlanUpsertOp } from './duet-protocol';
+import { OVERRIDE_FIELDS, parseDuetReply, type DuetOp, type DuetReply, type DuetSayAction, type DuetTable, type PlanUpsertOp } from './duet-protocol';
 import type { Dossiers, StateKind, TicketStateStore } from './duet-dossier';
 import type { DuetSettings } from './duet-settings';
 import type { NotifyInput } from './duet-notify';
@@ -19,6 +19,7 @@ import { dailyDue, type Agenda, type DuetDaily } from './duet-agenda';
 import type { StartDecision } from './duet-start';
 import { quotaHold, type QuotaWindow } from './duet-budget';
 import { maskSecrets } from './duet-senders';
+import { escalate, levelOf, type Tier } from './duet-escalate';
 
 export interface RunnerJob { kind: string; ticketKey?: string | null; payload?: Record<string, unknown>; planItemId?: string | null; dedupKey?: string | null; reason?: string }
 export interface RunnerCapacity { total: number; reviews: number; heavyRunning: number; free: number; qaFree: boolean }
@@ -50,6 +51,7 @@ export interface DuetRunnerDeps {
   myKeys(): Promise<Set<string>>;
   conductor: RunnerConductor;
   conductorSummary(): Promise<string | null>;
+  announce?(ticketKey: string, text: string): Promise<{ ok: boolean; result: string }>;
   settings(): Promise<DuetSettings>;
   memory(): Promise<string[]>;
   facts(items: PlanRow[]): Promise<RunnerFacts>;
@@ -274,7 +276,18 @@ export class DuetRunner {
     return true;
   }
 
-  async say(text: string, level: 'info' | 'important' | 'need-you', actions: DuetSayAction[] = [], ticketKey: string | null = null, override: string | null = null, table: DuetTable | null = null): Promise<DuetMessageRow> {
+  private async route(level: 'info' | 'important' | 'need-you', esc: { reason?: string | null; gated?: boolean }): Promise<'info' | 'important' | 'need-you'> {
+    if (level !== 'need-you' || !this.deps.store.countMessages) return level;
+    const settings = await this.deps.settings().catch(() => null);
+    if (!settings || settings.escalation === false) return level;
+    const used = await this.deps.store.countMessages(this.developer, { role: 'duet', level: 'need-you', at: { gte: new Date(`${this.today()}T00:00:00+07:00`) } });
+    const out = escalate({ tier: 'L3', used, quota: settings.needYouQuota ?? 5, reason: esc.reason, gated: esc.gated });
+    if (out.downgraded) await this.record('Escalation', `Held a need-you for the digest (${used} already today)`, 'L2').catch(() => undefined);
+    return levelOf(out.tier as Tier) ?? level;
+  }
+
+  async say(text: string, requested: 'info' | 'important' | 'need-you', actions: DuetSayAction[] = [], ticketKey: string | null = null, override: string | null = null, table: DuetTable | null = null, esc: { reason?: string | null; gated?: boolean } = {}): Promise<DuetMessageRow> {
+    const level = await this.route(requested, esc);
     const message = await this.deps.store.addMessage({ developer: this.developer, role: 'duet', level, text, actions, ...(override ? { override } : {}), ...(table ? { table } : {}) });
     await this.deps.notify({ level, title: level === 'need-you' ? 'Duet needs you' : 'Duet', body: text, actions: actions.filter((action) => !action.href).map(({ id, label }) => ({ id, label })), ticketKey, messageId: message.id })
       .catch(() => undefined);
@@ -332,7 +345,7 @@ export class DuetRunner {
       await this.coverPlan(board.tickets);
       items = await this.deps.store.planItems(this.developer, today);
     }
-    const facts = this.withBoard(await this.deps.facts(items), board);
+    const facts = await this.withBoard(await this.deps.facts(items), board);
     const decisions = (await this.deps.store.openDecisions(this.developer)).map((item) => `${item.ticketKey ? `${item.ticketKey}: ` : ''}${item.question}`);
     const options = await this.options();
     const chat = await this.deps.createSession(sessionTitle(this.developer, today), options);
@@ -360,8 +373,18 @@ export class DuetRunner {
     return board;
   }
 
+  private async needYouLine(): Promise<string | undefined> {
+    if (!this.deps.store.countMessages) return undefined;
+    const settings = await this.deps.settings().catch(() => null);
+    if (!settings || settings.escalation === false) return undefined;
+    const used = await this.deps.store.countMessages(this.developer, { role: 'duet', level: 'need-you', at: { gte: new Date(`${this.today()}T00:00:00+07:00`) } }).catch(() => null);
+    return used === null ? undefined : `need-you today: ${used}/${settings.needYouQuota ?? 5}`;
+  }
+
   /** Sprint progress and late teammate dependencies, for the briefing. */
-  private withBoard(facts: RunnerFacts, board: RunnerBoard | null): RunnerFacts {
+  private async withBoard(input: RunnerFacts, board: RunnerBoard | null): Promise<RunnerFacts> {
+    const needYou = await this.needYouLine();
+    const facts = needYou ? { ...input, needYou } : input;
     if (!board) return facts;
     const progress = progressOf(board.tickets);
     const late = lateWaits(board.tickets, this.deps.now(), board.deadline);
@@ -571,7 +594,7 @@ export class DuetRunner {
       const board = await this.readBoard();
       if (board) await this.coverPlan(board.tickets);
       const items = await this.deps.store.planItems(this.developer, wibDay(now));
-      const facts = this.withBoard(await this.deps.facts(items), board);
+      const facts = await this.withBoard(await this.deps.facts(items), board);
       const prompt = wakePrompt({ lines: this.deps.bus.coalesce(events), facts, conductor: await this.deps.conductorSummary().catch(() => null) });
       const sent = await this.deps.sendMessage(session.chatSessionId, prompt, await this.options());
       if ((await this.deps.settings()).reliableEvents === false) await this.deps.bus.markRead(events.map((event) => event.id), sent.id);
@@ -693,7 +716,7 @@ export class DuetRunner {
     for (const refused of reply.refused) await attempt('refused note', () => this.record('Duet reply', refused.startsWith('Refused') ? refused : `Refused: ${refused}`, 'not run'));
     for (const item of reply.say) {
       await attempt('say', async () => {
-        await this.say(item.text, item.level, item.actions);
+        await this.say(item.text, item.level, item.actions, null, null, null, { reason: item.reason, gated: true });
         if (/^day summary:/i.test(item.text)) await this.deps.store.upsertSession(this.developer, { handoff: item.text, handoffAt: this.deps.now() });
       });
     }
@@ -988,6 +1011,24 @@ export class DuetRunner {
     return this.deps.store.actionsDid(this.developer, did, since).catch(() => []);
   }
 
+  async overrideApprovals(input: { ticketKey: string; prUrl: string; prNumber: number; reason: string; overrideSha: string }): Promise<{ ok: boolean; reason: string }> {
+    const key = input.ticketKey.toUpperCase();
+    const settings = await this.deps.settings();
+    if (settings.ownerOverride !== true) throw new OrchestratorInputError('The owner override is switched off in Settings > Duet');
+    if (!input.reason.trim()) throw new OrchestratorInputError('A reason is required');
+    if ((settings.handsOff ?? []).includes(key)) throw new OrchestratorInputError(`${key} is hands-off`);
+    if (!(await this.deps.myKeys()).has(key)) throw new OrchestratorInputError(`${key} is not one of your tickets`);
+    const reason = maskSecrets(input.reason.trim()).slice(0, 300);
+    const now = this.deps.now();
+    const result = await this.deps.conductor.enqueue({
+      kind: 'merge', ticketKey: key, payload: { prs: [input.prUrl], dependsOn: [], approvedBy: 'developer', approvedAt: now.toISOString(), override: 'approvals', overrideBy: 'owner-button', overrideReason: reason, overrideSha: input.overrideSha }, reason: 'Owner override of the approval count',
+    });
+    await this.record('Owner override', `Merge ${key} #${input.prNumber} without the approval count (approvedBy developer): ${reason}`, result.reason ? `${result.state}: ${result.reason}` : result.state, key, result.jobId);
+    const told = this.deps.announce ? await this.deps.announce(key, `The owner queued a merge of #${input.prNumber} with the approval override. Reason: ${reason}`).catch((error: unknown) => ({ ok: false, result: error instanceof Error ? error.message : 'failed' })) : { ok: false, result: 'no announcement path' };
+    if (!told.ok) await this.record('Owner override', `The Discord announcement of ${key} #${input.prNumber} was not posted`, told.result, key, result.jobId);
+    return { ok: true, reason: result.reason ? `${result.state}: ${result.reason}` : result.state };
+  }
+
   async runOp(op: DuetOp, by: 'duet' | 'developer', extra: Record<string, unknown> = {}): Promise<string> {
     const saw = by === 'duet' ? 'Duet asked' : 'Developer answered';
     const now = this.deps.now();
@@ -1003,6 +1044,8 @@ export class DuetRunner {
       this.lastJobId = result.jobId;
       return result.state;
     };
+    if (by === 'duet' && (OVERRIDE_FIELDS.some((field) => field in op) || OVERRIDE_FIELDS.some((field) => field in extra))) return refuse('an op never carries an override: only the owner button in DOCK sets one');
+    if (extra.override === 'approvals') return refuse('the approval override is set by the owner button only');
     if (OWN_TICKET.has(op.type) && ticket && ((await this.deps.settings()).handsOff ?? []).includes(ticket.toUpperCase())) return refuse(`${ticket} is hands-off: the developer keeps it and Duet does nothing on it`);
     if (OWN_TICKET.has(op.type) && ticket && !(await this.deps.myKeys()).has(ticket.toUpperCase())) return refuse(`${ticket} is not one of your tickets`);
     switch (op.type) {
@@ -1112,7 +1155,7 @@ export class DuetRunner {
       case 'ask': {
         if (asksWorkOrder(op)) return refuse('the work order is Duet\'s to decide: fill free slots in plan order instead of asking');
         const decision = await this.deps.store.addDecision(this.developer, op.ticketKey, op.question, op.choices);
-        const asked = await this.say(op.question, 'need-you', op.choices.map((choice, index) => ({ id: `choice-${index + 1}`, label: choice.slice(0, 40), primary: index === 0, decisionId: decision.id })), op.ticketKey);
+        const asked = await this.say(op.question, 'need-you', op.choices.map((choice, index) => ({ id: `choice-${index + 1}`, label: choice.slice(0, 40), primary: index === 0, decisionId: decision.id })), op.ticketKey, null, null, { reason: op.reason, gated: true });
         if (op.ticketKey) {
           this.openAsks.set(op.ticketKey, asked.id);
           this.persist(op.ticketKey, 'open-ask', op.ticketKey, asked.id);

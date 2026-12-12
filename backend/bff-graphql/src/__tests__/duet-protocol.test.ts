@@ -144,3 +144,25 @@ describe('duet protocol', () => {
     assert.equal(validateOp({ type: 'guess', ticketKey: 'QRD-1', n: 2, answer: 'keep', quote: { source: 'epic', ref: 'QRD-100', text: 'Every agent has a name' } }).ok, true);
   });
 });
+
+describe('duet protocol override', () => {
+  it('refuses any op or reply field that carries an override', () => {
+    for (const field of ['override', 'overrideBy', 'overrideReason', 'approvedBy', 'approvedAt', 'overrideSha', 'expectedSha']) {
+      const op = validateOp({ type: 'merge', ticketKey: 'QRD-1001', prs: [PR], [field]: 'approvals' });
+      assert.equal(op.ok, false, field);
+    }
+    assert.equal(validateOp({ type: 'merge', ticketKey: 'QRD-1001', prs: [PR] }).ok, true);
+    const parsed = parseDuetReply(block({ say: [], do: [{ type: 'merge', ticketKey: 'QRD-1001', prs: [PR], override: 'approvals' }], override: 'approvals' }));
+    assert.ok(parsed.ok);
+    if (parsed.ok) {
+      assert.deepEqual(parsed.reply.do, []);
+      assert.ok(parsed.reply.refused.some((line) => /override/.test(line)));
+    }
+  });
+
+  it('keeps a say reason and drops an empty one', () => {
+    const parsed = parseDuetReply(block({ say: [{ text: 'a', level: 'need-you', reason: 'blocks the merge' }, { text: 'b', level: 'need-you' }] }));
+    assert.ok(parsed.ok);
+    if (parsed.ok) assert.deepEqual(parsed.reply.say.map((item) => item.reason), ['blocks the merge', undefined]);
+  });
+});

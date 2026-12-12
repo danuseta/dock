@@ -147,7 +147,7 @@ export class ConductorGates {
    * BE pull request of the ticket, of its blocker tickets and of `dependsOn` is merged or merges first in this job; the impact
    * check passing unless the developer chose Merge anyway. `detail.order` is the merge order: BE first, then FE.
    */
-  async mergeGate(key: string, prs: string[], opts: { override?: 'impact' | null; dependsOn?: string[] } = {}): Promise<GateResult> {
+  async mergeGate(key: string, prs: string[], opts: { override?: 'impact' | 'approvals' | null; dependsOn?: string[]; overrideSha?: string | null } = {}): Promise<GateResult> {
     if (!prs.length) return { ok: false, reason: 'no pull request to merge' };
     const pulls = [];
     for (const url of prs) {
@@ -179,7 +179,7 @@ export class ConductorGates {
       if (signal.reviewDecision === 'changes_requested') return { ok: false, reason: `${name} is waiting on requested changes` };
       needed ??= this.deps.approvalsNeeded ? await this.deps.approvalsNeeded(key, own.prs) : 1;
       const approvals = approvalCount(signal, needed);
-      if (!approvals.complete) {
+      if (!approvals.complete && !(opts.override === 'approvals' && opts.overrideSha && opts.overrideSha === live.headSha)) {
         const detail = { approvals: { ...approvals, reviewers: signal.approvals ?? [] } };
         return { ok: false, reason: approvals.have ? `${name} has ${approvals.have} / ${approvals.needed} approvals` : `${name} is not approved`, detail };
       }

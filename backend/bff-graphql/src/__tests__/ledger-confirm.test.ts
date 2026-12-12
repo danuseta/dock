@@ -1,7 +1,7 @@
 import assert from 'node:assert';
 import test from 'node:test';
 import { DecisionGate } from '../integrations/decision-gate';
-import { confirmArgs, writeConfirmations, type LedgerConfirmDeps } from '../integrations/ledger-confirm';
+import { confirmArgs, writeConfirmations, writeOverride, type LedgerConfirmDeps } from '../integrations/ledger-confirm';
 
 type Decision = { n: number; status: string; text: string; replaces?: number };
 
@@ -103,4 +103,12 @@ test('a failed ledger write keeps the confirmation and says so on the run', asyn
   assert.deepStrictEqual(await g.confirmed('QRD-1511'), [2]);
   assert.ok(events.includes('OWNER_CONFIRMED D-2'));
   assert.ok(events.includes('LEDGER_WRITE_FAILED D-2: ledger locked'), events.join(' | '));
+});
+
+test('an owner override is written to the ledger as an owner decision, and skipped where the ledger is not', async () => {
+  const k = kit();
+  assert.strictEqual(await writeOverride(k.deps, 'QRD-1001', 'Owner override in DOCK: merge of #7 queued'), 'written');
+  assert.deepStrictEqual(k.calls.at(-1), ['decide', 'QRD-1001', 'Owner override in DOCK: merge of #7 queued', '--status', 'DECIDED', '--by', 'owner']);
+  assert.strictEqual(await writeOverride(kit({ missing: true }).deps, 'QRD-1001', 'x'), 'skipped');
+  assert.strictEqual(await writeOverride(kit({ available: false }).deps, 'QRD-1001', 'x'), 'skipped');
 });

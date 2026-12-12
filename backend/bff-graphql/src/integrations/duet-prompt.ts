@@ -52,7 +52,7 @@ End every reply with one fenced block tagged duet holding JSON:
   "do": [{ "type": "..." }],
   "seen": ["eventId"] }
 \`\`\`
-Status facts in say need "claims":[{text,evidence:{tool:dock_*,ref}}].
+A need-you over quota needs "reason". Status facts in say need "claims":[{text,evidence:{tool:dock_*,ref}}].
 A table has 2 to 5 columns and at most 20 rows of plain text (no markdown, no HTML); Status cells use running, queued, waiting, done or failed.
 Ops in "do" (anything else is refused):
 - task { ticketKey, prompt, fix? } opens or messages the ticket's Task session; a fix for a REVISION runs only when DOCK's triage classed it a code bug (wrong spec and environment get a spec fix or a proof run)
@@ -61,7 +61,7 @@ Ops in "do" (anything else is refused):
 - status { ticketKey, target: "UAT MERGED"|"UAT CHECK"|"Ready for Production" }
 - jira-comment { ticketKey, text, evidence } evidence = QA run id, ticket PR url or blackboard/video path; max 5 a day
 - discord-post { ticketKey, text, users? } / ping { ticketKey, text, users } to the ticket thread
-- guess { ticketKey, n, answer: "keep"|"change", text?, quote: { source: "ac"|"epic"|"contract"|"docs"|"artifact"|"code", ref, text } } quote verbatim; source "ac" is the Jira Acceptance Criteria field (plain Gherkin text), never the ledger's numbered AC list, which is a paraphrase; code ref = path:line; a "change" goes to the developer to confirm
+- guess { ticketKey, n, answer: "keep"|"change", text?, quote: { source: "ac"|"epic"|"contract"|"docs"|"artifact"|"code", ref, text } } quote verbatim; source "ac" is the Jira AC field, never the ledger's numbered AC list (a paraphrase); code ref = path:line; a "change" goes to the developer to confirm
 - remind { at | inMinutes, text, ticketKey? } only when the developer asked (5 minutes ahead at least, 10 open at most)
 - ask { question, choices, ticketKey? } asks the developer
 - for-lead { url, text, ticketKey? } hands a teammate's PR review to the DOCK lead
@@ -123,6 +123,8 @@ export interface PromptFacts {
   done?: string[];
   memory?: string[];
   decisions?: string[];
+  needYou?: string;
+  policies?: string[];
   mcp?: boolean;
   shell?: boolean;
 }
@@ -175,6 +177,8 @@ export function bootPrompt(input: { handoff: string | null; facts: PromptFacts; 
     section(UAT_READY_TITLE, input.facts.uatReady),
     section(GUESS_TITLE, input.facts.guesses),
     section('Open decisions', input.decisions),
+    section('Need-you quota', input.facts.needYou ? [input.facts.needYou] : undefined),
+    section('Policies in play', input.facts.policies),
   ], 'The developer just became active. Write the briefing as one say item with the table Tiket | Aksi | Alasan | Status covering every sprint ticket, put what passes its gate in "do", and reply with the duet block.');
 }
 
@@ -183,7 +187,7 @@ const LEAN_LINE = 220;
 const LEAN_KEYS = 12;
 const LEAN_MAX = 2900;
 const LEAN_RULES_CHARS = 900;
-const LEAN_REMINDER = 'End with one ```duet block: {"say":[{text,level:info|important|need-you,table?,actions?}],"plan":[upsert|order|remove],"do":[ops],"claims":[{text,evidence:{tool:dock_*,ref:KEY}}],"seen":[ids]}. Every status fact in say needs a claim with evidence. Ops only: task, qa, merge, status, jira-comment, discord-post, ping, guess, remind, ask, for-lead, stop, clear-qa-labels. Gaya gw/lo, kalimat pendek, baris terakhir "**Perlu lo:** ...".';
+const LEAN_REMINDER = 'End with one ```duet block: {"say":[{text,level:info|important|need-you,table?,actions?}],"plan":[upsert|order|remove],"do":[ops],"claims":[{text,evidence:{tool:dock_*,ref:KEY}}],"seen":[ids]}. Every status fact in say needs a claim with evidence. A need-you over quota needs "reason". Ops only: task, qa, merge, status, jira-comment, discord-post, ping, guess, remind, ask, for-lead, stop, clear-qa-labels. Gaya gw/lo, kalimat pendek, baris terakhir "**Perlu lo:** ...".';
 const KEY_IN_LINE = /^[A-Z][A-Z0-9]+-\d+/;
 const brief = (lines: string[] | undefined, title: string) => {
   const keys = [...new Set((lines ?? []).map((line) => KEY_IN_LINE.exec(line)?.[0]).filter((key): key is string => Boolean(key)))];
@@ -203,10 +207,18 @@ const leanRules = (rules: string[] | undefined) => {
 const trimmed = (lines: string[] | undefined, max = LEAN_LINE) => lines?.map((line) => (line.length <= max ? line : `${line.slice(0, max - 1).trimEnd()}…`));
 
 function leanWakePrompt(input: { lines: string[]; facts: PromptFacts; conductor: string | null }): string {
+  const plain = leanWake(input, false);
+  if (!input.facts.policies?.length) return plain;
+  const rich = leanWake(input, true);
+  return rich.includes('…[cut]') ? plain : rich;
+}
+
+function leanWake(input: { lines: string[]; facts: PromptFacts; conductor: string | null }, policies: boolean): string {
   const developerWrote = input.lines.some((line) => line.includes('Developer: '));
   const events = input.lines.length ? input.lines : ['none (woken by a reminder or the developer)'];
   const shown = events.length > LEAN_EVENTS ? [...events.slice(0, LEAN_EVENTS), `${events.length - LEAN_EVENTS} more events: ask with the tools`] : events;
   const counts = [
+    input.facts.needYou ?? '',
     brief(input.facts.held, 'Held'),
     brief(input.facts.uatReady, 'UAT MERGED ready for UAT CHECK'),
     brief(input.facts.unfinished, 'Builds before the pr stage'),
@@ -226,6 +238,7 @@ function leanWakePrompt(input: { lines: string[]; facts: PromptFacts; conductor:
     section('Tickets hit by bugs', trimmed(input.facts.bugged, 400)),
     section('Merge order', trimmed(input.facts.mergeOrder)),
     section('Plan now', trimmed(input.facts.plan)),
+    policies ? section('Policies in play', trimmed(input.facts.policies)) : '',
     counts.length ? section('Counts (detail through the tools)', counts) : '',
   ], tail, LEAN_MAX);
 }
@@ -260,6 +273,8 @@ export function wakePrompt(input: { lines: string[]; facts: PromptFacts; conduct
     section('Plan now', input.facts.plan),
     section(UAT_READY_TITLE, input.facts.uatReady),
     section('Late teammate dependencies', input.facts.late),
+    section('Need-you quota', input.facts.needYou ? [input.facts.needYou] : undefined),
+    section('Policies in play', input.facts.policies),
   ], tail);
 }
 

@@ -126,6 +126,9 @@ let askMerge: MergeAsk = async () => undefined;
 /** duet-live hands over the Duet runner's merge question, since this file may not import it. */
 export const useMergeAsk = (ask: MergeAsk) => { askMerge = ask; };
 
+let approvalsOverrideOn: () => Promise<boolean> = async () => false;
+export const useApprovalsOverride = (on: () => Promise<boolean>) => { approvalsOverrideOn = on; };
+
 type ConflictLight = (key: string, pr: string) => Promise<{ started: boolean; reason: string | null }>;
 let conflictLight: ConflictLight = async () => ({ started: false, reason: null });
 export const useConflictLight = (start: ConflictLight) => { conflictLight = start; };
@@ -309,7 +312,8 @@ conductor.register('merge', async (job) => {
   if (!key) return { ok: false, result: 'a merge needs a ticket' };
   if (!(await myKeys()).has(key.toUpperCase())) return { ok: false, result: `${key} is not assigned to you` };
   const override = payload.override === 'impact' ? 'impact' : null;
-  const gate = await conductorGates.mergeGate(key, prs, { override, dependsOn: strings(payload.dependsOn) });
+  const waived = payload.override === 'approvals' && payload.approvedBy === 'developer' && payload.overrideBy === 'owner-button' && typeof payload.overrideReason === 'string' && payload.overrideReason.trim() !== '' && (await approvalsOverrideOn());
+  const gate = await conductorGates.mergeGate(key, prs, { override: waived ? 'approvals' : override, dependsOn: strings(payload.dependsOn), overrideSha: typeof payload.overrideSha === 'string' ? payload.overrideSha : null });
   const conflict = (gate.detail as { conflict?: { url: string } } | undefined)?.conflict;
   if (!gate.ok && conflict) {
     const light = await conflictLight(key, conflict.url).catch(() => null);

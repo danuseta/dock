@@ -211,7 +211,7 @@ export const APPROVAL_TTL_MS = 2 * 3600 * 1000;
 
 /** True when a merge the developer approved was held and comes back more than 2 h after the approval: it is asked again, not merged. */
 export function staleApproval(job: Pick<StoredJob, 'attempts' | 'createdAt'>, payload: Record<string, unknown>, now: Date): boolean {
-  if (payload.approvedBy !== 'developer' || job.attempts <= 1) return false;
+  if (payload.approvedBy !== 'developer' || (job.attempts <= 1 && payload.override !== 'approvals')) return false;
   const at = typeof payload.approvedAt === 'string' ? Date.parse(payload.approvedAt) : Number.NaN;
   return now.getTime() - (Number.isNaN(at) ? job.createdAt.getTime() : at) > APPROVAL_TTL_MS;
 }

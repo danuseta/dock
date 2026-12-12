@@ -1,0 +1,30 @@
+{
+  "id": "uat-02-one-silent-ticket-is-a-wait",
+  "cause": "environment",
+  "kind": "uat-liaison",
+  "source": "one silent ticket alone is a wait, not an environment finding; fake keys",
+  "reconstructed": true,
+  "input": {
+    "now": "2026-12-12T08:30:00.000Z",
+    "tickets": [
+      {
+        "key": "QRD-1101",
+        "status": "UAT CHECK",
+        "since": "2026-12-12T01:10:00.000Z",
+        "evidence": "20261212T010000Z",
+        "steps": [],
+        "comments": [
+          {
+            "id": "o-QRD-1101",
+            "at": "2026-12-12T01:10:00.000Z",
+            "own": true,
+            "text": "Ready for UAT, merged and deployed."
+          }
+        ]
+      }
+    ]
+  },
+  "shouldHave": {
+    "environment": null
+  }
+}

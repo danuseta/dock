@@ -4,20 +4,27 @@ import { OrchestratorInputError } from './orchestrator';
  * `idleMinutes`: minutes without DOCK activity after which the developer's work session ends and Duet writes the recap.
  * `handsOff`: ticket keys Duet never acts on: no op, no session, no GUESS.
  */
-export interface DuetSettings { model: string; effort: string; pushNotify: boolean; discordDm: boolean; discordUserId: string | null; mergeDocsSync: boolean; autoRfpAfterProof: boolean; retryBrake: boolean; flakyQuarantine: boolean; qaAutoHeal: boolean; duetMcp: boolean; claimCritic: boolean; delegationCheck: boolean; criticModel: string; fsm: boolean; reconcile: boolean; reconcileWeekends: boolean; reliableEvents: boolean; turnCap: number; stopOps: boolean; clearQaLabels: boolean; qaPriority: boolean; shellOps: boolean; limitResume: boolean; quotaPlanner: boolean; idleMinutes: number; handsOff: string[] }
+export interface DuetSettings { model: string; effort: string; pushNotify: boolean; discordDm: boolean; discordUserId: string | null; mergeDocsSync: boolean; autoRfpAfterProof: boolean; retryBrake: boolean; flakyQuarantine: boolean; qaAutoHeal: boolean; duetMcp: boolean; claimCritic: boolean; delegationCheck: boolean; criticModel: string; fsm: boolean; reconcile: boolean; reconcileWeekends: boolean; reliableEvents: boolean; turnCap: number; stopOps: boolean; clearQaLabels: boolean; qaPriority: boolean; shellOps: boolean; limitResume: boolean; quotaPlanner: boolean; autoGuess: boolean; escalation: boolean; needYouQuota: number; digestHours: number; ownerOverride: boolean; schedule: boolean; riskRadar: boolean; workspaceOffAt: string; teamNudge: boolean; uatLiaison: boolean; uatLiaisonReply: boolean; idleMinutes: number; handsOff: string[] }
 
 export const DUET_SETTINGS_KEY = 'duetSettings';
 export const DUET_MEMORY_KEY = 'duetMemory';
-export const DEFAULT_DUET_SETTINGS: DuetSettings = { model: 'opus', effort: 'high', pushNotify: true, discordDm: true, discordUserId: null, mergeDocsSync: false, autoRfpAfterProof: true, retryBrake: true, flakyQuarantine: true, qaAutoHeal: true, duetMcp: true, claimCritic: true, delegationCheck: true, criticModel: 'none', fsm: true, reconcile: true, reconcileWeekends: false, reliableEvents: true, turnCap: 150, stopOps: true, clearQaLabels: true, qaPriority: true, shellOps: false, limitResume: true, quotaPlanner: true, idleMinutes: 60, handsOff: [] };
+export const DEFAULT_DUET_SETTINGS: DuetSettings = { model: 'opus', effort: 'high', pushNotify: true, discordDm: true, discordUserId: null, mergeDocsSync: false, autoRfpAfterProof: true, retryBrake: true, flakyQuarantine: true, qaAutoHeal: true, duetMcp: true, claimCritic: true, delegationCheck: true, criticModel: 'none', fsm: true, reconcile: true, reconcileWeekends: false, reliableEvents: true, turnCap: 150, stopOps: true, clearQaLabels: true, qaPriority: true, shellOps: false, limitResume: true, quotaPlanner: true, autoGuess: false, escalation: true, needYouQuota: 5, digestHours: 2, ownerOverride: false, schedule: true, riskRadar: true, workspaceOffAt: '23:00', teamNudge: false, uatLiaison: true, uatLiaisonReply: false, idleMinutes: 60, handsOff: [] };
 
 const MODELS = ['opus', 'sonnet', 'haiku'];
 const CRITIC_MODELS = ['none'];
+const OFF_AT = /^([01]\d|2[0-3]):[0-5]\d$/;
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const USER_ID = /^\d{5,25}$/;
 const MAX_RULES = 40;
 const MAX_RULE_CHARS = 300;
 const MIN_IDLE = 15;
 const MAX_IDLE = 480;
+const MIN_QUOTA = 1;
+const MAX_QUOTA = 50;
+const MIN_DIGEST = 1;
+const MAX_DIGEST = 24;
+const quotaOk = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= MIN_QUOTA && value <= MAX_QUOTA;
+const digestOk = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= MIN_DIGEST && value <= MAX_DIGEST;
 const MIN_TURN_CAP = 10;
 const MAX_TURN_CAP = 1000;
 const capOk = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= MIN_TURN_CAP && value <= MAX_TURN_CAP;
@@ -70,7 +77,18 @@ export function readDuetSettings(raw: string | null | undefined): DuetSettings {
     shellOps: typeof value.shellOps === 'boolean' ? value.shellOps : DEFAULT_DUET_SETTINGS.shellOps,
     limitResume: typeof value.limitResume === 'boolean' ? value.limitResume : DEFAULT_DUET_SETTINGS.limitResume,
     quotaPlanner: typeof value.quotaPlanner === 'boolean' ? value.quotaPlanner : DEFAULT_DUET_SETTINGS.quotaPlanner,
+    autoGuess: typeof value.autoGuess === 'boolean' ? value.autoGuess : DEFAULT_DUET_SETTINGS.autoGuess,
+    escalation: typeof value.escalation === 'boolean' ? value.escalation : DEFAULT_DUET_SETTINGS.escalation,
+    needYouQuota: quotaOk(value.needYouQuota) ? value.needYouQuota : DEFAULT_DUET_SETTINGS.needYouQuota,
+    digestHours: digestOk(value.digestHours) ? value.digestHours : DEFAULT_DUET_SETTINGS.digestHours,
+    ownerOverride: value.ownerOverride === true,
     turnCap: capOk(value.turnCap) ? value.turnCap : DEFAULT_DUET_SETTINGS.turnCap,
+    schedule: typeof value.schedule === 'boolean' ? value.schedule : DEFAULT_DUET_SETTINGS.schedule,
+    riskRadar: typeof value.riskRadar === 'boolean' ? value.riskRadar : DEFAULT_DUET_SETTINGS.riskRadar,
+    workspaceOffAt: typeof value.workspaceOffAt === 'string' && OFF_AT.test(value.workspaceOffAt.trim()) ? value.workspaceOffAt.trim() : DEFAULT_DUET_SETTINGS.workspaceOffAt,
+    teamNudge: value.teamNudge === true,
+    uatLiaison: typeof value.uatLiaison === 'boolean' ? value.uatLiaison : DEFAULT_DUET_SETTINGS.uatLiaison,
+    uatLiaisonReply: value.uatLiaisonReply === true,
     idleMinutes: idleOk(value.idleMinutes) ? value.idleMinutes : DEFAULT_DUET_SETTINGS.idleMinutes,
     handsOff: ticketKeys(value.handsOff),
   };
@@ -94,7 +112,11 @@ export function validateDuetSettings(input: unknown): DuetSettings {
   if (input.claimCritic != null && typeof input.claimCritic !== 'boolean') throw new OrchestratorInputError('claimCritic must be true or false');
   if (input.delegationCheck != null && typeof input.delegationCheck !== 'boolean') throw new OrchestratorInputError('delegationCheck must be true or false');
   if (input.criticModel != null && !CRITIC_MODELS.includes(String(input.criticModel))) throw new OrchestratorInputError(`criticModel must be one of ${CRITIC_MODELS.join(', ')}`);
-  for (const flag of ['fsm', 'reconcile', 'reconcileWeekends', 'reliableEvents', 'stopOps', 'clearQaLabels', 'qaPriority', 'shellOps', 'limitResume', 'quotaPlanner'] as const) if (input[flag] != null && typeof input[flag] !== 'boolean') throw new OrchestratorInputError(`${flag} must be true or false`);
+  for (const flag of ['fsm', 'reconcile', 'reconcileWeekends', 'reliableEvents', 'stopOps', 'clearQaLabels', 'qaPriority', 'shellOps', 'limitResume', 'quotaPlanner', 'autoGuess', 'escalation', 'ownerOverride'] as const) if (input[flag] != null && typeof input[flag] !== 'boolean') throw new OrchestratorInputError(`${flag} must be true or false`);
+  if (input.needYouQuota != null && !quotaOk(input.needYouQuota)) throw new OrchestratorInputError(`needYouQuota must be a whole number from ${MIN_QUOTA} to ${MAX_QUOTA}`);
+  if (input.digestHours != null && !digestOk(input.digestHours)) throw new OrchestratorInputError(`digestHours must be a whole number from ${MIN_DIGEST} to ${MAX_DIGEST}`);
+  for (const flag of ['schedule', 'riskRadar', 'teamNudge', 'uatLiaison', 'uatLiaisonReply'] as const) if (input[flag] != null && typeof input[flag] !== 'boolean') throw new OrchestratorInputError(`${flag} must be true or false`);
+  if (input.workspaceOffAt != null && !(typeof input.workspaceOffAt === 'string' && OFF_AT.test(input.workspaceOffAt.trim()))) throw new OrchestratorInputError('workspaceOffAt must be a time like 23:00');
   if (input.turnCap != null && !capOk(input.turnCap)) throw new OrchestratorInputError(`turnCap must be a whole number from ${MIN_TURN_CAP} to ${MAX_TURN_CAP}`);
   if (input.idleMinutes != null && !idleOk(input.idleMinutes)) throw new OrchestratorInputError(`idleMinutes must be a whole number from ${MIN_IDLE} to ${MAX_IDLE}`);
   const handsOff = input.handsOff == null ? [] : Array.isArray(input.handsOff) ? input.handsOff : null;
@@ -120,7 +142,18 @@ export function validateDuetSettings(input: unknown): DuetSettings {
     shellOps: input.shellOps == null ? DEFAULT_DUET_SETTINGS.shellOps : input.shellOps === true,
     limitResume: input.limitResume == null ? DEFAULT_DUET_SETTINGS.limitResume : input.limitResume === true,
     quotaPlanner: input.quotaPlanner == null ? DEFAULT_DUET_SETTINGS.quotaPlanner : input.quotaPlanner === true,
+    autoGuess: input.autoGuess == null ? DEFAULT_DUET_SETTINGS.autoGuess : input.autoGuess === true,
+    escalation: input.escalation == null ? DEFAULT_DUET_SETTINGS.escalation : input.escalation === true,
+    needYouQuota: quotaOk(input.needYouQuota) ? input.needYouQuota : DEFAULT_DUET_SETTINGS.needYouQuota,
+    digestHours: digestOk(input.digestHours) ? input.digestHours : DEFAULT_DUET_SETTINGS.digestHours,
+    ownerOverride: input.ownerOverride === true,
     turnCap: capOk(input.turnCap) ? input.turnCap : DEFAULT_DUET_SETTINGS.turnCap,
+    schedule: input.schedule == null ? DEFAULT_DUET_SETTINGS.schedule : input.schedule === true,
+    riskRadar: input.riskRadar == null ? DEFAULT_DUET_SETTINGS.riskRadar : input.riskRadar === true,
+    workspaceOffAt: input.workspaceOffAt == null ? DEFAULT_DUET_SETTINGS.workspaceOffAt : String(input.workspaceOffAt).trim(),
+    teamNudge: input.teamNudge === true,
+    uatLiaison: input.uatLiaison == null ? DEFAULT_DUET_SETTINGS.uatLiaison : input.uatLiaison === true,
+    uatLiaisonReply: input.uatLiaisonReply === true,
     idleMinutes: idleOk(input.idleMinutes) ? input.idleMinutes : DEFAULT_DUET_SETTINGS.idleMinutes,
     handsOff: ticketKeys(handsOff),
   };
