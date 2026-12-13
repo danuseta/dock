@@ -18,13 +18,12 @@ import { sessionUrl } from '../chat/sessionRoute';
 import { isPhone } from '../lib/phone';
 import { cn } from '../lib/cn';
 import { CACHED_QUERY_OPTIONS } from '../lib/queryPolicy';
-import { GET_DUET_ACTIONS, GET_DUET_AGENT, GET_DUET_CAPACITY, GET_DUET_DRAFTS, GET_DUET_RISK, GET_DUET_CLAIMS, GET_DUET_DIGEST, GET_DUET_FEED, GET_DUET_RETRO, GET_DUET_MESSAGES, GET_DUET_PLAN, GET_DUET_QA_CONTROL, GET_DUET_PROGRESS, GET_DUET_SCORE, GET_DUET_STATUS } from '../graphql/queries';
+import { GET_DUET_ACTIONS, GET_DUET_AGENT, GET_DUET_CAPACITY, GET_DUET_DRAFTS, GET_DUET_RISK, GET_DUET_CLAIMS, GET_DUET_DIGEST, GET_DUET_FEED, GET_DUET_RETRO, GET_DUET_MESSAGES, GET_DUET_PLAN, GET_DUET_QA_CONTROL, GET_DUET_PROGRESS, GET_DUET_STATUS } from '../graphql/queries';
 import { ADD_PLAN_ITEM, ANSWER_DUET, DUET_ACTIVITY, DUET_DISMISS_DRAFT, DUET_QA_PRIORITIZE, DUET_SEND_DRAFT, DUET_QA_STOP, DUET_UNDO_ACTION, LOCK_PLAN_ITEM, MARK_DUET_SEEN, MOVE_PLAN_ITEM, REMOVE_PLAN_ITEM, SEND_DUET_MESSAGE, SET_DUET_PAUSED, SET_PLAN_ITEM_STATE, START_DUET } from '../graphql/mutations';
 import { DuetProgressPanel } from '../duet/DuetProgressPanel';
-import { DuetScoreStrip } from '../duet/DuetScoreStrip';
 import { DuetRetroCard } from '../duet/DuetRetroCard';
 import { DuetSettingsDialog } from '../duet/DuetSettingsDialog';
-import { PLAN_FILTERS, actionTarget, TIMELINE_SHOWN, filterPlan, firstUnseenId, matchesFilter, moveTarget, openCount, reorder, workableLine, type DuetAction, type DuetAgentInfo, type DuetCapacity as DuetCapacityData, type DuetClaim, type DuetDraft as DuetDraftData, type DuetDigestBucket, type DuetFeedItem, type DuetHealth, type DuetMessage, type DuetPlan, type DuetProgress, type DuetRisk as DuetRiskData, type DuetQaControl as DuetQaControlData, type DuetRetro, type DuetScoreDay, type DuetStatus, type MessageAction, type PlanFilter, type PlanItem } from '../duet/types';
+import { PLAN_FILTERS, actionTarget, TIMELINE_SHOWN, filterPlan, firstUnseenId, matchesFilter, moveTarget, openCount, reorder, workableLine, type DuetAction, type DuetAgentInfo, type DuetCapacity as DuetCapacityData, type DuetClaim, type DuetDraft as DuetDraftData, type DuetDigestBucket, type DuetFeedItem, type DuetHealth, type DuetMessage, type DuetPlan, type DuetProgress, type DuetRisk as DuetRiskData, type DuetQaControl as DuetQaControlData, type DuetRetro, type DuetStatus, type MessageAction, type PlanFilter, type PlanItem } from '../duet/types';
 
 const POLL_MS = 5000;
 const SLOW_POLL_MS = 30000;
@@ -140,7 +139,6 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
   const { data: actionData, loading: actionsLoading, error: actionsError, refetch: refetchActions } = useQuery<{ duetActions: DuetAction[] }>(GET_DUET_ACTIONS, poll);
   const { data: agentData, refetch: refetchAgent } = useQuery<{ duetAgent: DuetAgentInfo }>(GET_DUET_AGENT, { ...CACHED_QUERY_OPTIONS, skip: false });
   const { data: progressData } = useQuery<{ duetProgress: DuetProgress | null; duetHealth: DuetHealth | null }>(GET_DUET_PROGRESS, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? SLOW_POLL_MS : 0 });
-  const { data: scoreData } = useQuery<{ duetScore: DuetScoreDay[] }>(GET_DUET_SCORE, { ...CACHED_QUERY_OPTIONS, variables: { days: 7 }, pollInterval: visible ? SLOW_POLL_MS * 4 : 0 });
   const { data: claimData } = useQuery<{ duetClaims: DuetClaim[] }>(GET_DUET_CLAIMS, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? SLOW_POLL_MS : 0 });
   const { data: digestData } = useQuery<{ duetDigest: DuetDigestBucket[] }>(GET_DUET_DIGEST, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? SLOW_POLL_MS : 0 });
   const { data: feedData } = useQuery<{ duetFeed: DuetFeedItem[] }>(GET_DUET_FEED, { ...CACHED_QUERY_OPTIONS, variables: { limit: 20 }, pollInterval: visible ? SLOW_POLL_MS : 0 });
@@ -299,8 +297,6 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
         </div>
       </header>
 
-      <DuetScoreStrip days={scoreData?.duetScore ?? []} />
-
       {problems.length > 0 && (
         <div className="mb-4 flex-none rounded-md border border-status-conflict/40 bg-status-conflict-bg px-4 py-3 text-sm text-status-conflict" role="alert">
           <p className="flex items-center gap-2 font-semibold"><AlertTriangle size={15} aria-hidden="true" />Duet cannot work properly right now</p>
@@ -360,7 +356,7 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
           </div>
         </article>
 
-        <div className={cn('grid min-w-0 gap-5 min-[1101px]:h-full min-[1101px]:min-h-0', progressData?.duetProgress ? 'min-[1101px]:grid-rows-[auto_minmax(0,55fr)_minmax(0,45fr)_auto_auto]' : 'min-[1101px]:grid-rows-[minmax(0,55fr)_minmax(0,45fr)_auto_auto]')}>
+        <div className={cn('grid min-w-0 gap-5 min-[1101px]:h-full min-[1101px]:min-h-0 min-[1101px]:overflow-y-auto min-[1101px]:overscroll-contain', progressData?.duetProgress ? 'min-[1101px]:grid-rows-[auto_minmax(320px,55fr)_minmax(260px,45fr)_auto_auto]' : 'min-[1101px]:grid-rows-[minmax(320px,55fr)_minmax(260px,45fr)_auto_auto]')}>
           <DuetProgressPanel progress={progressData?.duetProgress ?? null} collapsible className="m-0" />
           <Section
             label="Next up"
