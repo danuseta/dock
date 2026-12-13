@@ -103,6 +103,17 @@ describe('dock-duet-mcp stdio server', () => {
     assert.ok(seen.every((item) => item.auth === 'Bearer tok'));
   });
 
+  it('reaches the duet-mcp route when DOCK_INGEST_URL names another ingest endpoint', async () => {
+    const seen: string[] = [];
+    const fake = (async (url: string) => {
+      seen.push(url);
+      return new Response(JSON.stringify({ tools: [] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    await httpBackend('http://127.0.0.1:4100/ingest/orchestrator', 'tok', fake).tools();
+    await httpBackend('https://dock.local/base/ingest/orchestrator/', 'tok', fake).tools();
+    assert.deepEqual(seen, ['http://127.0.0.1:4100/ingest/duet-mcp/tools', 'https://dock.local/base/ingest/duet-mcp/tools']);
+  });
+
   it('mounts behind the ingest token', () => {
     const router = createDuetMcpRouter({ authenticateMachine: async () => null } as any, undefined, setup().mcp);
     assert.ok(router);
