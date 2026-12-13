@@ -66,6 +66,31 @@ describe('Duet read-only guard', () => {
     await assert.rejects(() => t.chat.ask({ sessionId: 'duet', kind: 'plan' }, 'dock'), /read-only/);
   });
 
+  it('answers a Duet permission request for its own MCP tool and refuses every other one', async () => {
+    const calls: string[] = [];
+    const chat: DuetGuardChat = {
+      activity: async () => null,
+      delta: async () => null,
+      ask: async () => { calls.push('ask'); return { id: 7, closed: false }; },
+      stopTurn: async () => null,
+    };
+    guardDuetChat(chat, {
+      title: async () => 'Duet-Danu-20261213',
+      refused: async (_id, what) => { calls.push(`refused:${what}`); },
+      refuseAsk: () => new Error('Duet sessions are read-only'),
+      allowAsk: async (id, ask) => { calls.push(`allow:${id}:${ask}`); },
+    });
+    assert.deepEqual(await chat.ask({ sessionId: 'duet', kind: 'permission', body: { tool: 'mcp__dock-duet__dock_qa_run' } }, 'dock'), { id: 7, closed: false });
+    await chat.ask({ sessionId: 'duet', kind: 'permission', body: JSON.stringify({ tool: 'mcp__dock-duet__dock_pr' }) }, 'dock');
+    assert.deepEqual(calls, ['ask', 'allow:duet:7', 'ask', 'allow:duet:7']);
+    calls.length = 0;
+    for (const tool of ['Bash', 'mcp__atlassian__editJiraIssue', 'mcp__dock-duet__dock_unknown', 'mcp__dock-duet2__dock_pr']) {
+      await assert.rejects(() => chat.ask({ sessionId: 'duet', kind: 'permission', body: { tool } }, 'dock'), /read-only/);
+    }
+    await assert.rejects(() => chat.ask({ sessionId: 'duet', kind: 'plan', body: { tool: 'mcp__dock-duet__dock_pr' } }, 'dock'), /read-only/);
+    assert.equal(calls.filter((call) => call.startsWith('allow') || call === 'ask').length, 0);
+  });
+
   it('refuses every permission or plan request of a Duet session', async () => {
     const t = setup();
     await assert.rejects(() => t.chat.ask({ sessionId: 'duet', kind: 'permission' }, 'dock'), /read-only/);
