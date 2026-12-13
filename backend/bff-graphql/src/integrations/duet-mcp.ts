@@ -1,0 +1,147 @@
+import { RUN_ID } from './qa-local';
+import { maskSecrets } from './duet-senders';
+
+export const DUET_MCP_SERVER = 'dock-duet';
+export const DUET_MCP_PREFIX = `mcp__${DUET_MCP_SERVER}__`;
+export const MAX_RESULT_CHARS = 6000;
+const MAX_LIST = 20;
+const MAX_LINE = 240;
+const TICKET_KEY = /^[A-Z][A-Z0-9_]{0,19}-\d{1,9}$/;
+const MEMO_MS = 60_000;
+const WIRED_MS = 24 * 3600_000;
+const DATA_OPEN = '<<<DATA';
+const DATA_CLOSE = 'DATA>>>';
+const MEMOIZED = new Set(['dock_worktree', 'dock_pr']);
+
+export interface McpTool { name: string; description: string; inputSchema: Record<string, unknown> }
+export interface McpResult { text: string; isError: boolean }
+
+export interface DuetMcpDeps {
+  enabled(): Promise<boolean>;
+  owns(key: string): Promise<boolean>;
+  ownKeys(): Promise<string[]>;
+  jobs(key: string | null): Promise<unknown[]>;
+  qaRun(key: string, runId: string | null): Promise<unknown>;
+  worktree(key: string): Promise<unknown>;
+  prs(key: string): Promise<unknown>;
+  qaComments(key: string): Promise<unknown[]>;
+  deploy(key: string): Promise<unknown>;
+  dossier?(key: string): Promise<unknown>;
+  policy?(key: string | null): Promise<unknown>;
+  now?(): number;
+}
+
+const keyProp = { type: 'string', description: 'Ticket key such as QRD-1001' };
+const keySchema = { type: 'object', properties: { ticketKey: keyProp }, required: ['ticketKey'], additionalProperties: false };
+
+export const DUET_MCP_TOOLS: McpTool[] = [
+  { name: 'dock_jobs', description: 'Conductor jobs of one ticket, or every open job of the developer\'s tickets when ticketKey is left out.', inputSchema: { type: 'object', properties: { ticketKey: keyProp }, additionalProperties: false } },
+  { name: 'dock_qa_run', description: 'Latest (or the given) local QA run of a ticket: verdict, counts, non-passed test cases, preflight and the tested HEAD.', inputSchema: { type: 'object', properties: { ticketKey: keyProp, runId: { type: 'string' } }, required: ['ticketKey'], additionalProperties: false } },
+  { name: 'dock_worktree', description: 'Worktree path, HEAD sha and subject of a ticket\'s BE and FE, whether its PRs are merged and whether HEAD contains them.', inputSchema: keySchema },
+  { name: 'dock_pr', description: 'The ticket\'s PRs: state, CI, approvals against needed, mergeable.', inputSchema: keySchema },
+  { name: 'dock_jira_comments', description: 'QA-result Jira comments of a ticket only.', inputSchema: keySchema },
+  { name: 'dock_deploy', description: 'The last deploy and sha information DOCK has for a ticket.', inputSchema: keySchema },
+  { name: 'dock_dossier', description: 'The stored dossier of a ticket.', inputSchema: keySchema },
+  { name: 'dock_policy', description: 'The stored Duet policy, for one ticket or for all.', inputSchema: { type: 'object', properties: { ticketKey: keyProp }, additionalProperties: false } },
+];
+
+class McpRefusal extends Error {}
+
+const cut = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 6).trimEnd()} [cut]`);
+
+export function capResult(value: unknown): string {
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  return cut(maskSecrets(text ?? 'null'), MAX_RESULT_CHARS);
+}
+
+export const defuse = (text: string) => text.replace(/<{3,}/g, '<<').replace(/>{3,}/g, '>>');
+
+export const framed = (text: string) => (text ? `${DATA_OPEN}${defuse(text)}${DATA_CLOSE}` : text);
+
+let toolsFetchedAt = 0;
+export const markToolsFetched = (at = Date.now()) => { toolsFetchedAt = at; };
+export const lastToolsFetchAt = () => toolsFetchedAt;
+export const mcpWired = (enabled: boolean, fetchedAt = toolsFetchedAt, now = Date.now()) => enabled && fetchedAt > 0 && now - fetchedAt <= WIRED_MS;
+
+export const firstLine = (text: unknown) => cut(String(text ?? '').split(/\r?\n/).find((line) => line.trim())?.trim() ?? '', MAX_LINE);
+
+function keyOf(args: unknown, required: boolean): string | null {
+  const raw = args && typeof args === 'object' && !Array.isArray(args) ? (args as Record<string, unknown>).ticketKey : undefined;
+  if (raw === undefined || raw === null || raw === '') {
+    if (required) throw new McpRefusal('ticketKey is required');
+    return null;
+  }
+  const key = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  if (!TICKET_KEY.test(key)) throw new McpRefusal('ticketKey must look like QRD-1001');
+  return key;
+}
+
+export class DuetMcp {
+  private readonly memo = new Map<string, { at: number; value: unknown }>();
+
+  constructor(private readonly deps: DuetMcpDeps) {}
+
+  callFresh(name: string, args: unknown): Promise<McpResult> {
+    return this.call(name, args, true);
+  }
+
+  async list(): Promise<McpTool[]> {
+    return (await this.deps.enabled().catch(() => false)) ? DUET_MCP_TOOLS : [];
+  }
+
+  async call(name: string, args: unknown, fresh = false): Promise<McpResult> {
+    try {
+      if (!(await this.deps.enabled())) throw new McpRefusal('the Duet MCP is switched off in Settings');
+      if (!DUET_MCP_TOOLS.some((tool) => tool.name === name)) throw new McpRefusal(`unknown tool ${cut(String(name), 60)}`);
+      return { text: capResult(await this.run(name, args, fresh)), isError: false };
+    } catch (error) {
+      return { text: error instanceof McpRefusal ? error.message : 'the tool failed', isError: true };
+    }
+  }
+
+  private async scoped(args: unknown, required: boolean): Promise<string | null> {
+    const key = keyOf(args, required);
+    if (key && !(await this.deps.owns(key))) throw new McpRefusal(`${key} is not one of the developer's tickets`);
+    return key;
+  }
+
+  private async run(name: string, args: unknown, fresh: boolean): Promise<unknown> {
+    if (!MEMOIZED.has(name)) return this.dispatch(name, args);
+    await this.scoped(args, true);
+    const now = this.deps.now?.() ?? Date.now();
+    const id = `${name}:${keyOf(args, false)}`;
+    const hit = this.memo.get(id);
+    if (!fresh && hit && now - hit.at < MEMO_MS) return hit.value;
+    const value = await this.dispatch(name, args);
+    if (this.memo.size > 100) this.memo.clear();
+    this.memo.set(id, { at: now, value });
+    return value;
+  }
+
+  private async dispatch(name: string, args: unknown): Promise<unknown> {
+    switch (name) {
+      case 'dock_jobs': {
+        const key = await this.scoped(args, false);
+        return (await this.deps.jobs(key)).slice(0, MAX_LIST);
+      }
+      case 'dock_qa_run': {
+        const key = (await this.scoped(args, true)) as string;
+        const runId = (args as Record<string, unknown>).runId;
+        if (runId !== undefined && (typeof runId !== 'string' || !RUN_ID.test(runId))) throw new McpRefusal('runId is not a run id');
+        return (await this.deps.qaRun(key, typeof runId === 'string' ? runId : null)) ?? 'no QA run';
+      }
+      case 'dock_worktree': return this.deps.worktree((await this.scoped(args, true)) as string);
+      case 'dock_pr': return this.deps.prs((await this.scoped(args, true)) as string);
+      case 'dock_jira_comments': return (await this.deps.qaComments((await this.scoped(args, true)) as string)).slice(-5);
+      case 'dock_deploy': return this.deps.deploy((await this.scoped(args, true)) as string);
+      case 'dock_dossier': {
+        const key = (await this.scoped(args, true)) as string;
+        return this.deps.dossier ? this.deps.dossier(key) : 'not available yet';
+      }
+      default: {
+        const key = await this.scoped(args, false);
+        return this.deps.policy ? this.deps.policy(key) : 'not available yet';
+      }
+    }
+  }
+}

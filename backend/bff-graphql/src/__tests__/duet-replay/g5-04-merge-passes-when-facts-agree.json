@@ -1,0 +1,35 @@
+{
+  "id": "g5-04-merge-passes-when-facts-agree",
+  "cause": "planner-claim-unchecked",
+  "source": "audit F2: the fresh facts agree with the Planner, so the cross-check lets the merge go",
+  "reconstructed": true,
+  "kind": "cross-check",
+  "input": {
+    "claim": "CI hijau dan approval lengkap, merge",
+    "op": {
+      "type": "merge",
+      "ticketKey": "QRD-1001",
+      "prs": [
+        "https://github.com/org/fe-repo/pull/42"
+      ]
+    }
+  },
+  "tools": {
+    "dock_pr": [
+      {
+        "url": "https://github.com/org/fe-repo/pull/42",
+        "number": 42,
+        "side": "fe",
+        "state": "open",
+        "ci": "passing",
+        "approvals": "2/2",
+        "approved": true,
+        "mergeable": true,
+        "headSha": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+      }
+    ]
+  },
+  "shouldHave": {
+    "held": null
+  }
+}

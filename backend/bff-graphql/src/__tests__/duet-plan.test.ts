@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { applyPlanOps, buggedTickets, buildOrder, classifyRevision, findContract, lateWaits, mergeOrder, moveItem, moveUp, openBlockers, progressOf, ticketOrEpicContract, wibDay, workableToday, type BoardTicket, type PlanRow } from '../integrations/duet-plan';
+import { applyPlanOps, approvalsLine, bugLine, buggedTickets, isQaResultComment, staleRun, buildOrder, classifyRevision, findContract, lateWaits, mergeOrder, moveItem, moveUp, openBlockers, progressOf, ticketOrEpicContract, wibDay, workableToday, type BoardTicket, type PlanRow } from '../integrations/duet-plan';
 
 const row = (id: string, position: number, locked = false, ticketKey: string | null = null): PlanRow => ({
   id, position, kind: 'Fix', ticketKey, title: `item ${id}`, why: '', after: null, weight: 'heavy', state: 'queued', locked,
@@ -196,5 +196,86 @@ describe('duet plan', () => {
     assert.equal(classifyRevision({ comment: 'Hasil QA QRD-1: REVISION, server UAT 502' }).cause, 'environment');
     assert.equal(classifyRevision({}).cause, 'unknown');
     assert.match(classifyRevision(run([{ id: 'TC032', state: 'failed', ac: [], note: null }], 1)).evidence, /TC032 tests no AC of the ticket \(AC-1\.\.AC-7\)/);
+  });
+
+  it('triage reads the runner error, browser connection errors and a stale run as not a code bug', () => {
+    const run = (note: string) => ({ run: { runId: 'r1', failed: 1, blocked: 0, tcs: [{ id: 'TC001', state: 'failed', ac: [1], note }] }, acCount: 7 });
+    assert.equal(classifyRevision(run('page.goto: net::ERR_CONNECTION_REFUSED at http://localhost:5173')).cause, 'environment');
+    assert.equal(classifyRevision(run('vite dev server exited before the test')).cause, 'environment');
+    const withError = classifyRevision({ ...run('Copy missing'), error: 'browser executor crashed' });
+    assert.equal(withError.cause, 'environment');
+    assert.match(withError.evidence, /browser executor crashed/);
+    const stale = classifyRevision({ ...run('Copy missing'), stale: 'tested FE 304e0b5 lacks #1349' });
+    assert.equal(stale.cause, 'stale');
+    assert.match(stale.evidence, /rerun QA on current develop/);
+  });
+
+  it('triage reads the run log, the commit gap, the touch map and flaky TCs, and returns its reasons', () => {
+    const failed = (id = 'TC001') => ({ run: { runId: 'r1', failed: 1, blocked: 0, tcs: [{ id, state: 'failed', ac: [1], note: 'Copy missing' }] }, acCount: 7 });
+    const fromLog = classifyRevision({ ...failed(), logSignals: ['playwright.log: connect ECONNREFUSED 127.0.0.1:5300'] });
+    assert.equal(fromLog.cause, 'environment');
+    assert.match(fromLog.evidence, /log shows playwright\.log/);
+    assert.ok(fromLog.reasons!.length >= 1);
+    const fromGap = classifyRevision({ ...failed(), logSignals: [], stale: 'tested FE 304e0b5 lacks #1349' });
+    assert.equal(fromGap.cause, 'stale');
+    assert.deepEqual(fromGap.reasons, ['tested FE 304e0b5 lacks #1349', 'the run did not test the latest merge']);
+    const fromTouch = classifyRevision({ ...failed(), logSignals: [], touch: { files: 5, hits: { TC001: 0 } } });
+    assert.equal(fromTouch.cause, 'spec-wrong');
+    assert.match(fromTouch.evidence, /TC001 touch none of the 5 files/);
+    assert.equal(classifyRevision({ ...failed(), logSignals: [], touch: { files: 4, hits: { TC001: 0 } } }).cause, 'code-bug', 'fewer than 5 changed files never means a wrong spec');
+    const code = classifyRevision({ ...failed(), logSignals: [], touch: { files: 5, hits: { TC001: 3 } }, flaky: ['TC009'] });
+    assert.equal(code.cause, 'code-bug');
+    assert.deepEqual(code.reasons, ['1 failed TC maps to AC of the ticket', 'a failed TC touches a changed file', 'no infrastructure line in the run log', 'no failed TC is flaky']);
+    assert.equal(classifyRevision({ ...failed(), touch: { files: 0, hits: {} } }).reasons!.length, 1);
+  });
+
+  it('the code-bug reasons say when some failed TCs are flaky', () => {
+    const tc = (id: string) => ({ id, state: 'failed', ac: [1], note: 'Copy missing' });
+    const mixed = classifyRevision({ run: { runId: 'r1', failed: 2, blocked: 0, tcs: [tc('TC001'), tc('TC002')] }, acCount: 7, flaky: ['TC001'] });
+    assert.equal(mixed.cause, 'code-bug');
+    assert.ok(mixed.reasons!.includes('not every failed TC is flaky (TC001 is)'));
+    assert.ok(!mixed.reasons!.includes('no failed TC is flaky'));
+  });
+
+  it('a failed TC that is flaky is quarantined, not a code bug; a mixed failure still is one', () => {
+    const tc = (id: string) => ({ id, state: 'failed', ac: [1], note: 'Copy missing' });
+    const run = (ids: string[]) => ({ run: { runId: 'r1', failed: ids.length, blocked: 0, tcs: ids.map(tc) }, acCount: 7 });
+    const quarantined = classifyRevision({ ...run(['TC001', 'TC002']), flaky: ['TC001', 'TC002'] });
+    assert.equal(quarantined.cause, 'environment');
+    assert.match(quarantined.evidence, /flaky, quarantined: TC001, TC002/);
+    assert.equal(classifyRevision({ ...run(['TC001', 'TC002']), flaky: ['TC001'] }).cause, 'code-bug');
+    assert.equal(classifyRevision({ ...run(['TC001']) }).cause, 'code-bug', 'quarantine off passes no flaky list');
+  });
+
+  it('a partial run is no REVISION bug, like a smoke run', () => {
+    const qa = { 'QRD-2': { runId: '20261203T091000Z', verdict: 'REVISION', state: 'done', smoke: false, failed: 2, partial: true }, 'QRD-3': { runId: '20261203T091100Z', verdict: 'REVISION', state: 'done', smoke: false, failed: 1, partial: false } };
+    assert.deepEqual(buggedTickets([], qa).map((bug) => bug.key), ['QRD-3']);
+  });
+
+  it('a run started before the latest merge is stale; one after it is not', () => {
+    const merge = new Date('2026-12-02T05:00:00.000Z');
+    assert.match(staleRun({ runId: 'r1', startedAt: '2026-12-02T04:00:00.000Z' }, 'QRD-1001', merge, null)!, /started before the latest merge/);
+    assert.equal(staleRun({ runId: 'r2', startedAt: '2026-12-02T06:00:00.000Z' }, 'QRD-1001', merge, null), null);
+    assert.equal(staleRun({ runId: 'r2', startedAt: '2026-12-02T06:00:00.000Z' }, 'QRD-1001', merge, 'tested BE abc lacks #7'), 'tested BE abc lacks #7');
+  });
+
+  it('a comment written by the owner, or not starting like a QA result, is not a QA finding', () => {
+    const text = 'Hasil QA QRD-1001: REVISION, QRD-1001-TC001 [Failed] tombol hilang';
+    assert.equal(isQaResultComment({ text, authorId: 'qa-bot' }, 'owner'), true);
+    assert.equal(isQaResultComment({ text, authorId: 'owner' }, 'owner'), false);
+    assert.equal(isQaResultComment({ text: `Laptop: earlier QA said\n${text}`, authorId: 'qa-bot' }, 'owner'), false);
+    assert.equal(isQaResultComment({ text, authorId: 'owner' }, null), true);
+    assert.equal(isQaResultComment({ text: `@QA ${text}`, authorId: 'qa-bot' }, 'owner'), true);
+    assert.equal(isQaResultComment({ text: `🔴 ${text}`, authorId: 'qa-bot' }, 'owner'), true);
+    assert.equal(isQaResultComment({ text: `Owner note: ${text}`, authorId: 'qa-bot' }, 'owner'), false);
+    assert.equal(classifyRevision({ comment: `Laptop: earlier QA said ${text}` }).cause, 'unknown');
+  });
+
+  it('a bug line carries its triage and the QA comment path; approvals read BE 1/2, FE 2/2', () => {
+    const bug = { key: 'QRD-1001', why: 'QA comment on Jira', kind: 'Fix UAT' as const, signal: 'qa-comment:9' };
+    const line = bugLine(bug, { cause: 'environment', evidence: 'net::ERR_CONNECTION_REFUSED' }, '/tmp/duet-qa/QRD-1001.txt');
+    assert.equal(line, 'QRD-1001: QA comment on Jira; triage: environment (net::ERR_CONNECTION_REFUSED); QA comment text: /tmp/duet-qa/QRD-1001.txt');
+    assert.equal(bugLine(bug, null, null), 'QRD-1001: QA comment on Jira');
+    assert.equal(approvalsLine([{ side: 'be', number: 1, have: 1, needed: 2 }, { side: 'fe', number: 2, have: 2, needed: 2 }]), 'BE 1/2, FE 2/2');
   });
 });

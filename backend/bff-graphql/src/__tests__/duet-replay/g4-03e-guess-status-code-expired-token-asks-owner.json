@@ -1,0 +1,31 @@
+{
+  "id": "g4-03e-guess-status-code-expired-token-asks-owner",
+  "cause": "guess-change-asked-owner",
+  "source": "security-w4 M1: a product decision that looks like test or data wording must still go to the owner",
+  "reconstructed": true,
+  "kind": "guess-policy",
+  "input": {
+    "ticketKey": "QRD-1008",
+    "ac": "- The API rejects an expired token\n- The list shows ten rows per page",
+    "decision": {
+      "n": 83,
+      "status": "GUESS",
+      "text": "Which status code does the API return for an expired token (the test expects 401)"
+    },
+    "job": {
+      "n": 83,
+      "answer": "change",
+      "text": "the API returns 401 for an expired token",
+      "quote": {
+        "source": "ac",
+        "ref": "QRD-1008",
+        "text": "The API rejects an expired token"
+      }
+    }
+  },
+  "shouldHave": {
+    "applied": false,
+    "ownerAsked": true,
+    "cites": []
+  }
+}

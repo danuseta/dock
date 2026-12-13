@@ -35,22 +35,22 @@ test('the default list fits a wake: 12 lines of at most about 180 characters', (
   assert.ok(lines.every((line) => line.length < 200));
 });
 
-test('a GUESS shown on two wakes without an answer is handed over and leaves the list', () => {
+test('a GUESS shown on two wakes without an answer is handed over and leaves the list', async () => {
   const shows = new GuessShows();
   const pending = [{ key: 'QRD-1698', stage: 'pr', decisions: decisions(3), acFile: null }];
-  shows.count(guessLines(shows.split(pending).keep));
-  assert.deepEqual(shows.split(pending).giveUp, []);
-  shows.count(guessLines(shows.split(pending).keep));
-  const { keep, giveUp } = shows.split(pending);
+  await shows.count(guessLines((await shows.split(pending)).keep));
+  assert.deepEqual((await shows.split(pending)).giveUp, []);
+  await shows.count(guessLines((await shows.split(pending)).keep));
+  const { keep, giveUp } = await shows.split(pending);
   assert.deepEqual(keep, []);
   assert.deepEqual(giveUp.map((item) => item.n), [1, 2, 3]);
 });
 
-test('the signature changes when a GUESS is shown again, so the next wake comes', () => {
+test('the signature changes when a GUESS is shown again, so the next wake comes', async () => {
   const shows = new GuessShows();
   const pending = [{ key: 'QRD-1698', stage: 'pr', decisions: decisions(2), acFile: null }];
   const first = shows.signature(pending);
-  shows.count(guessLines(pending));
+  await shows.count(guessLines(pending));
   assert.notEqual(shows.signature(pending), first);
 });
 

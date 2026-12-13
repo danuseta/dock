@@ -54,11 +54,27 @@ describe('DuetSources', () => {
     assert.deepEqual([...t.cache.keys()], ['jira-status']);
   });
 
+  it('marks a finished turn with asks from the last assistant text', async () => {
+    for (const [text, asks] of [['All done.', false], ['Can you confirm the scope?', true], ['I am blocked on the key', true], [null, true]] as const) {
+      const t = setup({ lastAssistantText: async () => text });
+      await t.sources.turnEnded({ sessionId: 's', ticketKey: 'QRD-1', failed: false });
+      assert.equal((t.emitted[0].payload as { asks: boolean }).asks, asks, String(text));
+    }
+  });
+
   it('labels PRs BE/FE through the Conductor\'s prSide', async () => {
     const t = setup({ signals: async () => ({ 'https://github.com/o/ms-admin-cf-backend/pull/5': { checks: 'failing', reviewDecision: 'none' } }) });
     t.cache.set('github', { 'https://github.com/o/ms-admin-cf-backend/pull/5': { status: 'open', checks: 'passing', review: null } });
     await t.sources.githubTick();
     assert.equal(t.emitted[0]?.summary, 'CI red on BE #5');
+  });
+
+  it('the approved event carries the approval count', async () => {
+    const url = 'https://github.com/o/ms-admin-cf-backend/pull/5';
+    const t = setup({ signals: async () => ({ [url]: { checks: 'passing', reviewDecision: 'approved', approvals: ['ann'], needed: 2 } }) });
+    t.cache.set('github', { [url]: { status: 'open', checks: 'passing', review: 'none' } });
+    await t.sources.githubTick();
+    assert.equal(t.emitted.find((event) => event.kind === 'github.approved')?.summary, 'BE #5 of QRD-1 approved (1/2 approvals)');
   });
 
   it('skips Discord messages Duet posted itself', async () => {

@@ -1,0 +1,28 @@
+{
+  "id": "env-12-spec-wrong-outside-ac",
+  "cause": "environment",
+  "kind": "triage",
+  "source": "audit incident #7: a TC that tests no AC of the ticket is a spec fix, not a code fix",
+  "reconstructed": true,
+  "input": {
+    "run": {
+      "runId": "20261212T085051Z",
+      "failed": 1,
+      "blocked": 0,
+      "tcs": [
+        {
+          "id": "TC009",
+          "state": "failed",
+          "ac": [
+            9
+          ],
+          "note": "x"
+        }
+      ]
+    },
+    "acCount": 4
+  },
+  "shouldHave": {
+    "cause": "spec-wrong"
+  }
+}

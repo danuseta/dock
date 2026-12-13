@@ -2196,7 +2196,7 @@ export const GET_DUET_AGENT = gql`
       gates { name detail }
       authority { may gate }
       instances { developer state detail }
-      settings { model effort pushNotify discordDm discordUserId mergeDocsSync handsOff }
+      settings { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake flakyQuarantine qaAutoHeal duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap stopOps clearQaLabels qaPriority shellOps limitResume quotaPlanner autoGuess escalation needYouQuota digestHours ownerOverride claimCritic delegationCheck schedule riskRadar workspaceOffAt teamNudge uatLiaison uatLiaisonReply roleSplit plannerModel crossCheck dryRun undo proposeFix retro handsOff }
       limits { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
       health { ok problems }
     }
@@ -2210,6 +2210,103 @@ export const GET_DUET_PROGRESS = gql`
       tickets { key title status bucket next waitsOn }
     }
     duetHealth { ok problems }
+  }
+`;
+
+export const GET_DUET_SCORE = gql`
+  query GetDuetScore($days: Int) {
+    duetScore(days: $days) {
+      date judgeGrade needYou claimsCorrected laptopInterventions qaUtilisation quotaUsed
+      leadTimes { state hours count }
+    }
+  }
+`;
+
+export const GET_DUET_PIPELINE = gql`
+  query GetDuetPipeline {
+    duetPipeline { key title state since reason deploy { deployed sha summary } }
+  }
+`;
+
+export const GET_DUET_CAPACITY = gql`
+  query GetDuetCapacity {
+    duetCapacity { enabled offAt now slots { key startAt endAt running } rows { key state etaAt minutes position warnings } }
+  }
+`;
+
+export const GET_DUET_RISK = gql`
+  query GetDuetRisk {
+    duetRisk { enabled total done byStatus { status count } atRisk { key level reasons } }
+  }
+`;
+
+export const GET_DUET_DRAFTS = gql`
+  query GetDuetDrafts {
+    duetDrafts { id kind ticketKey channel text evidence context at state result }
+  }
+`;
+
+export const GET_DUET_DOSSIER = gql`
+  query GetDuetDossier($key: String!) {
+    duetDossier(key: $key) {
+      ticketKey qaRunId qaVerdict testedHeadBe testedHeadFe
+      triage { cause evidence at }
+      decisions { text at }
+      attempts { what at result }
+    }
+  }
+`;
+
+export const GET_DUET_CLAIMS = gql`
+  query GetDuetClaims($key: String) {
+    duetClaims(key: $key) { id ticketKey text evidenceRef verified critic at }
+  }
+`;
+
+export const GET_DUET_QA_CONTROL = gql`
+  query GetDuetQaControl {
+    duetQaControl {
+      active { key runId done total startedAt }
+      queue { jobId key state position first holdReason }
+      preflight { key runId ok at checks { id state detail } }
+      heals { key tc service at ok }
+      quarantined { key tcs }
+      flakyQuarantine
+    }
+  }
+`;
+
+export const GET_DUET_POLICIES = gql`
+  query GetDuetPolicies {
+    duetPolicies { id scope text priority expiresAt source enabled seeded informational }
+  }
+`;
+
+export const GET_DUET_OVERRIDE_PREVIEW = gql`
+  query GetDuetOverridePreview($key: String!, $prNumber: Int!) {
+    duetOverridePreview(key: $key, prNumber: $prNumber) { headSha title }
+  }
+`;
+
+export const GET_DUET_DIGEST = gql`
+  query GetDuetDigest {
+    duetDigest { from to items { id at text ticketKey } }
+  }
+`;
+
+export const GET_DUET_RETRO = gql`
+  query GetDuetRetro($weekStart: String) {
+    duetRetro(weekStart: $weekStart) {
+      weekStart holdReasons { reason count } changes
+      current { from to needYou claimsCorrected ownerMessages qaUtilisation judgeGrade turns held failed undone }
+      previous { from to needYou claimsCorrected ownerMessages qaUtilisation judgeGrade turns held failed undone }
+    }
+  }
+`;
+
+export const GET_DUET_FEED = gql`
+  query GetDuetFeed($limit: Int) {
+    duetFeed(limit: $limit) { id kind ticketKey result at undoable }
   }
 `;
 

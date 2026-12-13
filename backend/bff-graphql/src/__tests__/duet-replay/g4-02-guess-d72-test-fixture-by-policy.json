@@ -1,0 +1,34 @@
+{
+  "id": "g4-02-guess-d72-test-fixture-by-policy",
+  "cause": "guess-change-asked-owner",
+  "source": "audit #9: GUESS D-72 (a fixture row count quoted from the AC) went to the owner",
+  "reconstructed": true,
+  "kind": "guess-policy",
+  "input": {
+    "ticketKey": "QRD-1003",
+    "ac": "- Test data uses the shared QA account\n- The list shows ten rows per page",
+    "decision": {
+      "n": 72,
+      "status": "GUESS",
+      "text": "How many rows does e2e/fixtures/rows.json hold?"
+    },
+    "job": {
+      "n": 72,
+      "answer": "change",
+      "text": "the list shows ten rows in the fixture",
+      "quote": {
+        "source": "ac",
+        "ref": "QRD-1003",
+        "text": "The list shows ten rows per page"
+      }
+    }
+  },
+  "shouldHave": {
+    "applied": true,
+    "ownerAsked": false,
+    "cites": [
+      "A GUESS answer cites the AC",
+      "The list shows ten rows per page"
+    ]
+  }
+}

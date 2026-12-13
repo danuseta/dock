@@ -2,18 +2,19 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DuetBus, type StoredEvent } from '../integrations/duet-bus';
 import type { BoardTicket, BugTicket, PlanRow, RevisionEvidence } from '../integrations/duet-plan';
-import { DuetRunner, MAX_TURNS_PER_DAY, asksWorkOrder, nonCodeBlocks, type RunnerBoard, type RunnerCapacity, type RunnerJob, type RunnerQaRun } from '../integrations/duet-runner';
-import { DEFAULT_DUET_SETTINGS } from '../integrations/duet-settings';
+import { DuetRunner, MAX_TURNS_PER_DAY, STALE_MESSAGE_MS, asksWorkOrder, nonCodeBlocks, sessionBusy, type RunnerBoard, type RunnerCapacity, type RunnerJob, type RunnerQaRun } from '../integrations/duet-runner';
+import { DEFAULT_DUET_SETTINGS, type DuetSettings } from '../integrations/duet-settings';
 import type { DuetMessageRow, DuetSessionRow, RunnerStore } from '../integrations/duet-store';
-import type { UatReadyRow } from '../integrations/duet-uat-ready';
+import type { FinishedRun, UatReadyRow } from '../integrations/duet-uat-ready';
 import { DEFAULT_DUET_DAILY, type Agenda, type DuetDaily } from '../integrations/duet-agenda';
+import { MemoryTicketState, type TicketStateStore } from '../integrations/duet-dossier';
 import { decideStart, holdDecision, type StartDecision } from '../integrations/duet-start';
 
 const PR = 'https://github.com/o/ms-admin-cf-backend/pull/1568';
 const settle = async () => { for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 const block = (data: unknown) => `Done.\n\`\`\`duet\n${JSON.stringify(data)}\n\`\`\``;
 
-function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; qaAutoFix?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean; handsOff?: string[]; board?: () => RunnerBoard | null; capacity?: RunnerCapacity | null; pendingBuilds?: number; labels?: (key: string) => string[]; prBase?: (url: string) => string | null; evidence?: (bug: BugTicket) => RevisionEvidence | null; latestRun?: (key: string) => RunnerQaRun | null; health?: () => string[]; cancel?: (jobId: string) => boolean; jobSession?: (jobId: string) => string | null; daily?: DuetDaily; agenda?: (template: string) => Agenda; decisions?: Map<string, StartDecision> } = {}) {
+function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partial<DuetSessionRow> | null; plans?: Record<string, PlanRow[]>; enqueue?: (job: RunnerJob) => { state: string; reason: string | null }; uatFixFlow?: boolean; qaAutoFix?: boolean; sendFails?: boolean; uatReady?: () => UatReadyRow[]; docsSync?: () => string[] | null; mergeDocsSync?: boolean; handsOff?: string[]; board?: () => RunnerBoard | null; capacity?: RunnerCapacity | null; pendingBuilds?: number; openBuilds?: string[]; autoRfpAfterProof?: boolean; retryBrake?: boolean; finishedRuns?: (key: string, count: number) => FinishedRun[]; labels?: (key: string) => string[]; prBase?: (url: string) => string | null; evidence?: (bug: BugTicket) => RevisionEvidence | null; latestRun?: (key: string) => RunnerQaRun | null; health?: () => string[]; cancel?: (jobId: string) => boolean; prioritizeQa?: (key: string) => boolean; jobSession?: (jobId: string) => string | null; daily?: DuetDaily; agenda?: (template: string) => Agenda; decisions?: Map<string, StartDecision>; state?: TicketStateStore; settings?: Partial<DuetSettings>; openJobs?: () => Array<{ kind: string; ticketKey: string | null; state: string }>; deps?: Record<string, unknown> } = {}) {
   let clock = options.now ?? new Date('2026-12-03T02:00:00Z');
   let ids = 0;
   const sessions = new Map<string, DuetSessionRow>();
@@ -40,6 +41,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
       return row;
     },
     message: async (id) => messages.find((row) => row.id === id) ?? null,
+    countMessages: async (_dev, where) => messages.filter((row) => (!where.role || row.role === where.role) && (!where.level || row.level === where.level) && (!(where.at as { gte?: Date } | undefined)?.gte || row.at >= (where.at as { gte: Date }).gte)).length,
     resolveMessage: async (id, resolved) => Object.assign(messages.find((row) => row.id === id)!, { resolved }),
     claimMessage: async (id, resolved) => {
       const row = messages.find((item) => item.id === id);
@@ -75,7 +77,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
       hasEvent: async (dedupKey) => events.some((row) => row.dedupKey === dedupKey),
     },
     developer: () => 'Danu',
-    myKeys: async () => new Set(['QRD-1647', 'QRD-1653']),
+    myKeys: async () => new Set(['QRD-1647', 'QRD-1653', 'QRD-1047']),
     myDiscordIds: async () => [],
     now: () => clock,
   });
@@ -93,7 +95,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
     now: () => clock,
     store,
     bus,
-    myKeys: async () => new Set(['QRD-1647', 'QRD-1653']),
+    myKeys: async () => new Set(['QRD-1647', 'QRD-1653', 'QRD-1047']),
     conductor: {
       enqueue: async (job) => {
         jobs.push(job);
@@ -101,12 +103,14 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
         return { ...out, jobId: `j${jobs.length}` };
       },
       limits: async () => ({ askBeforeMerge: options.askBeforeMerge ?? true }),
-      ...(options.capacity !== undefined ? { capacity: async () => options.capacity ?? null, pendingBuilds: async () => options.pendingBuilds ?? 0 } : {}),
+      ...(options.capacity !== undefined ? { capacity: async () => options.capacity ?? null, pendingBuilds: async () => options.pendingBuilds ?? 0, ...(options.openBuilds ? { openBuilds: async () => options.openBuilds! } : {}) } : {}),
+      ...(options.openJobs ? { openJobs: async () => options.openJobs!() } : {}),
       ...(options.cancel ? { cancel: async (jobId: string) => options.cancel!(jobId) } : {}),
+      ...(options.prioritizeQa ? { prioritizeQa: async (key: string) => options.prioritizeQa!(key) } : {}),
       ...(options.jobSession ? { jobSession: async (jobId: string) => options.jobSession!(jobId) } : {}),
     },
     conductorSummary: async () => 'Taking new work',
-    settings: async () => ({ ...DEFAULT_DUET_SETTINGS, mergeDocsSync: options.mergeDocsSync === true, handsOff: options.handsOff ?? [] }),
+    settings: async () => ({ ...DEFAULT_DUET_SETTINGS, ...options.settings, mergeDocsSync: options.mergeDocsSync === true, handsOff: options.handsOff ?? [], ...(options.autoRfpAfterProof === undefined ? {} : { autoRfpAfterProof: options.autoRfpAfterProof }), ...(options.retryBrake === undefined ? {} : { retryBrake: options.retryBrake }) }),
     memory: async () => [],
     facts: async (items) => ({ plan: items.map((item) => item.title), bugs: [] }),
     createSession: async (title, turn) => { created.push(`${title}:${turn.permissionMode}`); return { id: `chat-${created.length}` }; },
@@ -128,9 +132,12 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
     ...(options.prBase ? { prBase: async (url: string) => options.prBase!(url) } : {}),
     ...(options.evidence ? { triageEvidence: async (bug: BugTicket) => options.evidence!(bug) } : {}),
     ...(options.latestRun ? { latestRun: (key: string) => options.latestRun!(key) } : {}),
+    ...(options.finishedRuns ? { finishedRuns: (key: string, count: number) => options.finishedRuns!(key, count) } : {}),
     ...(options.health ? { health: async () => options.health!() } : {}),
     ...(options.daily ? { daily: async () => options.daily!, agenda: async (template: string) => options.agenda!(template), lastAgenda: async () => agendas.at(-1) ?? null, saveAgenda: async (agenda: Agenda) => { agendas.push(agenda); } } : {}),
     ...(options.decisions ? { startDecisions: async () => options.decisions!, decideStarts: async (rows: Array<{ key: string }>) => { decided.push(rows.map((row) => row.key)); return []; } } : {}),
+    ...(options.state ? { state: options.state } : {}),
+    ...(options.deps ?? {}),
     newId: () => `id${++ids}`,
     setTimer: () => null,
     clearTimer: () => undefined,
@@ -232,6 +239,8 @@ describe('DuetRunner', () => {
     assert.equal(await t.runner.wake(), true);
     assert.match(t.sent[0].text, /CI green on BE #1568 \(x2\)/);
     assert.doesNotMatch(t.sent[0].text, /teammate PR 999/);
+    t.replies['chat-x'] = block({});
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
     assert.equal(t.events.filter((event) => !event.forLead && !event.readAt).length, 0);
     assert.equal(await t.runner.wake(), false);
   });
@@ -792,6 +801,77 @@ describe('DuetRunner flow (lead)', () => {
     assert.equal(none.jobs.length, 0, 'no capacity reading: nothing starts');
   });
 
+  it('G0-1: a plan row removed today is not added again the same day', async () => {
+    const tickets = [ticket('QRD-3', 'To Do')];
+    const t = setup({ board: () => boardOf(tickets) });
+    await t.runner.ensureSession();
+    const rows = t.plans['2026-12-03'];
+    assert.equal(rows.filter((row) => row.ticketKey === 'QRD-3' && !row.removed).length, 1);
+    t.plans['2026-12-03'] = rows.map((row) => (row.ticketKey === 'QRD-3' ? { ...row, removed: true } : row));
+    await t.runner.ensureSession();
+    assert.equal(t.plans['2026-12-03'].filter((row) => row.ticketKey === 'QRD-3' && !row.removed).length, 0, 'stays removed');
+    assert.equal(t.plans['2026-12-03'].filter((row) => row.ticketKey === 'QRD-3').length, 1, 'no second row');
+  });
+
+  it('G0-1: repeated flows queue no build for a ticket whose last result was already held, or that has an open build job', async () => {
+    const tickets = [ticket('QRD-3', 'To Do'), ticket('QRD-5', 'To Do'), ticket('QRD-8', 'To Do')];
+    const t = setup({ board: () => boardOf(tickets), capacity: { total: 4, reviews: 0, heavyRunning: 0, free: 4, qaFree: true }, openBuilds: ['QRD-8'], enqueue: (job) => (job.ticketKey === 'QRD-3' ? { state: 'dropped', reason: 'build QRD-3 is already held' } : { state: 'queued', reason: null }) });
+    await t.runner.runFlow();
+    const first = t.jobs.length;
+    assert.deepEqual(t.jobs.map((job) => job.ticketKey).sort(), ['QRD-3', 'QRD-5'], 'the open build job is never queued again');
+    await t.runner.runFlow();
+    await t.runner.runFlow();
+    assert.equal(t.jobs.length, first, 'repeated flows enqueue nothing new');
+  });
+
+  it('G0-2: a LOLOS proof of an ESCALATED ticket comments, then moves it to Ready for Production unless the setting is off', async () => {
+    const board = () => boardOf([ticket('QRD-1647', 'UAT CHECK', { labels: ['QA-ESCALATED'] })]);
+    const proof: RunnerQaRun = { runId: '20261203T030000Z', state: 'done', verdict: 'LOLOS', passed: 14, failed: 0, blocked: 0, startedAt: '2026-12-03T03:00:00Z' };
+    for (const on of [true, false]) {
+      let latest: RunnerQaRun | null = null;
+      const t = setup({ board, latestRun: () => latest, autoRfpAfterProof: on });
+      await t.runner.runFlow();
+      latest = proof;
+      await t.runner.runFlow();
+      assert.deepEqual(t.jobs.slice(1).map((job) => [job.kind, job.payload?.target]), on ? [['jira-comment', undefined], ['status', 'Ready for Production']] : [['jira-comment', undefined]]);
+    }
+  });
+
+  it('G0-2: the LOLOS comment names the move only when it is made, and no move follows a comment that was not accepted', async () => {
+    const board = () => boardOf([ticket('QRD-1647', 'UAT CHECK', { labels: ['QA-ESCALATED'] })]);
+    const proof: RunnerQaRun = { runId: '20261203T030000Z', state: 'done', verdict: 'LOLOS', passed: 14, failed: 0, blocked: 0, startedAt: '2026-12-03T03:00:00Z' };
+    for (const on of [true, false]) {
+      let latest: RunnerQaRun | null = null;
+      const t = setup({ board, latestRun: () => latest, autoRfpAfterProof: on });
+      await t.runner.runFlow();
+      latest = proof;
+      await t.runner.runFlow();
+      const text = String(t.jobs.find((job) => job.kind === 'jira-comment')?.payload?.text);
+      assert.equal(/mohon dites ulang/.test(text), !on);
+      assert.equal(/lolos QA lokal setelah merge, dipindah ke Ready for Production/.test(text), on);
+    }
+    let latest: RunnerQaRun | null = null;
+    const refused = setup({ board, latestRun: () => latest, enqueue: (job) => (job.kind === 'jira-comment' ? { state: 'dropped', reason: 'daily cap' } : { state: 'queued', reason: null }) });
+    await refused.runner.runFlow();
+    latest = proof;
+    await refused.runner.runFlow();
+    assert.equal(refused.jobs.some((job) => job.kind === 'status'), false);
+  });
+
+  it('G0-3: an identical pair of finished runs on the same commit brakes the proof rerun once a day; the setting turns it off', async () => {
+    const done = (runId: string): FinishedRun => ({ run: { key: 'QRD-1003', runId, state: 'done', step: '', steps: [], tcs: [], verdict: 'REVISION', rule: null, followsFe: null, smoke: false, passed: 10, failed: 2, blocked: 0, error: null, startedAt: null, updatedAt: null, finishedAt: null }, commit: 'aaa:bbb' });
+    const board = () => boardOf([ticket('QRD-1003', 'UAT CHECK', { labels: ['QA-ESCALATED'] })]);
+    const finishedRuns = () => [done('20261203T040000Z'), done('20261203T030000Z')];
+    const t = setup({ board, finishedRuns });
+    await t.runner.runFlow();
+    await t.runner.runFlow();
+    assert.equal(t.jobs.length, 0);
+    assert.equal(t.events.filter((row) => row.kind === 'duet.retry-brake').length, 1);
+    const off = setup({ board, finishedRuns, retryBrake: false });
+    await off.runner.runFlow();
+    assert.deepEqual(off.jobs.map((job) => job.kind), ['qa']);
+  });
+
   it('Can it start?: Duet asks for a decision on To Do tickets, a hold never starts and a stacked ticket starts', async () => {
     const at = '2026-12-03T01:00:00.000Z';
     const tickets = [ticket('QRD-3', 'To Do'), ticket('QRD-4', 'To Do', { waitsOn: ['QRD-9'], waitKeys: ['QRD-9'] }), ticket('QRD-5', 'To Do'), ticket('QRD-6', 'In Progress')];
@@ -869,6 +949,85 @@ describe('DuetRunner flow (lead)', () => {
     await env.runner.handleBugs([{ key: 'QRD-1647', why: 'local QA run r1 is REVISION', kind: 'Fix', signal: 'qa:env' }]);
     assert.deepEqual(env.jobs.map((job) => [job.kind, job.payload?.proof]), [['qa', true]]);
     assert.equal(env.jobs.some((job) => job.kind === 'task'), false, 'no fix session for the environment');
+  });
+
+  it('an environment triage queues one proof run per tested commit, then asks the developer instead of opening a fix session', async () => {
+    const env = { run: { runId: 'r1', failed: 0, blocked: 4, tcs: [{ id: 'TC019', state: 'blocked', ac: [2], note: 'code executor not reachable' }] }, acCount: 7 };
+    const finished = [{ run: { runId: 'r1', state: 'done', verdict: 'ESCALATED', passed: 0, failed: 0, blocked: 4 }, commit: 'abc1234' }];
+    const t = setup({ evidence: () => env, deps: { finishedRuns: () => finished as never } });
+    await t.runner.handleBugs([{ key: 'QRD-1647', why: 'local QA run r1 is REVISION', kind: 'Fix', signal: 'qa:env-1' }]);
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.payload?.proof]), [['qa', true]]);
+    await t.runner.handleBugs([{ key: 'QRD-1647', why: 'local QA run r2 is REVISION', kind: 'Fix', signal: 'qa:env-2' }]);
+    assert.equal(t.jobs.filter((job) => job.payload?.proof === true).length, 1, 'no second proof run on the same commit');
+    assert.equal(t.jobs.some((job) => job.kind === 'task'), false, 'an infra outage never opens a fix session by itself');
+    assert.equal(t.messages.at(-1)?.level, 'need-you');
+    assert.equal(t.runner.fixAllowed('QRD-1647', 'env-2'), false);
+  });
+
+  it('without a tested commit the proof cap is per ticket and WIB day', async () => {
+    const env = { run: { runId: 'r1', failed: 0, blocked: 4, tcs: [{ id: 'TC019', state: 'blocked', ac: [2], note: 'code executor not reachable' }] }, acCount: 7 };
+    const t = setup({ now: new Date('2026-12-04T20:00:00Z'), evidence: () => env, deps: { finishedRuns: () => [] } });
+    await t.runner.handleBugs([{ key: 'QRD-1647', why: 'local QA run r1 is REVISION', kind: 'Fix', signal: 'qa:env-1' }]);
+    assert.equal(await t.bus.has('proof-env:QRD-1647:2026-12-05'), true);
+    assert.equal(await t.bus.has('proof-env:QRD-1647:qa:env-1'), false);
+    await t.runner.handleBugs([{ key: 'QRD-1647', why: 'local QA run r2 is REVISION', kind: 'Fix', signal: 'qa:env-2' }]);
+    assert.equal(t.jobs.filter((job) => job.payload?.proof === true).length, 1);
+  });
+
+  it('G1-1: after a restart on the same state store, triage and rerun-after-spec survive', async () => {
+    const state = new MemoryTicketState();
+    const evidence = { run: { runId: 'r1', failed: 1, blocked: 0, tcs: [{ id: 'TC032', state: 'failed', ac: [], note: 'no redirect to /login' }] }, acCount: 7 };
+    const before = setup({ state, evidence: () => evidence, jobSession: (jobId) => (jobId === 'j1' ? 's-spec' : null) });
+    await before.runner.handleBugs([{ key: 'QRD-1653', why: 'local QA run r1 is REVISION', kind: 'Fix', signal: 'qa:spec' }]);
+    await settle();
+    assert.equal(before.jobs.length, 1);
+    const after = setup({ state, jobSession: (jobId) => (jobId === 'j1' ? 's-spec' : null) });
+    assert.equal(after.runner.fixAllowed('QRD-1653', 'spec'), false);
+    await after.runner.restore();
+    assert.equal((await after.runner.triage({ key: 'QRD-1653', why: 'again', kind: 'Fix', signal: 'qa:spec' })).cause, 'spec-wrong', 'triage is not asked again');
+    await after.bus.emit({ source: 'Session', kind: 'session.turn-done', ticketKey: 'QRD-1653', summary: 'Task finished a turn', dedupKey: 'turn:9', payload: { sessionId: 's-spec' } });
+    await settle();
+    assert.deepEqual(after.jobs.map((job) => [job.kind, job.ticketKey]), [['qa', 'QRD-1653']], 'QA reruns after the spec fix though the backend restarted');
+    assert.equal((await state.loadState('Danu')).some((row) => row.kind === 'rerun-spec'), false, 'the rerun is consumed in the store');
+  });
+
+  it('a wake before restore finishes waits for it: a rerun key consumed first is not re-added', async () => {
+    const state = new MemoryTicketState();
+    await state.saveState('Danu', { ticketKey: 'QRD-1647', kind: 'rerun-spec', ref: 'QRD-1647', value: 'j1' });
+    const slow = Object.assign(Object.create(state), { loadState: async (developer: string) => { await new Promise((resolve) => setTimeout(resolve, 30)); return state.loadState(developer); } }) as TicketStateStore;
+    const t = setup({ state: slow, jobSession: () => 's-spec' });
+    t.runner.ready = t.runner.restore();
+    await t.bus.emit({ source: 'Session', kind: 'session.turn-done', ticketKey: 'QRD-1647', summary: 'Task finished a turn', dedupKey: 'turn:early', payload: { sessionId: 's-spec' } });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey]), [['qa', 'QRD-1647']]);
+    await t.bus.emit({ source: 'Session', kind: 'session.turn-done', ticketKey: 'QRD-1647', summary: 'Task finished a turn', dedupKey: 'turn:again', payload: { sessionId: 's-spec' } });
+    await settle();
+    assert.equal(t.jobs.length, 1, 'the key was consumed once');
+  });
+
+  it('restore keeps what the runner already knows instead of overwriting it', async () => {
+    const state = new MemoryTicketState();
+    await state.saveState('Danu', { ticketKey: 'QRD-1001', kind: 'triage', ref: 'qa:x', value: JSON.stringify({ cause: 'environment', evidence: 'old' }) });
+    const t = setup({ state, evidence: () => ({ run: { runId: 'r1', failed: 1, blocked: 0, tcs: [{ id: 'TC001', state: 'failed', ac: [], note: 'no redirect' }] }, acCount: 3 }) });
+    const first = await t.runner.triage({ key: 'QRD-1001', why: 'now', kind: 'Fix', signal: 'qa:x' });
+    await t.runner.restore();
+    assert.equal((await t.runner.triage({ key: 'QRD-1001', why: 'again', kind: 'Fix', signal: 'qa:x' })).evidence, first.evidence);
+  });
+
+  it('a stale REVISION queues a QA rerun on current develop and opens no fix; the retry brake stops it', async () => {
+    const stale: RevisionEvidence = { stale: 'run is older than the merged pull requests' };
+    const bug = { key: 'QRD-1020', why: 'local QA run r1 is REVISION', kind: 'Fix' as const, signal: 'qa:old' };
+    const t = setup({ evidence: () => stale });
+    await t.runner.handleBugs([bug]);
+    assert.deepEqual(t.jobs.map((job) => [job.kind, job.ticketKey, job.payload?.rerun, job.dedupKey]), [['qa', 'QRD-1020', true, 'stale:qa:old']]);
+    assert.equal(t.jobs.some((job) => job.kind === 'task'), false);
+    assert.deepEqual(t.events.map((event) => event.kind).filter((kind) => kind.startsWith('duet.')), ['duet.stale-rerun']);
+    assert.deepEqual(JSON.parse(t.messages.at(-1)!.table!).rows, [['QRD-1020', 'basi', 'run is older than the merged pull requests; rerun QA on current develop', 'QA ulang di develop terbaru']]);
+    const done = (runId: string): FinishedRun => ({ run: { key: 'QRD-1020', runId, state: 'done', step: '', steps: [], tcs: [], verdict: 'REVISION', rule: null, followsFe: null, smoke: false, passed: 10, failed: 2, blocked: 0, error: null, startedAt: null, updatedAt: null, finishedAt: null }, commit: 'aaa:bbb' });
+    const braked = setup({ evidence: () => stale, finishedRuns: () => [done('20261203T040000Z'), done('20261203T030000Z')] });
+    await braked.runner.handleBugs([bug]);
+    assert.equal(braked.jobs.length, 0);
+    assert.equal(braked.events.filter((event) => event.kind === 'duet.retry-brake').length, 1);
   });
 
   it('D2: UAT TESTED with the UAT QA passed moves to RFP through the status gate; a QA-REVISION label keeps it', async () => {
@@ -1110,5 +1269,387 @@ describe('DuetRunner docs-sync PRs', () => {
     assert.equal(await t.runner.runOp({ type: 'docs-merge', prs: [DOCS_A] }, 'duet'), 'refused');
     assert.equal(t.jobs.length, 0);
     assert.ok(t.actions.some((row) => row.did === 'Refused docs-merge'));
+  });
+
+  it('G2-4: a failed turn leaves its events unread and they come back in the next wake', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' } });
+    await t.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red on BE #1568', dedupKey: 'c1' });
+    assert.equal(await t.runner.wake(), true);
+    assert.equal(t.events.filter((event) => !event.readAt).length, 1, 'still unread while the turn runs');
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: true });
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: true });
+    assert.equal(t.events.filter((event) => !event.readAt).length, 1, 'still unread after the turn failed');
+    await t.bus.emit({ source: 'GitHub', kind: 'github.review', ticketKey: 'QRD-1647', summary: 'Approved BE #1568', dedupKey: 'c2' });
+    assert.equal(await t.runner.wake(), true);
+    assert.match(t.sent.at(-1)!.text, /CI red on BE #1568/);
+    assert.match(t.sent.at(-1)!.text, /Approved BE #1568/);
+  });
+
+  it('G2-4: an unreadable reply leaves the events unread, an applied reply marks them read', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' } });
+    await t.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red', dedupKey: 'c1' });
+    await t.runner.wake();
+    t.replies['chat-x'] = 'no block';
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+    assert.equal(t.events.filter((event) => !event.readAt).length, 1);
+    assert.equal(await t.runner.wake(), true);
+    t.replies['chat-x'] = block({});
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+    assert.equal(t.events.filter((event) => !event.readAt).length, 0);
+  });
+
+  it('G2-4: an event whose turns failed twice is marked read; a refused or discarded turn marks it read at once', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' } });
+    await t.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red', dedupKey: 'c1' });
+    for (let wake = 1; wake <= 2; wake += 1) {
+      assert.equal(await t.runner.wake(), true);
+      await t.runner.afterTurn({ sessionId: 'chat-x', failed: true });
+      await t.runner.afterTurn({ sessionId: 'chat-x', failed: true });
+      assert.equal(t.events.filter((event) => !event.readAt).length, wake === 1 ? 1 : 0, `after failed wake ${wake}`);
+    }
+    const refused = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' } });
+    await refused.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red', dedupKey: 'c1' });
+    await refused.runner.wake();
+    await refused.runner.refuseRequest('chat-x', 'a permission');
+    await refused.runner.afterTurn({ sessionId: 'chat-x', failed: true });
+    assert.equal(refused.events.filter((event) => !event.readAt).length, 0);
+    const discarded = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' } });
+    await discarded.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red', dedupKey: 'c1' });
+    await discarded.runner.wake();
+    await discarded.runner.discardTurn('chat-x', 'Bash');
+    await discarded.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+    assert.equal(discarded.events.filter((event) => !event.readAt).length, 0);
+  });
+
+  it('G2-4: one op that throws does not stop the reply: the next op runs, the failure is logged and the events are read', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, enqueue: (job) => { if (job.ticketKey === 'QRD-1647') throw new Error('store down'); return { state: 'queued', reason: null }; } });
+    await t.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red', dedupKey: 'c1' });
+    await t.runner.wake();
+    t.replies['chat-x'] = block({ do: [{ type: 'status', ticketKey: 'QRD-1647', target: 'UAT CHECK' }, { type: 'status', ticketKey: 'QRD-1653', target: 'UAT CHECK' }] });
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+    assert.deepEqual(t.jobs.map((job) => job.ticketKey), ['QRD-1647', 'QRD-1653']);
+    assert.ok(t.actions.some((row) => row.did === 'Failed: status QRD-1647' && /^failed: store down/.test(row.result)));
+    assert.equal(t.events.filter((event) => !event.readAt).length, 0);
+  });
+
+  it('D2: a Ready for Production move that failed is not retried on the next flow of the same day', async () => {
+    const t = setup({ board: () => boardOf([ticket('QRD-1647', 'UAT TESTED', { labels: ['QA-DONE-PASSED'] })]), enqueue: () => ({ state: 'failed', reason: 'jira down' }) });
+    await t.runner.runFlow();
+    await t.runner.runFlow();
+    assert.equal(t.jobs.length, 1);
+    assert.equal(t.events.filter((event) => event.dedupKey?.startsWith('rfp:QRD-1647:')).length, 1);
+  });
+
+  it('G2-4: with reliableEvents off the events are read as soon as the turn is sent', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, settings: { reliableEvents: false } });
+    await t.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red', dedupKey: 'c1' });
+    await t.runner.wake();
+    assert.equal(t.events.filter((event) => !event.readAt).length, 0);
+  });
+
+  it('G2-4: busy ignores draft and held messages older than 30 minutes, never a queued or taken one', async () => {
+    const now = new Date('2026-12-03T03:00:00Z');
+    const rows = (list: Array<{ state: string; ageMin: number }>) => async (states: string[], since?: Date) => list.filter((row) => states.includes(row.state) && (!since || now.getTime() - row.ageMin * 60_000 >= since.getTime())).length;
+    assert.equal(STALE_MESSAGE_MS, 30 * 60_000);
+    assert.equal(await sessionBusy(rows([{ state: 'draft', ageMin: 90 }, { state: 'held', ageMin: 45 }]), now, true), false);
+    assert.equal(await sessionBusy(rows([{ state: 'draft', ageMin: 5 }]), now, true), true);
+    assert.equal(await sessionBusy(rows([{ state: 'held', ageMin: 10 }]), now, true), true);
+    assert.equal(await sessionBusy(rows([{ state: 'queued', ageMin: 300 }]), now, true), true);
+    assert.equal(await sessionBusy(rows([{ state: 'taken', ageMin: 300 }]), now, true), true);
+    assert.equal(await sessionBusy(rows([{ state: 'draft', ageMin: 90 }]), now, false), true, 'toggle off keeps the old rule');
+  });
+
+  it('G2-4: the daily turn cap is a setting', async () => {
+    const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03', turnsDay: '2026-12-03', turns: 12 }, settings: { turnCap: 12 } });
+    await t.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red', dedupKey: 'c1' });
+    assert.equal(await t.runner.wake(), false);
+    assert.match(t.messages[0].text, /jatah 12 turn hari ini habis/);
+    const roomy = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03', turnsDay: '2026-12-03', turns: 12 }, settings: { turnCap: 13 } });
+    await roomy.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI red', dedupKey: 'c1' });
+    assert.equal(await roomy.runner.wake(), true);
+  });
+
+  it('G2-1: runFlow keeps one state per ticket in the store, with the previous state, and restore reads it back', async () => {
+    const state = new MemoryTicketState();
+    const tickets = [ticket('QRD-1647', 'To Do'), ticket('QRD-1653', 'UAT MERGED'), ticket('QRD-1654', 'UAT CHECK')];
+    let current = tickets;
+    const t = setup({ state, board: () => boardOf(current), openJobs: () => [{ kind: 'qa', ticketKey: 'QRD-1653', state: 'running' }] });
+    await t.runner.runFlow();
+    await settle();
+    const rows = (await state.loadState('Danu')).filter((row) => row.kind === 'fsm');
+    assert.deepEqual(rows.map((row) => [row.ref, JSON.parse(row.value).state]).sort(), [['QRD-1647', 'todo'], ['QRD-1653', 'qa'], ['QRD-1654', 'uat-check']]);
+    current = [ticket('QRD-1647', 'In Progress'), ticket('QRD-1653', 'UAT MERGED'), ticket('QRD-1654', 'UAT CHECK')];
+    await t.runner.runFlow();
+    await settle();
+    const moved = JSON.parse((await state.loadState('Danu')).find((row) => row.kind === 'fsm' && row.ref === 'QRD-1647')!.value);
+    assert.equal(moved.state, 'build');
+    assert.equal(moved.from, 'todo');
+    const after = setup({ state });
+    await after.runner.restore();
+    assert.equal(after.runner.fsmStates().get('QRD-1647')?.state, 'build');
+  });
+
+  it('G2-1: with fsm off runFlow stores no state', async () => {
+    const state = new MemoryTicketState();
+    const t = setup({ state, settings: { fsm: false }, board: () => boardOf([ticket('QRD-1647', 'To Do')]) });
+    await t.runner.runFlow();
+    await settle();
+    assert.equal((await state.loadState('Danu')).filter((row) => row.kind === 'fsm').length, 0);
+  });
+
+  describe('G3 ops and quota', () => {
+    const stopped: Array<[string, string]> = [];
+    const stopWork = async (key: string, what: 'qa' | 'task') => { stopped.push([key, what]); return key === 'QRD-1653' ? { ok: true, reason: 'QA runner' } : { ok: false, reason: `nothing ${what} runs for ${key}` }; };
+
+    it('stop works on an own ticket, is refused on a teammate or hands-off ticket, off in Settings and when nothing runs', async () => {
+      stopped.length = 0;
+      const t = setup({ deps: { stopWork }, handsOff: ['QRD-1647'] });
+      assert.equal(await t.runner.runOp({ type: 'stop', ticketKey: 'QRD-1653', what: 'qa' }, 'duet'), 'done');
+      assert.equal(await t.runner.runOp({ type: 'stop', ticketKey: 'QRD-1001', what: 'qa' }, 'duet'), 'refused');
+      assert.equal(await t.runner.runOp({ type: 'stop', ticketKey: 'QRD-1647', what: 'task' }, 'duet'), 'refused');
+      assert.deepEqual(stopped, [['QRD-1653', 'qa']]);
+      assert.ok(t.actions.some((action) => action.did === 'Refused stop QRD-1001' && /not one of your tickets/.test(action.result)));
+      const idle = setup({ deps: { stopWork }, board: undefined });
+      assert.equal(await idle.runner.runOp({ type: 'stop', ticketKey: 'QRD-1647', what: 'task' }, 'duet'), 'refused');
+      assert.ok(idle.actions.some((action) => /nothing task runs for QRD-1647/.test(action.result)));
+      const off = setup({ deps: { stopWork }, settings: { stopOps: false } });
+      assert.equal(await off.runner.runOp({ type: 'stop', ticketKey: 'QRD-1653', what: 'qa' }, 'duet'), 'refused');
+    });
+
+    it('stop is refused for the same ticket and what within 30 minutes', async () => {
+      stopped.length = 0;
+      const t = setup({ deps: { stopWork } });
+      assert.equal(await t.runner.runOp({ type: 'stop', ticketKey: 'QRD-1653', what: 'qa' }, 'duet'), 'done');
+      assert.equal(await t.runner.runOp({ type: 'stop', ticketKey: 'QRD-1653', what: 'qa' }, 'duet'), 'refused');
+      assert.deepEqual(stopped, [['QRD-1653', 'qa']]);
+      assert.ok(t.actions.some((action) => /stopped less than 30 minutes ago/.test(action.result)));
+    });
+
+    it('qa first on a ticket whose QA job is already queued marks that job in place and queues nothing', async () => {
+      const marked: string[] = [];
+      const t = setup({ prioritizeQa: (key) => { marked.push(key); return key === 'QRD-1653'; } });
+      assert.equal(await t.runner.runOp({ type: 'qa', ticketKey: 'QRD-1653', prs: [], first: true }, 'duet'), 'queued');
+      assert.deepEqual([marked, t.jobs.length], [['QRD-1653'], 0]);
+      await t.runner.runOp({ type: 'qa', ticketKey: 'QRD-1647', prs: [], first: true }, 'duet');
+      assert.deepEqual([marked, t.jobs.map((job) => job.payload?.first)], [['QRD-1653', 'QRD-1647'], [true]]);
+    });
+
+    it('clear-qa-labels needs an own ticket, the toggle and a passing gate', async () => {
+      const calls: string[] = [];
+      const clearQaLabels = async (key: string) => { calls.push(key); return key === 'QRD-1653' ? { ok: true, reason: 'removed QA-PASSED' } : { ok: false, reason: 'not deployed to UAT' }; };
+      const t = setup({ deps: { clearQaLabels } });
+      assert.equal(await t.runner.runOp({ type: 'clear-qa-labels', ticketKey: 'QRD-1653' }, 'duet'), 'done');
+      assert.equal(await t.runner.runOp({ type: 'clear-qa-labels', ticketKey: 'QRD-1647' }, 'duet'), 'refused');
+      assert.equal(await t.runner.runOp({ type: 'clear-qa-labels', ticketKey: 'QRD-1001' }, 'duet'), 'refused');
+      assert.deepEqual(calls, ['QRD-1653', 'QRD-1647']);
+      assert.equal(await setup({ deps: { clearQaLabels }, settings: { clearQaLabels: false } }).runner.runOp({ type: 'clear-qa-labels', ticketKey: 'QRD-1653' }, 'duet'), 'refused');
+      assert.equal(await setup({ deps: { clearQaLabels }, handsOff: ['QRD-1653'] }).runner.runOp({ type: 'clear-qa-labels', ticketKey: 'QRD-1653' }, 'duet'), 'refused');
+    });
+
+    it('qa first puts the flag in the job payload unless qaPriority is off', async () => {
+      const t = setup();
+      await t.runner.runOp({ type: 'qa', ticketKey: 'QRD-1653', prs: [], first: true }, 'duet');
+      await t.runner.runOp({ type: 'qa', ticketKey: 'QRD-1647', prs: [] }, 'duet');
+      assert.deepEqual(t.jobs.map((job) => job.payload?.first), [true, undefined]);
+      const off = setup({ settings: { qaPriority: false } });
+      await off.runner.runOp({ type: 'qa', ticketKey: 'QRD-1653', prs: [], first: true }, 'duet');
+      assert.equal(off.jobs[0].payload?.first, undefined);
+    });
+
+    it('shell is off by default, runs through deps when on, passes refusals on and stops after 10 an hour', async () => {
+      const seen: string[] = [];
+      const shell = async (cmd: string) => { seen.push(cmd); return cmd.startsWith('kill') ? { ok: true, text: 'stopped' } : { ok: false, text: 'ls is not on the shell allowlist' }; };
+      const off = setup({ deps: { shell } });
+      assert.equal(await off.runner.runOp({ type: 'shell', cmd: 'kill qa-runner QRD-1653' }, 'duet'), 'refused');
+      assert.deepEqual(seen, []);
+      const on = setup({ deps: { shell }, settings: { shellOps: true } });
+      assert.equal(await on.runner.runOp({ type: 'shell', cmd: 'kill qa-runner QRD-1653' }, 'duet'), 'done');
+      assert.equal(await on.runner.runOp({ type: 'shell', cmd: 'ls' }, 'duet'), 'refused');
+      assert.ok(on.actions.some((action) => action.did === 'Refused shell' && /not on the shell allowlist/.test(action.result)));
+      assert.ok(on.events.some((event) => event.kind === 'duet.shell'));
+      for (let n = 0; n < 12; n += 1) await on.runner.runOp({ type: 'shell', cmd: 'kill qa-runner QRD-1653' }, 'duet');
+      assert.equal(seen.length, 10, 'refused attempts count toward the cap');
+      assert.equal(await on.runner.runOp({ type: 'shell', cmd: 'ls' }, 'duet'), 'refused');
+      assert.equal(seen.length, 10);
+    });
+
+    const woken = async (quota: { usedPercentage: number; resetsAt: Date } | null, settings: Partial<DuetSettings> = {}) => {
+      const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, settings: { roleSplit: false, ...settings }, deps: { quota: async () => quota } });
+      await t.bus.emit({ source: 'Machine', kind: 'conductor.job-finished', ticketKey: 'QRD-1647', summary: 'qa QRD-1647 done', dedupKey: 'j1' });
+      return { t, ran: await t.runner.wake() };
+    };
+    const reset = new Date('2026-12-06T00:00:00Z');
+
+    it('the quota planner holds a routine-only wake under 20% of the weekly quota, once said a day', async () => {
+      const low = await woken({ usedPercentage: 90, resetsAt: reset });
+      assert.equal(low.ran, false);
+      assert.equal(low.t.sent.length, 0);
+      assert.equal(await low.t.runner.wake(), false);
+      assert.equal(low.t.actions.filter((action) => action.did === 'Held a routine wake').length, 1);
+      assert.equal((await woken({ usedPercentage: 40, resetsAt: reset })).ran, true);
+      assert.equal((await woken(null)).ran, true);
+      assert.equal((await woken({ usedPercentage: 90, resetsAt: reset }, { quotaPlanner: false })).ran, true);
+    });
+
+    it('a hold marks the routine page read, so a non-routine event behind it wakes Duet', async () => {
+      const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, deps: { quota: async () => ({ usedPercentage: 95, resetsAt: reset }) } });
+      for (let n = 0; n < 61; n += 1) await t.bus.emit({ source: 'Machine', kind: 'conductor.slot-free', summary: `slot ${n}`, dedupKey: `slot:${n}` });
+      await t.bus.emit({ source: 'GitHub', kind: 'github.review', ticketKey: 'QRD-1647', summary: 'Approved BE #1568', dedupKey: 'g2' });
+      assert.equal(await t.runner.wake(), false);
+      assert.equal(await t.runner.wake(), true);
+      assert.equal(t.sent.length, 1);
+    });
+
+    it('a wake with a non-routine event is not held under low quota', async () => {
+      const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, deps: { quota: async () => ({ usedPercentage: 95, resetsAt: reset }) } });
+      await t.bus.emit({ source: 'GitHub', kind: 'github.review', ticketKey: 'QRD-1647', summary: 'Approved BE #1568', dedupKey: 'g1' });
+      assert.equal(await t.runner.wake(), true);
+    });
+
+    it('G5-1: with the role split on, routine events never wake the Planner and are marked read; a loud event does', async () => {
+      const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03', turnsDay: '2026-12-03', turns: 4 } });
+      await t.bus.emit({ source: 'Machine', kind: 'conductor.job-finished', ticketKey: 'QRD-1047', summary: 'qa QRD-1047 done', dedupKey: 'rs1' });
+      await t.bus.emit({ source: 'Machine', kind: 'conductor.slot-free', summary: 'slot free', dedupKey: 'rs2' });
+      assert.equal(await t.runner.wake(), false);
+      assert.equal(t.sent.length, 0);
+      assert.equal(t.sessions.get('Danu')?.turns, 4);
+      assert.equal((await t.bus.unread('Danu', 10)).length, 0);
+      await t.bus.emit({ source: 'Machine', kind: 'conductor.job-finished', ticketKey: 'QRD-1047', summary: 'qa QRD-1047 done', dedupKey: 'rs3' });
+      await t.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1047', summary: 'CI green', dedupKey: 'rs4' });
+      assert.equal(await t.runner.wake(), true);
+      assert.equal(t.sent.length, 1);
+      assert.equal(t.sessions.get('Danu')?.turns, 5, 'a Planner turn is counted for the day');
+    });
+
+    it('G5-1: roleSplit off keeps the old wake for routine events, and plannerModel picks the session model', async () => {
+      const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' }, settings: { roleSplit: false, plannerModel: 'sonnet' } });
+      await t.bus.emit({ source: 'Machine', kind: 'conductor.job-finished', ticketKey: 'QRD-1047', summary: 'qa QRD-1047 done', dedupKey: 'rs5' });
+      assert.equal(await t.runner.wake(), true);
+      assert.equal((t.sent[0].options as { model?: string }).model, 'sonnet');
+    });
+
+    it('G5-1: the cross-check holds a merge, Ready for Production and an override the fresh facts disagree with', async () => {
+      const seen: string[] = [];
+      const t = setup({ settings: { ownerOverride: true }, deps: { crossCheck: async (op: { type: string }) => { seen.push(op.type); return 'CI on FE #42 is failing now, not passing'; } } });
+      assert.equal(await t.runner.runOp({ type: 'merge', ticketKey: 'QRD-1047', prs: ['https://github.com/org/fe-repo/pull/42'], dependsOn: [] }, 'developer'), 'refused');
+      assert.equal(await t.runner.runOp({ type: 'status', ticketKey: 'QRD-1047', target: 'Ready for Production' }, 'duet'), 'refused');
+      const out = await t.runner.overrideApprovals({ ticketKey: 'QRD-1047', prUrl: 'https://github.com/org/fe-repo/pull/42', prNumber: 42, reason: 'urgent', overrideSha: 'a'.repeat(40) });
+      assert.equal(out.ok, false);
+      assert.match(out.reason, /^cross-check:/);
+      assert.deepEqual(seen, ['merge', 'status', 'merge']);
+      assert.deepEqual(t.jobs, []);
+      assert.equal(t.actions.filter((action) => action.result.startsWith('cross-check:')).length, 3);
+    });
+
+    it('G5-1: no cross-check hook, or one that returns null, lets the op through', async () => {
+      const open = setup({ deps: { crossCheck: async () => null } });
+      assert.notEqual(await open.runner.runOp({ type: 'status', ticketKey: 'QRD-1047', target: 'Ready for Production' }, 'duet'), 'refused');
+      const none = setup();
+      assert.notEqual(await none.runner.runOp({ type: 'status', ticketKey: 'QRD-1047', target: 'Ready for Production' }, 'duet'), 'refused');
+    });
+
+    it('events that were read once the reply applied no longer count as failed reads', async () => {
+      const t = setup({ session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' } });
+      const failed = (t.runner as unknown as { failedReads: Map<string, number> }).failedReads;
+      await t.bus.emit({ source: 'GitHub', kind: 'github.ci', ticketKey: 'QRD-1647', summary: 'CI green', dedupKey: 'c1' });
+      assert.equal(await t.runner.wake(), true);
+      await t.runner.afterTurn({ sessionId: 'chat-x', failed: true });
+      await t.runner.afterTurn({ sessionId: 'chat-x', failed: true });
+      assert.equal(failed.size, 1);
+      assert.equal(await t.runner.wake(), true);
+      t.replies['chat-x'] = block({});
+      await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+      assert.equal(failed.size, 0);
+    });
+  });
+});
+
+describe('DuetRunner G4 escalation and owner override', () => {
+  const say = (text: string, level: 'info' | 'important' | 'need-you', reason?: string) => ({ text, level, actions: [], ...(reason ? { reason } : {}) });
+  const reply = (items: ReturnType<typeof say>[]) => ({ say: items, plan: [], do: [], seen: [], refused: [] });
+
+  it('a model need-you past the daily quota without a reason drops to the digest; with a reason it stays', async () => {
+    const t = setup({ settings: { needYouQuota: 2 } });
+    await t.runner.apply(reply([say('one', 'need-you'), say('two', 'need-you'), say('three', 'need-you'), say('four', 'need-you', 'the deploy waits on you')]));
+    assert.deepEqual(t.messages.map((row) => row.level), ['need-you', 'need-you', 'important', 'need-you']);
+    assert.ok(t.actions.some((row) => row.did.startsWith('Held a need-you for the digest')));
+  });
+
+  it('the quota counts a system need-you but never downgrades it', async () => {
+    const t = setup({ settings: { needYouQuota: 1 } });
+    await t.runner.say('merge ask', 'need-you');
+    await t.runner.say('another system ask', 'need-you');
+    await t.runner.apply(reply([say('model chatter', 'need-you')]));
+    assert.deepEqual(t.messages.map((row) => row.level), ['need-you', 'need-you', 'important']);
+  });
+
+  const ask = (question: string, reason?: string) => ({ type: 'ask' as const, question, choices: ['yes', 'no'], ticketKey: null, ...(reason ? { reason } : {}) });
+
+  it('an ask op is gated like a say: past the quota without a reason it drops to the digest and keeps its buttons', async () => {
+    const t = setup({ settings: { needYouQuota: 1 } });
+    await t.runner.runOp(ask('first'), 'duet');
+    await t.runner.runOp(ask('second'), 'duet');
+    assert.deepEqual(t.messages.map((row) => row.level), ['need-you', 'important']);
+    assert.equal(JSON.parse(t.messages[1].actions ?? '[]').length, 2);
+  });
+
+  it('with a reason a need-you stays past the quota, up to twice the quota', async () => {
+    const t = setup({ settings: { needYouQuota: 2 } });
+    await t.runner.say('system ask one', 'need-you');
+    await t.runner.say('system ask two', 'need-you');
+    await t.runner.runOp(ask('third', 'the deploy waits on you'), 'duet');
+    await t.runner.runOp(ask('fourth', 'the deploy waits on you'), 'duet');
+    await t.runner.runOp(ask('fifth', 'the deploy waits on you'), 'duet');
+    await t.runner.runOp(ask('sixth'), 'duet');
+    assert.deepEqual(t.messages.map((row) => row.level), ['need-you', 'need-you', 'need-you', 'need-you', 'important', 'important']);
+  });
+
+  it('the wake facts carry the need-you count against the quota', async () => {
+    const t = setup({ settings: { needYouQuota: 3 } });
+    await t.runner.say('system ask', 'need-you');
+    const facts = await (t.runner as unknown as { withBoard(facts: object, board: null): Promise<{ needYou?: string }> }).withBoard({ plan: [], bugs: [] }, null);
+    assert.equal(facts.needYou, 'need-you today: 1/3');
+  });
+
+  it('escalation off keeps every level as asked', async () => {
+    const t = setup({ settings: { needYouQuota: 1, escalation: false } });
+    await t.runner.apply(reply([say('a', 'need-you'), say('b', 'need-you')]));
+    assert.deepEqual(t.messages.map((row) => row.level), ['need-you', 'need-you']);
+  });
+
+  const target = { ticketKey: 'QRD-1001', prUrl: 'https://github.com/acme/api/pull/7', prNumber: 7, reason: 'the reviewer is away this week', overrideSha: 'sha-7' };
+  const own = { myKeys: async () => new Set(['QRD-1001']) };
+
+  it('the owner override queues an approvals-waived merge, records approvedBy developer and announces it', async () => {
+    const told: string[] = [];
+    const t = setup({ settings: { ownerOverride: true }, deps: { ...own, announce: async (key: string, text: string) => { told.push(`${key}:${text}`); return { ok: true, result: 'posted' }; } } });
+    const out = await t.runner.overrideApprovals(target);
+    assert.equal(out.ok, true);
+    assert.deepEqual(t.jobs.map((job) => ({ kind: job.kind, ...job.payload })), [{ kind: 'merge', prs: [target.prUrl], dependsOn: [], approvedBy: 'developer', approvedAt: t.jobs[0].payload!.approvedAt, override: 'approvals', overrideBy: 'owner-button', overrideReason: target.reason, overrideSha: 'sha-7' }]);
+    assert.ok(t.actions.some((row) => row.did.includes('approvedBy developer') && row.did.includes(target.reason)));
+    assert.equal(told.length, 1);
+    assert.match(told[0], /^QRD-1001:The owner queued a merge of #7 with the approval override\. Reason: the reviewer is away/);
+  });
+
+  it('the owner override is refused when the setting is off, for a teammate ticket, a hands-off ticket and without a reason', async () => {
+    await assert.rejects(() => setup().runner.overrideApprovals(target), /switched off/);
+    const on = { ownerOverride: true };
+    await assert.rejects(() => setup({ settings: on, deps: own }).runner.overrideApprovals({ ...target, ticketKey: 'QRD-2002' }), /not one of your tickets/);
+    await assert.rejects(() => setup({ settings: on, handsOff: ['QRD-1001'], deps: own }).runner.overrideApprovals(target), /hands-off/);
+    await assert.rejects(() => setup({ settings: on, deps: own }).runner.overrideApprovals({ ...target, reason: '  ' }), /reason is required/);
+    const off = setup();
+    await assert.rejects(() => off.runner.overrideApprovals(target));
+    assert.deepEqual(off.jobs, []);
+  });
+
+  it('Duet can never carry an override: the runner refuses an op or an extra with one', async () => {
+    const t = setup({ settings: { ownerOverride: true }, deps: own });
+    const merge = { type: 'merge' as const, ticketKey: 'QRD-1001', prs: [target.prUrl], dependsOn: [] };
+    assert.equal(await t.runner.runOp({ ...merge, override: 'approvals' } as typeof merge, 'duet'), 'refused');
+    assert.equal(await t.runner.runOp(merge, 'duet', { override: 'approvals' }), 'refused');
+    assert.equal(await t.runner.runOp(merge, 'duet', { approvedBy: 'developer' }), 'refused');
+    assert.equal(await t.runner.runOp(merge, 'developer', { override: 'approvals' }), 'refused');
+    assert.deepEqual(t.jobs, []);
   });
 });

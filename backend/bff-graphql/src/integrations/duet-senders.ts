@@ -1,3 +1,6 @@
+const SECRET = /(?<![A-Za-z0-9])(dock_ing_[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|ATATT[A-Za-z0-9_-]{20,}|xox[abp]-[A-Za-z0-9-]+|sk-ant-[A-Za-z0-9_-]{20,}|https:\/\/(?:discord(?:app)?\.com)\/api\/webhooks\/\S+)/g;
+export const maskSecrets = (text: string) => text.replace(SECRET, '[secret removed]');
+
 export interface SenderResult { ok: boolean; result: string }
 export interface SenderPr { url: string; number: number; checks: string; status: string }
 export interface SenderAcLine { label: string; covered: boolean }
@@ -16,6 +19,7 @@ export interface DuetSendersDeps {
   evidenceFile(key: string, path: string): Promise<boolean>;
   /** Open teammate pull requests that block the ticket ("is blocked by" tickets). */
   blockingPrs(key: string): Promise<string[]>;
+  blockedByTeammate(key: string): Promise<boolean>;
   /** Keeps the id of a message Duet posted, so the Discord source skips it. */
   posted(messageId: string): Promise<unknown>;
 }
@@ -53,17 +57,28 @@ export class DuetSenders {
     if (!(await this.evidenceOk(key, evidence).catch(() => false))) {
       return { ok: false, result: `Refused: ${evidence.slice(0, 120)} is not a PR of ${key}, a known QA run or a blackboard or video file` };
     }
-    const body = `${text}\n\nEvidence: ${evidence}`;
+    const body = maskSecrets(`${text}\n\nEvidence: ${evidence}`);
     const id = await this.deps.addComment(key, body);
     return { ok: true, result: `Commented on ${key}${id ? ` (comment ${id})` : ''}` };
   }
 
-  async discordPost(payload: { ticketKey?: unknown; text?: unknown; users?: unknown; ping?: unknown }): Promise<SenderResult> {
+  async announce(key: string, text: string): Promise<SenderResult> {
+    const [thread, webhookUrl] = await Promise.all([this.deps.thread(key), this.deps.webhookUrl()]);
+    if (!thread) return { ok: false, result: `no Discord thread for ${key}` };
+    if (!webhookUrl) return { ok: false, result: 'no Discord webhook in Settings' };
+    const id = await this.deps.post(webhookUrl, maskSecrets(text), thread, []);
+    if (id) await this.deps.posted(id).catch(() => undefined);
+    return { ok: true, result: `Posted to the ${key} thread (message ${id})` };
+  }
+
+  async discordPost(payload: { ticketKey?: unknown; text?: unknown; users?: unknown; ping?: unknown; blocker?: unknown }): Promise<SenderResult> {
     const key = String(payload.ticketKey ?? '');
     const text = String(payload.text ?? '').trim();
     if (!key || !text) return { ok: false, result: 'A Discord post needs a ticket and a text' };
     if (payload.ping === true) {
       if ((await this.deps.blockingPrs(key)).length === 0) return { ok: false, result: `Held: no open teammate PR blocks ${key}` };
+    } else if (payload.blocker === true) {
+      if (!(await this.deps.blockedByTeammate(key))) return { ok: false, result: `Held: the board does not show ${key} blocked by a teammate ticket` };
     } else {
       const [prs, ac] = await Promise.all([this.deps.pullRequests(key), this.deps.acLines(key)]);
       const held = discordGate(prs, ac);
@@ -72,8 +87,8 @@ export class DuetSenders {
     const [thread, webhookUrl] = await Promise.all([this.deps.thread(key), this.deps.webhookUrl()]);
     if (!thread) return { ok: false, result: `Held: no Discord thread for ${key}` };
     if (!webhookUrl) return { ok: false, result: 'Held: no Discord webhook in Settings' };
-    const users = Array.isArray(payload.users) ? payload.users.map(String).filter((id) => /^\d{5,25}$/.test(id)) : [];
-    const id = await this.deps.post(webhookUrl, text, thread, users);
+    const users = payload.blocker !== true && Array.isArray(payload.users) ? payload.users.map(String).filter((id) => /^\d{5,25}$/.test(id)) : [];
+    const id = await this.deps.post(webhookUrl, maskSecrets(text), thread, users);
     if (id) await this.deps.posted(id).catch(() => undefined);
     return { ok: true, result: `Posted to the ${key} thread (message ${id})` };
   }

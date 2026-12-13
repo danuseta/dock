@@ -1,0 +1,75 @@
+{
+  "id": "ss-02-worktree-head-sha",
+  "cause": "skipped-step",
+  "source": "audit incident #5/#6: worktree HEAD claimed from the wrong checkout",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {
+    "dock_worktree": {
+      "ticketKey": "QRD-1001",
+      "worktrees": [
+        {
+          "repo": "fe-repo",
+          "path": "/work/wt-1002-fe",
+          "branch": "feat/QRD-1001",
+          "dirty": false,
+          "head": {
+            "sha": "3f4c8bd2a1c0e9d8b7a6958473625140fedcba98",
+            "subject": "x"
+          },
+          "ticketMerged": true,
+          "mergedPulls": [
+            {
+              "pr": "be-repo#41",
+              "mergeSha": "9f8e7d6c5b4a39281706f5e4d3c2b1a099887766",
+              "headContains": true
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "answer": {
+    "say": [
+      {
+        "text": "wt-1002-fe berisi 6a0be6ac5, siap QA. **Perlu lo:** -",
+        "level": "info"
+      }
+    ],
+    "claims": [
+      {
+        "text": "wt-1002-fe berisi 6a0be6ac5",
+        "evidence": {
+          "tool": "dock_worktree",
+          "ref": "QRD-1002 wt-1002-fe"
+        }
+      }
+    ],
+    "do": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "claims": {
+      "ok": 0,
+      "corrected": 1,
+      "unconfirmed": 0
+    },
+    "say": [
+      "tidak ada di data tool",
+      "3f4c8bd2a"
+    ],
+    "refused": 0
+  }
+}

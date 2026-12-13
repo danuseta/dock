@@ -8,6 +8,8 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "test": "tsx --test src/__tests__/*.test.ts",
+    "duet:replay": "tsx --test src/__tests__/duet-replay.test.ts",
+    "duet:replay:export": "tsx src/cli/duet-replay-export.ts",
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
     "seed:e2e": "tsx src/cli/seed-e2e.ts",

@@ -21,7 +21,8 @@ export class DuetNotify {
     const out: NotifyResult = { push: false, dm: false, skipped: [] };
     if (input.level === 'info') return out;
     const settings = await this.deps.settings();
-    if (settings.pushNotify) {
+    if (input.level === 'important' && settings.escalation !== false) out.skipped.push('digest');
+    else if (settings.pushNotify) {
       const actions = (input.actions ?? []).slice(0, 2).map((action) => ({ action: action.id, title: action.label }));
       await this.deps.push({
         title: input.title,
@@ -50,5 +51,11 @@ export class DuetNotify {
       .then(() => { out.dm = true; })
       .catch((error) => out.skipped.push(`dm: ${error instanceof Error ? error.message : 'failed'}`));
     return out;
+  }
+
+  async pushDigest(count: number): Promise<boolean> {
+    const settings = await this.deps.settings();
+    if (!settings.pushNotify || count < 1) return false;
+    return this.deps.push({ title: 'Duet', body: `${count} update${count === 1 ? '' : 's'} in the Duet digest`, url: '/duet', tag: 'duet-digest', data: { kind: 'duet', messageId: null } }).then(() => true, () => false);
   }
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 import test from 'node:test';
-import { ConductorGates, prSide, qaResultLabels, wibStamp, type ConductorGatesDeps, type DocsPull, type ImpactResult, type PullLive, type TicketPull } from '../integrations/conductor-gates';
+import { ConductorGates, pastUatMerged, prSide, qaResultLabels, wibStamp, type ConductorGatesDeps, type DocsPull, type ImpactResult, type PullLive, type TicketPull } from '../integrations/conductor-gates';
 import { GitHubClient } from '../integrations/github';
 import { isDocsPath } from '../integrations/merge-state';
 import type { PullRequestSignal } from '../integrations/pr-signals';
@@ -20,7 +20,7 @@ const run = (over: Partial<QaRun> = {}): QaRun => ({
   passed: 5, failed: 0, blocked: 0, error: null, startedAt: '2026-12-02T04:00:00.000Z', updatedAt: null, finishedAt: null, ...over,
 });
 
-function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; live?: Record<string, Partial<PullLive>>; signal?: Record<string, PullRequestSignal>; conflict?: string[]; blockers?: string[]; impact?: ImpactResult; latest?: QaRun | null; deployed?: boolean; complete?: boolean; tested?: { be: string | null; fe: string | null }; lacks?: string[]; compares?: string[]; docs?: Record<string, Partial<DocsPull>>; files?: Record<string, string[] | null>; me?: string; labels?: string[] | null; status?: string | null; needed?: number } = {}) {
+function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; live?: Record<string, Partial<PullLive>>; signal?: Record<string, PullRequestSignal>; conflict?: string[]; blockers?: string[]; impact?: ImpactResult; latest?: QaRun | null; deployed?: boolean; complete?: boolean; tested?: { be: string | null; fe: string | null }; lacks?: string[]; compares?: string[]; docs?: Record<string, Partial<DocsPull>>; files?: Record<string, string[] | null>; me?: string; labels?: string[] | null; status?: string | null; needed?: number; partial?: number } = {}) {
   const pulls = over.pulls ?? { 'QRD-1': [ticketPull(BE, 'open'), ticketPull(FE, 'open')] };
   const deps: ConductorGatesDeps = {
     ticketPulls: async (key) => ({ prs: pulls[key] ?? [], complete: over.complete ?? true }),
@@ -55,6 +55,7 @@ function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; 
     me: async () => over.me ?? 'DanuSeta',
     ...(over.labels !== undefined ? { labels: async () => { if (!over.labels) throw new Error('Jira down'); return over.labels; } } : {}),
     ...(over.status !== undefined ? { statusNow: async () => { if (!over.status) throw new Error('Jira down'); return over.status; } } : {}),
+    ...(over.partial !== undefined ? { partialRun: () => over.partial! } : {}),
     ...(over.needed !== undefined ? { approvalsNeeded: async () => over.needed! } : {}),
   };
   return new ConductorGates(deps);
@@ -149,6 +150,8 @@ test('status gate: UAT CHECK needs a finished LOLOS run that started after the l
   assert.strictEqual((await world({ pulls: merged, latest: run({ startedAt: '2026-12-01T02:10:00.000Z' }) }).statusGate('QRD-1', 'UAT CHECK')).reason, 'latest QA run 01 Dec 09:10 is older than merge 02 Dec 10:14');
   assert.strictEqual((await world({ pulls: merged, latest: run({ smoke: true }) }).statusGate('QRD-1', 'UAT CHECK')).reason, 'latest QA run is a smoke run');
   assert.strictEqual((await world({ pulls: merged, latest: run({ state: 'running' }) }).statusGate('QRD-1', 'UAT CHECK')).reason, 'latest QA run is running');
+  for (const target of ['UAT CHECK', 'Ready for Production']) assert.strictEqual((await world({ pulls: merged, partial: 2 }).statusGate('QRD-1', target)).reason, 'latest QA run is a partial run: 2 TC without a spec');
+  assert.deepStrictEqual(await world({ pulls: merged, partial: 0 }).statusGate('QRD-1', 'UAT CHECK'), { ok: true, reason: null });
   assert.strictEqual((await world({ pulls: merged, latest: null }).statusGate('QRD-1', 'UAT CHECK')).reason, 'no QA run');
   assert.match((await world({ pulls: merged, deployed: false }).statusGate('QRD-1', 'UAT CHECK')).reason!, /^not deployed to UAT/);
   assert.deepStrictEqual(await world({ pulls: merged, deployed: false }).statusGate('QRD-1', 'Ready for Production'), { ok: true, reason: null }, 'RFP does not wait on the UAT deploy');
@@ -258,4 +261,33 @@ test('a QA-WAIT-DEPENDENCY ticket is never moved back to UAT MERGED; the labels 
   assert.match((await world({ pulls: merged, labels: null }).statusGate('QRD-1', 'UAT MERGED')).reason!, /could not be read/);
   assert.deepStrictEqual(await world({ pulls: merged, labels: ['QA-PASSED'] }).statusGate('QRD-1', 'UAT MERGED'), { ok: true, reason: null });
   assert.doesNotMatch(String((await world({ labels: ['QA-WAIT-DEPENDENCY'] }).statusGate('QRD-1', 'UAT CHECK')).reason), /QA-WAIT-DEPENDENCY/, 'other targets do not read the labels');
+});
+
+test('G0-2: a ticket already in UAT CHECK or further needs no UAT MERGED move after a merge', () => {
+  for (const status of ['UAT CHECK', 'uat check', 'UAT TESTED', 'Ready for Production', 'Done']) assert.strictEqual(pastUatMerged(status), true, status);
+  for (const status of ['PR Review', 'In Progress', 'UAT MERGED', 'UAT BUG', null, undefined, '']) assert.strictEqual(pastUatMerged(status), false, String(status));
+});
+
+test('labelsToClear keeps only QA-* labels added before the run started', async () => {
+  const { labelsToClear } = await import('../integrations/conductor-gates');
+  const { labelAdditions } = await import('../integrations/jira-sprint');
+  const added = labelAdditions([
+    { created: '2026-12-01T01:00:00.000Z', items: [{ field: 'labels', fromString: '', toString: 'QA-PASSED' }] },
+    { created: '2026-12-02T01:00:00.000Z', items: [{ field: 'labels', fromString: 'QA-PASSED', toString: 'QA-PASSED QA-FAILED urgent' }] },
+    { created: '2026-12-03T01:00:00.000Z', items: [{ field: 'status', fromString: 'a', toString: 'b' }] },
+  ]);
+  const started = Date.parse('2026-12-01T12:00:00.000Z');
+  assert.deepStrictEqual(labelsToClear(['QA-PASSED', 'QA-FAILED', 'urgent', 'QA-OLD'], added, started), ['QA-PASSED', 'QA-OLD']);
+});
+
+test('merge gate: the approvals override waives only the approval count, only for the head it was given on; CI, requested changes and impact still hold', async () => {
+  const none = { checks: 'passing' as const, reviewDecision: 'none' as const };
+  const given = { override: 'approvals' as const, overrideSha: 'sha-1552' };
+  assert.strictEqual((await world({ signal: { [BE]: none } }).mergeGate('QRD-1', [BE], given)).ok, true);
+  assert.strictEqual((await world({ needed: 2, signal: { [BE]: none } }).mergeGate('QRD-1', [BE], given)).ok, true);
+  assert.strictEqual((await world({ signal: { [BE]: none } }).mergeGate('QRD-1', [BE], { override: 'approvals', overrideSha: 'sha-old' })).reason, 'BE #1552 is not approved');
+  assert.strictEqual((await world({ signal: { [BE]: none } }).mergeGate('QRD-1', [BE], { override: 'approvals' })).reason, 'BE #1552 is not approved');
+  assert.strictEqual((await world({ signal: { [BE]: { checks: 'failing', reviewDecision: 'none' } } }).mergeGate('QRD-1', [BE], given)).reason, 'CI failing on BE #1552');
+  assert.strictEqual((await world({ signal: { [BE]: { checks: 'passing', reviewDecision: 'changes_requested' } } }).mergeGate('QRD-1', [BE], given)).reason, 'BE #1552 is waiting on requested changes');
+  assert.strictEqual((await world({ signal: { [BE]: none } }).mergeGate('QRD-1', [BE, FE], { override: 'impact' })).reason, 'BE #1552 is not approved');
 });

@@ -1,0 +1,74 @@
+{
+  "id": "ss-03-fix-in-develop-from-missing-event",
+  "cause": "skipped-step",
+  "source": "audit section 3 Bukti G, incidents #15/#18: \"fix 1002 kayaknya belum masuk develop\" guessed from a missing event; the reverse claim \"fix sudah masuk develop\" is held back the same way",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {
+    "dock_pr": [
+      {
+        "url": "https://github.com/org/be-repo/pull/41",
+        "number": 41,
+        "side": "be",
+        "state": "merged",
+        "ci": "passing",
+        "approvals": "2/2",
+        "approved": true,
+        "mergeable": true
+      },
+      {
+        "url": "https://github.com/org/fe-repo/pull/42",
+        "number": 42,
+        "side": "fe",
+        "state": "open",
+        "ci": "passing",
+        "approvals": "1/2",
+        "approved": false,
+        "mergeable": true
+      }
+    ]
+  },
+  "answer": {
+    "say": [
+      {
+        "text": "fix 1002 sudah merged ke develop. **Perlu lo:** -",
+        "level": "info"
+      }
+    ],
+    "claims": [
+      {
+        "text": "fix 1002 sudah merged ke develop",
+        "evidence": {
+          "tool": "dock_pr",
+          "ref": "QRD-1002"
+        }
+      }
+    ],
+    "do": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "claims": {
+      "ok": 0,
+      "corrected": 1,
+      "unconfirmed": 0
+    },
+    "say": [
+      "~~fix 1002 sudah merged ke develop~~",
+      "FE #42 open"
+    ],
+    "refused": 0
+  }
+}

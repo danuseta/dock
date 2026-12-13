@@ -1,0 +1,31 @@
+{
+  "id": "g4-03c-guess-dummy-avatar-asks-owner",
+  "cause": "guess-change-asked-owner",
+  "source": "security-w4 M1: a product decision that looks like test or data wording must still go to the owner",
+  "reconstructed": true,
+  "kind": "guess-policy",
+  "input": {
+    "ticketKey": "QRD-1006",
+    "ac": "- The profile shows an avatar for each user\n- The list shows ten rows per page",
+    "decision": {
+      "n": 81,
+      "status": "GUESS",
+      "text": "Show a dummy avatar when there is none"
+    },
+    "job": {
+      "n": 81,
+      "answer": "change",
+      "text": "show a dummy avatar when the user has none",
+      "quote": {
+        "source": "ac",
+        "ref": "QRD-1006",
+        "text": "The profile shows an avatar for each user"
+      }
+    }
+  },
+  "shouldHave": {
+    "applied": false,
+    "ownerAsked": true,
+    "cites": []
+  }
+}

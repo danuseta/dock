@@ -1,7 +1,7 @@
 export const DUET_LEVELS = ['info', 'important', 'need-you'] as const;
 export type DuetLevel = typeof DUET_LEVELS[number];
 
-export const DUET_OP_TYPES = ['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'remind', 'ask', 'for-lead', 'docs-merge'] as const;
+export const DUET_OP_TYPES = ['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'remind', 'ask', 'for-lead', 'docs-merge', 'stop', 'clear-qa-labels', 'shell', 'propose-fix'] as const;
 export type DuetOpType = typeof DUET_OP_TYPES[number];
 
 export const STATUS_TARGETS = ['UAT MERGED', 'UAT CHECK', 'Ready for Production'] as const;
@@ -16,7 +16,7 @@ export interface GuessQuote { source: QuoteSource; ref: string; text: string }
 
 export type DuetOp =
   | { type: 'task'; ticketKey: string; prompt: string; fix: boolean }
-  | { type: 'qa'; ticketKey: string; prs: string[] }
+  | { type: 'qa'; ticketKey: string; prs: string[]; first?: boolean }
   | { type: 'merge'; ticketKey: string; prs: string[]; dependsOn: string[] }
   | { type: 'status'; ticketKey: string; target: StatusTarget }
   | { type: 'jira-comment'; ticketKey: string; text: string; evidence: string }
@@ -24,15 +24,19 @@ export type DuetOp =
   | { type: 'ping'; ticketKey: string; text: string; users: string[] }
   | { type: 'guess'; ticketKey: string; n: number; answer: 'keep' | 'change'; text: string | null; quote: GuessQuote }
   | { type: 'remind'; at: string; text: string; ticketKey: string | null }
-  | { type: 'ask'; question: string; choices: string[]; ticketKey: string | null }
+  | { type: 'ask'; question: string; choices: string[]; ticketKey: string | null; reason?: string | null }
   | { type: 'for-lead'; ticketKey: string | null; url: string; text: string }
-  | { type: 'docs-merge'; prs: string[] };
+  | { type: 'docs-merge'; prs: string[] }
+  | { type: 'stop'; ticketKey: string; what: 'qa' | 'task' }
+  | { type: 'clear-qa-labels'; ticketKey: string }
+  | { type: 'shell'; cmd: string }
+  | { type: 'propose-fix'; title: string; problem: string; evidence: string; suggestion: string };
 
 /** `undoJob`: the Conductor job an Undo button stops. */
 export interface DuetSayAction { id: string; label: string; primary: boolean; href?: string; op?: DuetOp; ops?: DuetOp[]; decisionId?: string; done?: string; undoJob?: string }
 /** A plain-text table of a Duet message: 2 to 5 columns, at most 20 rows. */
 export interface DuetTable { columns: string[]; rows: string[][] }
-export interface DuetSay { text: string; level: DuetLevel; actions: DuetSayAction[]; table?: DuetTable | null }
+export interface DuetSay { text: string; level: DuetLevel; actions: DuetSayAction[]; table?: DuetTable | null; reason?: string }
 
 export interface PlanUpsertOp {
   op: 'upsert';
@@ -50,7 +54,11 @@ export interface PlanUpsertOp {
 }
 export type PlanOp = PlanUpsertOp | { op: 'order'; ids: string[] } | { op: 'remove'; id: string };
 
-export interface DuetReply { say: DuetSay[]; plan: PlanOp[]; do: DuetOp[]; seen: string[]; refused: string[] }
+export const CLAIM_TOOLS = ['dock_jobs', 'dock_qa_run', 'dock_worktree', 'dock_pr', 'dock_jira_comments', 'dock_deploy', 'dock_dossier', 'dock_policy'] as const;
+export type ClaimTool = typeof CLAIM_TOOLS[number];
+export interface DuetClaim { text: string; evidence: { tool: ClaimTool; ref: string } | null }
+
+export interface DuetReply { say: DuetSay[]; plan: PlanOp[]; do: DuetOp[]; seen: string[]; refused: string[]; claims?: DuetClaim[]; level?: string; policy?: string }
 
 export type OpCheck<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -68,7 +76,8 @@ export const TABLE_MAX_ROWS = 20;
 const MAX_COLUMN = 40;
 const MAX_CELL = 300;
 const CODE_REF = /^[\w./ -]+:\d+(?:-\d+)?$/;
-const CONFIRMED_BY_DOCK = new Set<DuetOpType>(['merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'task', 'qa', 'docs-merge']);
+export const OVERRIDE_FIELDS = ['override', 'overrideBy', 'overrideReason', 'approvedBy', 'approvedAt', 'overrideSha', 'expectedSha'];
+const CONFIRMED_BY_DOCK = new Set<DuetOpType>(['merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'task', 'qa', 'docs-merge', 'stop', 'clear-qa-labels', 'shell']);
 
 export const isReservedActionId = (id: string) => id === 'merge' || id === 'merge-anyway' || id === 'later' || /^(choice|uat|docs)-/i.test(id) || /^undo:/i.test(id);
 
@@ -81,9 +90,25 @@ const key = (value: unknown) => {
 };
 const list = (value: unknown, max = 20) => (Array.isArray(value) ? value.map((item) => str(item, 500)).filter(Boolean).slice(0, max) : []);
 const fail = <T>(error: string): OpCheck<T> => ({ ok: false, error });
+const MAX_CLAIMS = 20;
+
+export function parseClaims(input: unknown): DuetClaim[] {
+  const claims: DuetClaim[] = [];
+  for (const raw of (Array.isArray(input) ? input : []).slice(0, MAX_CLAIMS)) {
+    if (!isRecord(raw)) continue;
+    const text = str(raw.text, 500);
+    if (!text) continue;
+    const evidence = isRecord(raw.evidence) ? raw.evidence : null;
+    const tool = evidence ? (CLAIM_TOOLS as readonly string[]).find((name) => name === str(evidence.tool, 40)) as ClaimTool | undefined : undefined;
+    const ref = evidence ? str(evidence.ref, 200) : '';
+    claims.push({ text, evidence: tool && ref ? { tool, ref } : null });
+  }
+  return claims;
+}
 
 export function validateOp(input: unknown): OpCheck<DuetOp> {
   if (!isRecord(input)) return fail('an op must be an object');
+  if (OVERRIDE_FIELDS.some((field) => field in input)) return fail('an op never carries an override: only the owner button in DOCK sets one');
   const type = str(input.type, 40);
   if (!(DUET_OP_TYPES as readonly string[]).includes(type)) return fail(`Refused op ${type || '(none)'}`);
   const ticketKey = key(input.ticketKey);
@@ -99,7 +124,7 @@ export function validateOp(input: unknown): OpCheck<DuetOp> {
       if (!ticketKey) return needKey();
       const prs = list(input.prs);
       if (prs.some((url) => !PULL.test(url))) return fail('qa prs must be GitHub pull request urls');
-      return { ok: true, value: { type: 'qa', ticketKey, prs } };
+      return { ok: true, value: { type: 'qa', ticketKey, prs, ...(input.first === true ? { first: true } : {}) } };
     }
     case 'merge': {
       if (!ticketKey) return needKey();
@@ -160,7 +185,7 @@ export function validateOp(input: unknown): OpCheck<DuetOp> {
     case 'ask': {
       const question = str(input.question, 1000);
       if (!question) return fail('ask needs a question');
-      return { ok: true, value: { type: 'ask', question, choices: list(input.choices, 6), ticketKey } };
+      return { ok: true, value: { type: 'ask', question, choices: list(input.choices, 6), ticketKey, reason: str(input.reason, 300) || null } };
     }
     case 'for-lead': {
       const url = str(input.url, 500);
@@ -171,6 +196,26 @@ export function validateOp(input: unknown): OpCheck<DuetOp> {
       const prs = list(input.prs, 100);
       if (prs.length === 0 || prs.some((url) => !PULL.test(url))) return fail('docs-merge needs GitHub pull request urls');
       return { ok: true, value: { type: 'docs-merge', prs } };
+    }
+    case 'stop': {
+      if (!ticketKey) return needKey();
+      const what = input.what === 'qa' || input.what === 'task' ? input.what : null;
+      if (!what) return fail('stop what must be qa or task');
+      return { ok: true, value: { type: 'stop', ticketKey, what } };
+    }
+    case 'clear-qa-labels':
+      return ticketKey ? { ok: true, value: { type: 'clear-qa-labels', ticketKey } } : needKey();
+    case 'shell': {
+      const cmd = str(input.cmd, 1200);
+      return cmd ? { ok: true, value: { type: 'shell', cmd } } : fail('shell needs a cmd');
+    }
+    case 'propose-fix': {
+      const title = str(input.title, 200);
+      const problem = str(input.problem, 1500);
+      const evidence = str(input.evidence, 1500);
+      if (!title || !problem) return fail('propose-fix needs a title and a problem');
+      if (!evidence) return fail('propose-fix needs evidence: what you saw, with ids or paths');
+      return { ok: true, value: { type: 'propose-fix', title, problem, evidence, suggestion: str(input.suggestion, 1500) } };
     }
   }
   return fail(`Refused op ${type}`);
@@ -262,7 +307,15 @@ function sayItem(input: unknown, refused: string[]): DuetSay | null {
     if (CONFIRMED_BY_DOCK.has(op.value.type)) { refused.push(`action ${id}: put ${op.value.type} in "do"; DOCK asks the developer itself`); continue; }
     actions.push({ id, label, primary: raw.primary === true, op: op.value });
   }
-  return table ? { text, level, actions, table } : { text, level, actions };
+  const reason = str(input.reason, 200);
+  return { text, level, actions, ...(table ? { table } : {}), ...(reason ? { reason } : {}) };
+}
+
+export function lastDuetBlock(text: string): { from: number; to: number; body: string } | null {
+  const last = [...text.matchAll(BLOCK)].pop();
+  if (!last || last.index === undefined) return null;
+  const bodyFrom = last.index + last[0].indexOf(last[1]);
+  return { from: bodyFrom, to: bodyFrom + last[1].length, body: last[1] };
 }
 
 export function parseDuetReply(text: string | null | undefined): { ok: true; reply: DuetReply } | { ok: false; error: string } {
@@ -276,6 +329,7 @@ export function parseDuetReply(text: string | null | undefined): { ok: true; rep
   }
   if (!isRecord(data)) return { ok: false, error: 'the duet block must be a JSON object' };
   const refused: string[] = [];
+  if (OVERRIDE_FIELDS.some((field) => field in data)) refused.push('an override field in the reply: only the owner button in DOCK sets one');
   const rawSay = typeof data.say === 'string' ? [{ text: data.say }] : Array.isArray(data.say) ? data.say : [];
   if (data.table !== undefined && data.table !== null && isRecord(rawSay[0]) && rawSay[0].table === undefined) rawSay[0] = { ...rawSay[0], table: data.table };
   else if (data.table !== undefined && data.table !== null && !rawSay.length) refused.push('table: a table needs a say text');
@@ -292,5 +346,8 @@ export function parseDuetReply(text: string | null | undefined): { ok: true; rep
     if (checked.ok) ops.push(checked.value);
     else refused.push(checked.error);
   }
-  return { ok: true, reply: { say, plan, do: ops, seen: list(data.seen, 200), refused } };
+  const claims = parseClaims(data.claims);
+  const level = str(data.level, 20);
+  const policy = str(data.policy, 100);
+  return { ok: true, reply: { say, plan, do: ops, seen: list(data.seen, 200), refused, ...(claims.length ? { claims } : {}), ...(level ? { level } : {}), ...(policy ? { policy } : {}) } };
 }

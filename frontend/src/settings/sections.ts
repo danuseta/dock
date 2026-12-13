@@ -139,7 +139,7 @@ const SECTION_FIELDS: Record<SectionId, string[]> = {
   review: ['Review when I say on it', 'LGTM when the review is clean', 'Send review findings to the Task session', 'Post the review to the thread', 'Reply after a fix', 'Remind reviewers', 'Re-review new commits without DOCK-FIX', 'Post delay', 'Re-review wait', 'Max rounds', 'Stop word'],
   planflow: ['Stages', 'Skip stage', 'Approval'],
   sousflow: ['Stages', 'Skip stage', 'After each stage', 'Light runner', 'Max production lines', 'Max production files', 'Worker model', 'Browser check', 'Blast check', 'Publish'],
-  duet: ['Daily new session', 'Start hour', 'Work days', 'Show the agenda on Home', 'Agenda template', 'Reset to default', 'Preview today'],
+  duet: ['Daily new session', 'Start hour', 'Work days', 'Show the agenda on Home', 'Agenda template', 'Reset to default', 'Preview today', 'Policies', 'Auto-confirm test GUESS', 'Tiered escalation', 'Need-you quota', 'Digest window', 'Owner override', 'Schedule', 'Workspace off time', 'Risk radar', 'Team nudges', 'UAT liaison', 'UAT liaison replies', 'Role split', 'Planner model', 'Cross-check', 'Undo', 'Dry run', 'Propose fixes', 'Weekly retro'],
   judge: ['Judge on or off', 'Judge account', 'Idle minutes', 'Answer cutoff'],
   qa: ['Run after PR', 'QA local'],
   messages: ['Message template', 'Preview', 'Reviewer tag', 'Review post', 'Review reply', 'Skill', 'Template', 'Personality', 'Guild personalities'],

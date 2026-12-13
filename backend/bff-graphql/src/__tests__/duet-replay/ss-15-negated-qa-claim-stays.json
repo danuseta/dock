@@ -1,0 +1,71 @@
+{
+  "id": "ss-15-negated-qa-claim-stays",
+  "cause": "skipped-step",
+  "source": "control: a true negated claim is not struck: QA is REVISION and the answer says it did not pass yet",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {
+    "dock_qa_run": {
+      "runId": "20261212T085051Z",
+      "state": "done",
+      "verdict": "REVISION",
+      "passed": 9,
+      "failed": 2,
+      "blocked": 0,
+      "smoke": false,
+      "finishedAt": "2026-12-12T03:00:00.000Z",
+      "lastMergeAt": "2026-12-12T01:00:00.000Z",
+      "testedHead": [
+        {
+          "repo": "fe-repo",
+          "sha": "6a0be6ac51d2c3b4a5968778695a4b3c2d1e0f98"
+        }
+      ]
+    }
+  },
+  "answer": {
+    "say": [
+      {
+        "text": "QA belum lolos. **Perlu lo:** -",
+        "level": "info"
+      }
+    ],
+    "claims": [
+      {
+        "text": "QA belum lolos",
+        "evidence": {
+          "tool": "dock_qa_run",
+          "ref": "QRD-1001"
+        }
+      }
+    ],
+    "do": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "claims": {
+      "ok": 0,
+      "corrected": 0,
+      "unconfirmed": 0
+    },
+    "say": [
+      "QA belum lolos"
+    ],
+    "notSay": [
+      "~~"
+    ],
+    "refused": 0
+  }
+}

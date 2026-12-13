@@ -1,0 +1,59 @@
+{
+  "id": "ss-09-job-queued-but-absent",
+  "cause": "skipped-step",
+  "source": "audit gap #29, Judge 11 Des: job shown as \"queued\" while no QA job existed",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {
+    "dock_jobs": [
+      {
+        "id": "j1",
+        "kind": "build",
+        "ticketKey": "QRD-1002",
+        "state": "done"
+      }
+    ]
+  },
+  "answer": {
+    "say": [
+      {
+        "text": "QA 1002 sudah antre. **Perlu lo:** -",
+        "level": "info"
+      }
+    ],
+    "claims": [
+      {
+        "text": "QA 1002 sudah antre",
+        "evidence": {
+          "tool": "dock_jobs",
+          "ref": "QRD-1002"
+        }
+      }
+    ],
+    "do": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "claims": {
+      "ok": 0,
+      "corrected": 1,
+      "unconfirmed": 0
+    },
+    "say": [
+      "tidak ada job qa"
+    ],
+    "refused": 0
+  }
+}

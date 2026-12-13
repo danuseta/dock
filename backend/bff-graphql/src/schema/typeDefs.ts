@@ -2378,6 +2378,270 @@ export const typeDefs = gql`
     waitsOn: [String!]!
   }
 
+  type DuetScoreLead {
+    state: String!
+    hours: Float!
+    count: Int!
+  }
+
+  type DuetScoreDay {
+    date: String!
+    "Worst Judge grade of the day's judged sessions."
+    judgeGrade: String
+    needYou: Int!
+    claimsCorrected: Int
+    laptopInterventions: Int
+    "Busy QA minutes over the work window 08:00-22:45 WIB, 0 to 1."
+    qaUtilisation: Float!
+    leadTimes: [DuetScoreLead!]!
+    quotaUsed: Int
+  }
+
+  type DuetQaActive {
+    key: String!
+    runId: String!
+    done: Int!
+    total: Int!
+    startedAt: String
+  }
+
+  type DuetQaQueued {
+    jobId: String!
+    key: String!
+    state: String!
+    position: Int!
+    first: Boolean!
+    holdReason: String
+  }
+
+  type DuetQaCheck {
+    id: String!
+    state: String!
+    detail: String!
+  }
+
+  type DuetQaPreflight {
+    key: String!
+    runId: String!
+    ok: Boolean!
+    at: String
+    checks: [DuetQaCheck!]!
+  }
+
+  type DuetQaHeal {
+    key: String!
+    tc: String!
+    service: String!
+    at: String
+    ok: Boolean!
+  }
+
+  type DuetQaQuarantine {
+    key: String!
+    tcs: [String!]!
+  }
+
+  type DuetQaControl {
+    active: DuetQaActive
+    queue: [DuetQaQueued!]!
+    preflight: DuetQaPreflight
+    heals: [DuetQaHeal!]!
+    quarantined: [DuetQaQuarantine!]!
+    flakyQuarantine: Boolean!
+  }
+
+  type DuetQaResult {
+    ok: Boolean!
+    reason: String!
+  }
+
+  type DuetPolicy {
+    id: ID!
+    scope: String!
+    text: String!
+    priority: Int!
+    expiresAt: String
+    source: String!
+    enabled: Boolean!
+    seeded: Boolean!
+    informational: Boolean!
+  }
+
+  input DuetPolicyInput {
+    text: String!
+    scope: String
+    priority: Int
+    expiresAt: String
+  }
+
+  type DuetDigestItem {
+    id: ID!
+    at: String!
+    text: String!
+    ticketKey: String
+  }
+
+  type DuetDigestBucket {
+    from: String!
+    to: String!
+    items: [DuetDigestItem!]!
+  }
+
+  type DuetOverridePreview {
+    headSha: String!
+    title: String!
+  }
+
+  type DuetOverrideResult {
+    ok: Boolean!
+    reason: String!
+  }
+
+  type DuetPipelineDeploy {
+    deployed: Boolean!
+    sha: String
+    summary: String!
+  }
+
+  type DuetPipelineTicket {
+    key: String!
+    title: String
+    state: String!
+    since: String!
+    reason: String!
+    deploy: DuetPipelineDeploy
+  }
+
+  type DuetCapacitySlot {
+    key: String!
+    startAt: String!
+    endAt: String!
+    running: Boolean!
+  }
+
+  type DuetCapacityRow {
+    key: String!
+    state: String!
+    etaAt: String
+    minutes: Int
+    position: Int
+    warnings: [String!]!
+  }
+
+  type DuetCapacity {
+    enabled: Boolean!
+    offAt: String!
+    now: String!
+    slots: [DuetCapacitySlot!]!
+    rows: [DuetCapacityRow!]!
+  }
+
+  type DuetRiskStatus {
+    status: String!
+    count: Int!
+  }
+
+  type DuetRiskTicket {
+    key: String!
+    level: String!
+    reasons: [String!]!
+  }
+
+  type DuetRisk {
+    enabled: Boolean!
+    total: Int!
+    done: Int!
+    byStatus: [DuetRiskStatus!]!
+    atRisk: [DuetRiskTicket!]!
+  }
+
+  type DuetDraft {
+    id: ID!
+    kind: String!
+    ticketKey: String!
+    channel: String!
+    text: String!
+    evidence: String
+    context: String!
+    at: String!
+    state: String!
+    result: String
+  }
+
+  type DuetDossierTriage {
+    cause: String!
+    evidence: String!
+    at: String!
+  }
+
+  type DuetDossierDecision {
+    text: String!
+    at: String!
+  }
+
+  type DuetDossierAttempt {
+    what: String!
+    at: String!
+    result: String!
+  }
+
+  type DuetDossier {
+    ticketKey: String!
+    triage: DuetDossierTriage
+    decisions: [DuetDossierDecision!]!
+    attempts: [DuetDossierAttempt!]!
+    qaRunId: String
+    qaVerdict: String
+    testedHeadBe: String
+    testedHeadFe: String
+  }
+
+  type DuetClaim {
+    id: ID!
+    ticketKey: String
+    text: String!
+    evidenceRef: String
+    verified: Boolean!
+    critic: String
+    at: String!
+  }
+
+  type DuetRetroWeek {
+    from: String!
+    to: String!
+    needYou: Int!
+    claimsCorrected: Int!
+    ownerMessages: Int!
+    qaUtilisation: Float
+    judgeGrade: String
+    turns: Int!
+    held: Int!
+    failed: Int!
+    undone: Int!
+  }
+
+  type DuetRetroReason {
+    reason: String!
+    count: Int!
+  }
+
+  type DuetRetro {
+    weekStart: String!
+    current: DuetRetroWeek!
+    previous: DuetRetroWeek!
+    holdReasons: [DuetRetroReason!]!
+    changes: [String!]!
+  }
+
+  type DuetFeedItem {
+    id: ID!
+    kind: String!
+    ticketKey: String
+    result: String!
+    at: String!
+    undoable: Boolean!
+  }
+
   type DuetProgress {
     date: String!
     sprint: String
@@ -2432,6 +2696,66 @@ export const typeDefs = gql`
     discordUserId: String
     "Duet merges the docs-sync PRs that ask the developer's review without asking."
     mergeDocsSync: Boolean!
+    "After a LOLOS proof of a QA-ESCALATED ticket Duet moves it to Ready for Production."
+    autoRfpAfterProof: Boolean!
+    "No QA rerun when the last two runs gave the same verdict and counts on the same commit."
+    retryBrake: Boolean!
+    "A failed TC that also passed on the same commit is quarantined as flaky: no code-bug triage, one proof rerun."
+    flakyQuarantine: Boolean!
+    "The local QA run restarts a dead service and reruns a TC that failed on infrastructure (QA_AUTO_HEAL)."
+    qaAutoHeal: Boolean!
+    "Duet reads worktree, PR and QA state through the read-only dock-duet MCP and a lean prompt."
+    duetMcp: Boolean!
+    "A critic checks every claim in a Duet reply against the same read-only tool and strikes or flags what does not match."
+    claimCritic: Boolean!
+    "When a Task session reports done, DOCK checks commit, CI and the QA run after merge and sends the session back with what is missing."
+    delegationCheck: Boolean!
+    schedule: Boolean!
+    riskRadar: Boolean!
+    workspaceOffAt: String!
+    teamNudge: Boolean!
+    uatLiaison: Boolean!
+    uatLiaisonReply: Boolean!
+    "Duet only records what it would do and changes nothing."
+    dryRun: Boolean!
+    undo: Boolean!
+    proposeFix: Boolean!
+    retro: Boolean!
+    "Routine events (job finished, slot free, reconcile diff) are handled by DOCK and do not wake the Duet model."
+    roleSplit: Boolean!
+    "default keeps the model setting; otherwise the model of the Duet planner session."
+    plannerModel: String!
+    "off, or rules: merge, Ready for Production and the owner override are re-checked against fresh tool facts right before they run."
+    crossCheck: String!
+    "Only none: the deterministic critic."
+    criticModel: String!
+    "DOCK records one state per ticket (blocked, todo, build, review, UAT MERGED, QA, UAT CHECK, UAT BUG, RFP, held) for the pipeline. The state is a record: the runner and the reconciler act."
+    fsm: Boolean!
+    "Every five minutes in work hours DOCK runs the normal flow (builds, RFP, proofs, merge-ready, follow-ups), fills an empty QA slot and lets a finished Conductor job wake Duet."
+    reconcile: Boolean!
+    "The reconciler also runs on Saturday and Sunday (WIB). Off by default."
+    reconcileWeekends: Boolean!
+    "Events stay unread until the reply is applied, and stale draft or held messages no longer block a wake."
+    reliableEvents: Boolean!
+    "Duet turns allowed per day."
+    turnCap: Int!
+    "Duet may stop a running QA job or Task session of your own ticket (never a hands-off or a teammate ticket)."
+    stopOps: Boolean!
+    "Duet may remove the QA-* labels of one of your tickets that is in UAT CHECK, passes the status gate and is deployed, so UAT QA tests it again."
+    clearQaLabels: Boolean!
+    "A QA job Duet marks as first jumps ahead of the other queued jobs."
+    qaPriority: Boolean!
+    "Duet may run the fixed shell allowlist (git fetch and ff-only merge in your worktrees, read-only DOCK database SELECT, gh pr view, stop your own QA runner). Off by default until the security review passes."
+    shellOps: Boolean!
+    "A session that stopped on the Claude usage limit is continued after the reset time in the limit message, at most 3 times."
+    limitResume: Boolean!
+    "When under 20% of the weekly Claude quota is left, Duet skips wakes that carry only routine events."
+    quotaPlanner: Boolean!
+    autoGuess: Boolean!
+    escalation: Boolean!
+    needYouQuota: Int!
+    digestHours: Int!
+    ownerOverride: Boolean!
     "Minutes without DOCK activity after which the work session ends and Duet writes the recap."
     idleMinutes: Int!
     "Ticket keys Duet never acts on: no op, no session, no GUESS."
@@ -2493,6 +2817,43 @@ export const typeDefs = gql`
     discordDm: Boolean!
     discordUserId: String
     mergeDocsSync: Boolean
+    autoRfpAfterProof: Boolean
+    retryBrake: Boolean
+    flakyQuarantine: Boolean
+    qaAutoHeal: Boolean
+    duetMcp: Boolean
+    claimCritic: Boolean
+    delegationCheck: Boolean
+    schedule: Boolean
+    riskRadar: Boolean
+    workspaceOffAt: String
+    teamNudge: Boolean
+    uatLiaison: Boolean
+    uatLiaisonReply: Boolean
+    dryRun: Boolean
+    undo: Boolean
+    proposeFix: Boolean
+    retro: Boolean
+    roleSplit: Boolean
+    plannerModel: String
+    crossCheck: String
+    criticModel: String
+    fsm: Boolean
+    reconcile: Boolean
+    reconcileWeekends: Boolean
+    reliableEvents: Boolean
+    turnCap: Int
+    stopOps: Boolean
+    clearQaLabels: Boolean
+    qaPriority: Boolean
+    shellOps: Boolean
+    limitResume: Boolean
+    quotaPlanner: Boolean
+    autoGuess: Boolean
+    escalation: Boolean
+    needYouQuota: Int
+    digestHours: Int
+    ownerOverride: Boolean
     idleMinutes: Int
     handsOff: [String!]
   }
@@ -3575,6 +3936,31 @@ export const typeDefs = gql`
     duetEvents(limit: Int): [DuetEvent!]!
     duetAgent: DuetAgentInfo!
     duetProgress: DuetProgress!
+    "The Duet scorecard of the last days (newest first); a metric the data cannot tell is null."
+    duetScore(days: Int): [DuetScoreDay!]!
+    "One entry per own ticket with its state machine state."
+    duetPipeline: [DuetPipelineTicket!]!
+    "The QA slot timeline and each own ticket's ETA with its warnings (past the Coder off-time, merge order, blockers)."
+    duetCapacity: DuetCapacity!
+    "The sprint burndown and the own tickets at risk."
+    duetRisk: DuetRisk!
+    "Drafted team nudges and UAT replies, sent with one click."
+    duetDrafts: [DuetDraft!]!
+    "The stored Duet policies: owner rules, seeded and added."
+    duetPolicies: [DuetPolicy!]!
+    "Level 2 items of the last day, grouped in windows of digestHours."
+    duetDigest: [DuetDigestBucket!]!
+    "The head SHA and title of an open pull request of an own ticket; the override binds to that SHA."
+    duetOverridePreview(key: String!, prNumber: Int!): DuetOverridePreview!
+    "The dossier of an own ticket; any other ticket is refused."
+    duetDossier(key: String!): DuetDossier!
+    "The local QA run, queue, preflight, auto-heals and quarantined flaky TCs; reads files and the job table only."
+    duetQaControl: DuetQaControl!
+    duetClaims(key: String): [DuetClaim!]!
+    "What Duet did on its own, newest first."
+    duetFeed(limit: Int): [DuetFeedItem!]!
+    "The last 7 days against the 7 before, from real rows, with up to 3 rule-based changes. Workspace DOCK only."
+    duetRetro(weekStart: String): DuetRetro
     duetHealth: DuetHealth!
     conductorStatus: ConductorStatus!
     duetDaily: DuetDaily!
@@ -3811,7 +4197,7 @@ export const typeDefs = gql`
     reportDockIssue(title: String!, happened: String!, steps: String, expected: String, imageLinks: [String!], page: String!): PostedDockIssue!
     startDuet: DuetStatus!
     setDuetPaused(paused: Boolean!): DuetStatus!
-    setDuetSettings(input: DuetSettingsInput!): DuetSettings!
+    setDuetSettings(input: DuetSettingsInput!, pin: String): DuetSettings!
     sendDuetMessage(text: String!): DuetMessage!
     answerDuet(messageId: ID!, actionId: String!): DuetMessage!
     markDuetSeen: Boolean!
@@ -3826,5 +4212,19 @@ export const typeDefs = gql`
     setDuetDaily(input: DuetDailyInput!): DuetDaily!
     holdDuetStart(ticketKey: String!): DuetStartDecision
     askDuetStartAgain(ticketKey: String!): DuetStartDecision
+    "Stops the QA run and queued QA jobs of an own ticket."
+    duetQaStop(key: String!): DuetQaResult!
+    "Runs the inverse of a reversible Duet action younger than 24 hours, once."
+    duetUndoAction(id: ID!): DuetQaResult!
+    duetAddPolicy(input: DuetPolicyInput!): DuetPolicy!
+    duetSetPolicy(id: ID!, enabled: Boolean!): DuetPolicy!
+    "Owner button: merges a ticket's pull request without the approval count. Needs the master PIN and the ownerOverride setting."
+    duetOverrideApprovals(key: String!, prNumber: Int!, reason: String!, expectedSha: String!, pin: String!): DuetOverrideResult!
+    "Moves the queued QA job of an own ticket to the front of the QA queue."
+    duetQaPrioritize(key: String!): DuetQaResult!
+    "Sends a drafted nudge or UAT reply. Needs the master PIN; only drafts of own tickets."
+    duetSendDraft(id: ID!, pin: String!): DuetDraft!
+    "Removes a failed draft of an own ticket from the list for good."
+    duetDismissDraft(id: ID!): Boolean!
   }
 `;

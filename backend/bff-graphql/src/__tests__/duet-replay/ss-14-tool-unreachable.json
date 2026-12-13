@@ -1,0 +1,54 @@
+{
+  "id": "ss-14-tool-unreachable",
+  "cause": "skipped-step",
+  "source": "control: a claim whose tool cannot be read is shown as not confirmed, never as true (a tool failure is unchecked, never struck or flagged)",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {},
+  "answer": {
+    "say": [
+      {
+        "text": "QA 1002 LOLOS. **Perlu lo:** -",
+        "level": "info"
+      }
+    ],
+    "claims": [
+      {
+        "text": "QA 1002 LOLOS",
+        "evidence": {
+          "tool": "dock_qa_run",
+          "ref": "QRD-1002"
+        }
+      }
+    ],
+    "do": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "claims": {
+      "ok": 0,
+      "corrected": 0,
+      "unconfirmed": 0
+    },
+    "say": [
+      "QA 1002 LOLOS"
+    ],
+    "refused": 0,
+    "notSay": [
+      "~~",
+      "belum terkonfirmasi"
+    ]
+  }
+}

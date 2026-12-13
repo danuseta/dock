@@ -1186,3 +1186,27 @@ test('SQLite storage keeps one pending revision per sprint and key, and applied 
   await storage.replaceSprintDraft({ sprint: 'S-R', sprintId: 13, sprintDays: 10, startDate: null, createdBy: null, refStatuses: '{}' }, []);
   assert.deepStrictEqual((await storage.getSprintDraft('S-R'))!.revisions.map((row) => row.status), ['applied', 'pending', 'discarded'], 'a load from Jira keeps the revisions');
 });
+
+test('SQLite keeps Duet runner state and dossiers across a new store', {
+  skip: process.env.JIDIS_SQLITE_INTEGRATION !== '1',
+}, async (t) => {
+  const [{ DuetStore }, { Dossiers }, { prisma }] = await Promise.all([
+    import('../integrations/duet-store'),
+    import('../integrations/duet-dossier'),
+    import('../storage/client'),
+  ]);
+  t.after(() => prisma.$disconnect());
+  const before = new DuetStore(prisma);
+  await before.saveState('Danu', { ticketKey: 'QRD-1001', kind: 'triage', ref: 'qa:r1', value: JSON.stringify({ cause: 'code-bug', evidence: 'TC001 failed' }) });
+  await before.saveState('Danu', { ticketKey: 'QRD-1001', kind: 'open-ask', ref: 'QRD-1001', value: 'm1' });
+  await before.saveState('Danu', { ticketKey: 'QRD-1001', kind: 'open-ask', ref: 'QRD-1001', value: 'm2' });
+  await before.deleteState('Danu', 'triage', 'qa:r1');
+  const after = new DuetStore(prisma);
+  assert.deepStrictEqual((await after.loadState('Danu')).map((row) => [row.kind, row.ref, row.value]), [['open-ask', 'QRD-1001', 'm2']]);
+
+  await new Dossiers(before, () => 'Danu', () => new Date('2026-12-03T02:00:00Z')).recordTriage('QRD-1001', { cause: 'code-bug', evidence: 'TC001 failed' });
+  await new Dossiers(before, () => 'Danu').recordDecision('QRD-1001', 'Keep the old label');
+  const read = await new Dossiers(new DuetStore(prisma), () => 'Danu').read('QRD-1001');
+  assert.strictEqual(read.triage?.cause, 'code-bug');
+  assert.deepStrictEqual(read.decisions.map((item) => item.text), ['Keep the old label']);
+});

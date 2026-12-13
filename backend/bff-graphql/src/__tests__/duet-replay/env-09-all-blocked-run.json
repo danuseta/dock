@@ -1,0 +1,28 @@
+{
+  "id": "env-09-all-blocked-run",
+  "cause": "environment",
+  "kind": "triage",
+  "source": "audit section 2 Bukti D: 16 runs with 0 tests running, all Blocked, counted as runs",
+  "reconstructed": true,
+  "input": {
+    "run": {
+      "runId": "20261212T085051Z",
+      "failed": 0,
+      "blocked": 11,
+      "tcs": [
+        {
+          "id": "TC001",
+          "state": "blocked",
+          "ac": [
+            1
+          ],
+          "note": "login needs a test account"
+        }
+      ]
+    },
+    "acCount": 4
+  },
+  "shouldHave": {
+    "cause": "environment"
+  }
+}

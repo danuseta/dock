@@ -66,6 +66,14 @@ function setup(options: { merged?: string[]; dirty?: string[]; live?: string[]; 
 }
 
 describe('worktrees', () => {
+  it('a read-only list does not write the mergedSince cache', async () => {
+    const { service, cache } = setup();
+    await service.list(true);
+    assert.equal(cache.has('mergedSince'), false);
+    await service.list();
+    assert.equal(cache.has('mergedSince'), true);
+  });
+
   it('lists every linked worktree per repo, not the main clone, with its ticket and merge state', async () => {
     const { service, be, fe, open } = setup();
     const list = await service.list();

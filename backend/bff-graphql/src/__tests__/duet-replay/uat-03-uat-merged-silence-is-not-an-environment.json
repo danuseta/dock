@@ -1,0 +1,31 @@
+{
+  "id": "uat-03-uat-merged-silence-is-not-an-environment",
+  "cause": "environment",
+  "kind": "uat-liaison",
+  "source": "the UAT agent only tests UAT CHECK tickets: two UAT MERGED tickets silent for more than 4h are not an environment finding; fake keys",
+  "reconstructed": true,
+  "input": {
+    "now": "2026-12-12T08:30:00.000Z",
+    "tickets": [
+      {
+        "key": "QRD-1101",
+        "status": "UAT MERGED",
+        "since": "2026-12-12T01:10:00.000Z",
+        "evidence": "20261212T010000Z",
+        "steps": [],
+        "comments": [{ "id": "o-QRD-1101", "at": "2026-12-12T01:10:00.000Z", "own": true, "text": "Merged." }]
+      },
+      {
+        "key": "QRD-1102",
+        "status": "UAT MERGED",
+        "since": "2026-12-12T01:15:00.000Z",
+        "evidence": "20261212T010000Z",
+        "steps": [],
+        "comments": [{ "id": "o-QRD-1102", "at": "2026-12-12T01:15:00.000Z", "own": true, "text": "Merged." }]
+      }
+    ]
+  },
+  "shouldHave": {
+    "environment": null
+  }
+}

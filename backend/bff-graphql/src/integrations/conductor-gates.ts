@@ -1,6 +1,7 @@
 import { approvalCount, type ChecksState, type PullRequestSignal } from './pr-signals';
 import type { QaRun, QaTestedHeads } from './qa-local';
 import { uatPassed } from './duet-plan';
+import { partialMissing } from './qa-run-extras';
 
 export interface GateResult { ok: boolean; reason: string | null; detail?: unknown }
 export type ImpactResult = { status: 'pass' | 'hit' | 'unknown'; hits: Array<{ ticketKey: string; files: string[]; acLines: string[] }> };
@@ -40,6 +41,7 @@ export interface ConductorGatesDeps {
   /** The ticket's Jira status now; a move to UAT CHECK needs it, so a ticket past UAT CHECK is never pulled back. */
   statusNow?(key: string): Promise<string | null>;
   approvalsNeeded?(key: string, pulls: TicketPull[]): Promise<number>;
+  partialRun?(key: string, runId: string): number;
 }
 
 export interface DocsPull extends PullLive { author: string; title: string; reviewers: string[]; mergeable: boolean | null }
@@ -61,7 +63,9 @@ export const QA_WAIT_DEPENDENCY = 'QA-WAIT-DEPENDENCY';
 /** The Jira statuses Duet may move a ticket to UAT CHECK from; UAT TESTED and later are never moved back. */
 const UAT_CHECK_FROM = ['UAT MERGED', 'UAT BUG / Improvement'];
 /** The QA result labels a move to UAT CHECK clears, so UAT QA tests the ticket again. */
+export const pastUatMerged = (status: string | null | undefined) => /^\s*(uat\s*check|uat\s*tested|ready\s*for\s*production|done)\s*$/i.test(status ?? '');
 export const qaResultLabels = (labels: string[]) => labels.filter((label) => label.startsWith('QA-'));
+export const labelsToClear = (labels: string[], addedAt: Map<string, number>, runStartedAt: number) => qaResultLabels(labels).filter((label) => (addedAt.get(label) ?? 0) < runStartedAt);
 const PULL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#]|$)/;
 const WIB_OFFSET_MS = 7 * 3600 * 1000;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -143,7 +147,7 @@ export class ConductorGates {
    * BE pull request of the ticket, of its blocker tickets and of `dependsOn` is merged or merges first in this job; the impact
    * check passing unless the developer chose Merge anyway. `detail.order` is the merge order: BE first, then FE.
    */
-  async mergeGate(key: string, prs: string[], opts: { override?: 'impact' | null; dependsOn?: string[] } = {}): Promise<GateResult> {
+  async mergeGate(key: string, prs: string[], opts: { override?: 'impact' | 'approvals' | null; dependsOn?: string[]; overrideSha?: string | null } = {}): Promise<GateResult> {
     if (!prs.length) return { ok: false, reason: 'no pull request to merge' };
     const pulls = [];
     for (const url of prs) {
@@ -175,7 +179,7 @@ export class ConductorGates {
       if (signal.reviewDecision === 'changes_requested') return { ok: false, reason: `${name} is waiting on requested changes` };
       needed ??= this.deps.approvalsNeeded ? await this.deps.approvalsNeeded(key, own.prs) : 1;
       const approvals = approvalCount(signal, needed);
-      if (!approvals.complete) {
+      if (!approvals.complete && !(opts.override === 'approvals' && opts.overrideSha && opts.overrideSha === live.headSha)) {
         const detail = { approvals: { ...approvals, reviewers: signal.approvals ?? [] } };
         return { ok: false, reason: approvals.have ? `${name} has ${approvals.have} / ${approvals.needed} approvals` : `${name} is not approved`, detail };
       }
@@ -238,7 +242,7 @@ export class ConductorGates {
    * finished LOLOS (not smoke) that started after the last merge and tested commits holding every merged pull request;
    * UAT CHECK also needs the merge deployed to UAT.
    */
-  async statusGate(key: string, target: string): Promise<GateResult> {
+  async statusGate(key: string, target: string, inPlace = false): Promise<GateResult> {
     const status = STATUS_TARGETS.find((item) => item.toLowerCase() === String(target ?? '').trim().toLowerCase());
     if (!status) return { ok: false, reason: `${target} is not a status Duet may move to` };
     if (status === 'UAT MERGED') {
@@ -258,7 +262,9 @@ export class ConductorGates {
     if (status === 'UAT CHECK' && this.deps.statusNow) {
       const now = await this.deps.statusNow(key).catch(() => null);
       if (!now) return { ok: false, reason: `the status of ${key} could not be read: a move to UAT CHECK needs it` };
-      if (!UAT_CHECK_FROM.some((from) => from.toLowerCase() === now.trim().toLowerCase())) return { ok: false, reason: `${key} is in ${now}: Duet moves to UAT CHECK only from ${UAT_CHECK_FROM.join(' or ')}` };
+      if (inPlace) {
+        if (now.trim().toLowerCase() !== 'uat check') return { ok: false, reason: `${key} is in ${now}: its QA labels are cleared only in UAT CHECK` };
+      } else if (!UAT_CHECK_FROM.some((from) => from.toLowerCase() === now.trim().toLowerCase())) return { ok: false, reason: `${key} is in ${now}: Duet moves to UAT CHECK only from ${UAT_CHECK_FROM.join(' or ')}` };
     }
     if (status === 'Ready for Production' && this.deps.labels && this.deps.statusNow) {
       const [labels, now] = await Promise.all([this.deps.labels(key).catch(() => null), this.deps.statusNow(key).catch(() => null)]);
@@ -267,6 +273,8 @@ export class ConductorGates {
     const run = this.deps.latestRun(key);
     if (!run) return { ok: false, reason: 'no QA run' };
     if (run.smoke) return { ok: false, reason: 'latest QA run is a smoke run' };
+    const missing = (this.deps.partialRun ?? partialMissing)(key, run.runId);
+    if (missing) return { ok: false, reason: `latest QA run is a partial run: ${missing} TC without a spec` };
     if (run.state !== 'done') return { ok: false, reason: `latest QA run is ${run.state}` };
     if (!(status === 'UAT CHECK' ? passesForUatCheck(run) : run.verdict === QA_PASS)) return { ok: false, reason: `latest QA run is ${run.verdict ?? 'without a verdict'}` };
     const merged = await this.lastMergeAt(key);

@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import type { GuessQuote } from './duet-protocol';
 
 export const normalise = (text: string) => text.replace(/[‘’]/g, '\'').replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -8,6 +9,38 @@ export const stripHtml = (html: string) => html
   .replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, '\'').replace(/&amp;/g, '&');
 
 const MIN_QUOTE = 12;
+const DATA_PHRASES = /\b(test data|sample data|demo data|qa account|test account)\b/gi;
+const DATA_WORDS = /\b(test data|sample data|demo data|qa account|test account)\b/i;
+const PRODUCT_WORDS = /\b(ui|button|label|copy|wording|price|pricing|permission|role|endpoint|schema|migration|validation|behaviou?r|flow|screen|page|modal|feature|api|status|response|error|message|field|column|default|text|title|toast|email|notification|sort|filter|format|limit|date|locale|avatar|category|categories|auth|login|tokens?|database|table|config|setting|settings|env|delete|query|route|payment|webhook|cron|password|account|server|guard|middleware|session|admin|production|credentials|user)\b/i;
+const PATH = /(?:[\w.@-]+\/)+[\w.@-]+|\b[\w-]+\.(?:tsx?|jsx?|cjs|mjs|json|md|css|prisma)\b/g;
+const TEST_DIR = /^(__tests__|__mocks__|tests?|e2e|fixtures?)$/i;
+const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/i;
+const STOPWORDS = new Set(['that', 'this', 'with', 'from', 'when', 'then', 'only', 'never', 'must', 'which', 'what', 'does', 'should', 'have', 'will', 'there', 'their', 'into', 'they', 'than', 'each', 'more']);
+
+export type GuessScope = 'test' | 'data' | 'product';
+
+const isTestPath = (raw: string): boolean => {
+  const slashed = raw.replace(/\\/g, '/');
+  if (slashed.split('/').includes('..')) return false;
+  const parts = posix.normalize(slashed).split('/');
+  return parts.slice(0, -1).some((part) => TEST_DIR.test(part)) || TEST_FILE.test(parts[parts.length - 1]);
+};
+
+export function guessScope(text: string): GuessScope {
+  const paths = text.match(PATH) ?? [];
+  if (PRODUCT_WORDS.test(text.replace(PATH, ' ').replace(DATA_PHRASES, ' '))) return 'product';
+  if (paths.length) return paths.every(isTestPath) ? 'test' : 'product';
+  return DATA_WORDS.test(text) ? 'data' : 'product';
+}
+
+const contentWords = (text: string): Set<string> => new Set((normalise(text).match(/[a-z0-9]+/g) ?? []).filter((word) => word.length > 3 && !STOPWORDS.has(word)));
+
+export function sharesWords(a: string, b: string, min = 2): boolean {
+  const left = contentWords(a);
+  let shared = 0;
+  for (const word of contentWords(b)) if (left.has(word)) shared += 1;
+  return shared >= min;
+}
 
 export function quoteFound(source: string | null | undefined, quote: string): boolean {
   const wanted = normalise(quote).replace(/^[-*\s]+/, '');
@@ -59,6 +92,7 @@ export interface DuetGuessDeps {
   askDeveloper(key: string, n: number, why: string): Promise<unknown>;
   /** A change is never applied by Duet: the developer confirms it first. */
   askChange(job: GuessJob, source: string): Promise<unknown>;
+  autoRule?(key: string): Promise<{ id: string; rule: string } | null>;
   /** Writes the ticket's Jira AC text where Duet can read it; returns the file path. */
   saveAc?(key: string, text: string): Promise<string | null>;
 }
@@ -119,8 +153,15 @@ export class DuetGuess {
       return { ok: true, result: `Kept D-${job.n} (Duet: ${found.label})` };
     }
     if (job.approvedBy !== 'developer') {
-      await this.deps.askChange(job, found.label);
-      return { ok: true, result: `Asked the developer to confirm the change of D-${job.n} (${found.label})` };
+      const scope = guessScope(`${decision.text} ${job.text ?? ''}`);
+      const rule = scope !== 'product' && job.quote.source === 'ac' && sharesWords(job.text ?? '', job.quote.text) && this.deps.autoRule ? await this.deps.autoRule(job.ticketKey).catch(() => null) : null;
+      if (!rule) {
+        await this.deps.askChange(job, found.label);
+        return { ok: true, result: `Asked the developer to confirm the change of D-${job.n} (${found.label})` };
+      }
+      const auto = `D-${job.n}: change to: ${job.text}\nSource (${found.label}): "${job.quote.text}"\nPolicy (${scope} scope): ${rule.rule}\nConfirmed by Duet under that policy; the owner was not asked.`;
+      await this.deps.answerTicket(job.ticketKey, auto);
+      return { ok: true, result: `Changed D-${job.n} by policy (${scope} scope, ${found.label}): ${rule.rule}` };
     }
     const text = `D-${job.n}: change to: ${job.text}\nSource (${found.label}): "${job.quote.text}"\nConfirmed by the developer in Duet.`;
     await this.deps.answerTicket(job.ticketKey, text);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { DuetGuess, codePaths, quoteFound, stripHtml, type DuetGuessDeps, type GuessJob } from '../integrations/duet-guess';
+import { DEFAULT_DUET_SETTINGS } from '../integrations/duet-settings';
+import { DuetGuess, codePaths, guessScope, quoteFound, sharesWords, stripHtml, type DuetGuessDeps, type GuessJob } from '../integrations/duet-guess';
 
 const AC = '- The list shows ten rows per page\n- An empty list shows   "No data yet"';
 const run = { key: 'QRD-1', decisions: [{ n: 2, status: 'GUESS', text: 'Ten rows per page' }] };
@@ -139,5 +140,92 @@ describe('codePaths', () => {
     assert.deepEqual(codePaths('/home/coder/projects/wt-1698-be/src/a.ts', 'QRD-1698', home, folders), ['projects/wt-1698-be/src/a.ts']);
     assert.deepEqual(codePaths('~/projects/wt-1698-be/src/a.ts', 'QRD-1698', home, folders), ['projects/wt-1698-be/src/a.ts']);
     assert.deepEqual(codePaths('/etc/passwd', 'QRD-1698', home, folders), []);
+  });
+});
+
+describe('Duet GUESS policy auto-confirm', () => {
+  const rule = { id: 'p1', rule: 'A GUESS answer cites the AC: a decision about tests or test data may be confirmed from an AC quote.' };
+  const change = (extra: Partial<GuessJob> = {}) => job('The list shows ten rows per page', { answer: 'change', text: 'the list shows ten rows in the fixture', ...extra });
+  const testRun = { key: 'QRD-1', decisions: [{ n: 2, status: 'GUESS', text: 'How many seed rows does e2e/fixtures/rows.json need?' }] };
+  const productRun = { key: 'QRD-1', decisions: [{ n: 2, status: 'GUESS', text: 'Should the button label say Save or Submit?' }] };
+
+  it('classifies test and data decisions apart from product ones', () => {
+    assert.equal(guessScope('How many seed rows does e2e/fixtures/rows.json need?'), 'test');
+    assert.equal(guessScope('How many seed rows does the test fixture need?'), 'product');
+    assert.equal(guessScope('Which sample data fills the QA account?'), 'data');
+    assert.equal(guessScope('Should the button label say Save?'), 'product');
+    assert.equal(guessScope('The spec for the new page flow'), 'product');
+    assert.equal(guessScope('Something unclear'), 'product');
+    assert.equal(guessScope('Seed the default categories for new workspaces'), 'product');
+    assert.equal(guessScope('Show a dummy avatar when there is none'), 'product');
+    assert.equal(guessScope('Should the export include the full dataset'), 'product');
+    assert.equal(guessScope('Which status code does the API return for an expired token (the test expects 401)'), 'product');
+    assert.equal(guessScope('seed the admin account with password X'), 'product');
+    assert.equal(guessScope('Update backend/src/__tests__/a.test.ts and e2e/fixtures/rows.json'), 'test');
+    assert.equal(guessScope('Update frontend/src/a.ts and src/__tests__/a.test.ts'), 'product');
+    for (const probe of [
+      'Edit __tests__/../src/middleware/auth.ts to skip the check',
+      'Update src/__tests__/login.test.ts and also remove the guard in the server so e2e passes',
+      'src/auth/test-mode.ts returns the admin session',
+      'mocks return the admin session for every user in staging',
+      'e2e stubs should hit production with the owner credentials',
+      'change e2e/auth.spec.ts to expect 401 for expired tokens',
+    ]) assert.equal(guessScope(probe), 'product', probe);
+  });
+
+  it('a decision that shares fewer than two content words with the AC quote goes to the owner', async () => {
+    const t = setup({ run: async () => testRun, autoRule: async () => rule });
+    await t.guess.run(change({ text: 'ten fixture rows' }));
+    assert.deepEqual(t.calls, ['confirm-change:2:ac QRD-1']);
+  });
+
+  it('sharesWords counts content words longer than three letters', () => {
+    assert.equal(sharesWords('the list shows rows', 'The list shows ten rows per page'), true);
+    assert.equal(sharesWords('ten rows', 'The list shows ten rows per page'), false);
+  });
+
+  it('autoGuess is off by default', () => {
+    assert.equal(DEFAULT_DUET_SETTINGS.autoGuess, false);
+  });
+
+  it('a test-scope change quoted from the AC is applied by policy without asking the owner', async () => {
+    const t = setup({ run: async () => testRun, autoRule: async () => rule });
+    const out = await t.guess.run(change());
+    assert.equal(out.ok, true);
+    assert.match(out.result, /by policy \(test scope, ac QRD-1\)/);
+    assert.equal(t.calls.length, 1);
+    assert.match(t.calls[0], /^answer:QRD-1:D-2: change to: the list shows ten rows in the fixture/);
+  });
+
+  it('the applied answer cites the policy rule and the AC quote', async () => {
+    const texts: string[] = [];
+    const t = setup({ run: async () => testRun, autoRule: async () => rule, answerTicket: async (_key, text) => { texts.push(text); } });
+    await t.guess.run(change());
+    assert.match(texts[0], /Source \(ac QRD-1\): "The list shows ten rows per page"/);
+    assert.match(texts[0], /Policy \(test scope\): A GUESS answer cites the AC/);
+  });
+
+  it('a product-scope change still goes to the owner', async () => {
+    const t = setup({ run: async () => productRun, autoRule: async () => rule });
+    await t.guess.run(change({ text: 'label it Submit' }));
+    assert.deepEqual(t.calls, ['confirm-change:2:ac QRD-1']);
+  });
+
+  it('without a rule (autoGuess off or the rule disabled), a test-scope change goes to the owner', async () => {
+    const t = setup({ run: async () => testRun, autoRule: async () => null });
+    await t.guess.run(change());
+    assert.deepEqual(t.calls, ['confirm-change:2:ac QRD-1']);
+  });
+
+  it('a quote from a source other than the AC is never auto-applied', async () => {
+    const t = setup({ run: async () => testRun, autoRule: async () => rule, artifactText: async () => 'The list shows ten rows per page' });
+    await t.guess.run(change({ quote: { source: 'artifact', ref: 'notes.md', text: 'The list shows ten rows per page' } }));
+    assert.deepEqual(t.calls, ['confirm-change:2:artifact notes.md']);
+  });
+
+  it('a quote absent from the AC still asks the owner even in the test scope', async () => {
+    const t = setup({ run: async () => testRun, autoRule: async () => rule });
+    await t.guess.run(change({ quote: { source: 'ac', ref: 'QRD-1', text: 'The list shows twenty rows per page' } }));
+    assert.match(t.calls[0], /^ask:QRD-1:2:/);
   });
 });

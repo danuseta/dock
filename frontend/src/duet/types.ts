@@ -95,6 +95,42 @@ export interface DuetSettings {
   discordDm: boolean;
   discordUserId: string | null;
   mergeDocsSync: boolean;
+  autoRfpAfterProof: boolean;
+  retryBrake: boolean;
+  flakyQuarantine: boolean;
+  qaAutoHeal: boolean;
+  duetMcp: boolean;
+  fsm: boolean;
+  reconcile: boolean;
+  reconcileWeekends: boolean;
+  reliableEvents: boolean;
+  turnCap: number;
+  stopOps: boolean;
+  clearQaLabels: boolean;
+  qaPriority: boolean;
+  shellOps: boolean;
+  limitResume: boolean;
+  quotaPlanner: boolean;
+  autoGuess: boolean;
+  escalation: boolean;
+  needYouQuota: number;
+  digestHours: number;
+  ownerOverride: boolean;
+  claimCritic: boolean;
+  delegationCheck: boolean;
+  schedule: boolean;
+  riskRadar: boolean;
+  workspaceOffAt: string;
+  teamNudge: boolean;
+  uatLiaison: boolean;
+  uatLiaisonReply: boolean;
+  roleSplit: boolean;
+  plannerModel: string;
+  crossCheck: string;
+  dryRun: boolean;
+  undo: boolean;
+  proposeFix: boolean;
+  retro: boolean;
   handsOff?: string[];
 }
 
@@ -126,6 +162,58 @@ export interface DuetProgress {
   percent: number;
   tickets: DuetProgressTicket[];
 }
+
+export interface DuetScoreLead {
+  state: string;
+  hours: number;
+  count: number;
+}
+
+export interface DuetScoreDay {
+  date: string;
+  judgeGrade: string | null;
+  needYou: number;
+  claimsCorrected: number | null;
+  laptopInterventions: number | null;
+  qaUtilisation: number;
+  leadTimes: DuetScoreLead[];
+  quotaUsed: number | null;
+}
+
+export interface DuetPipelineDeploy { deployed: boolean; sha: string | null; summary: string }
+export interface DuetPipelineTicket { key: string; title: string | null; state: string; since: string; reason: string; deploy?: DuetPipelineDeploy | null }
+export interface DuetCapacitySlot { key: string; startAt: string; endAt: string; running: boolean }
+export interface DuetCapacityRow { key: string; state: string; etaAt: string | null; minutes: number | null; position: number | null; warnings: string[] }
+export interface DuetCapacity { enabled: boolean; offAt: string; now: string; slots: DuetCapacitySlot[]; rows: DuetCapacityRow[] }
+export interface DuetRisk { enabled: boolean; total: number; done: number; byStatus: Array<{ status: string; count: number }>; atRisk: Array<{ key: string; level: string; reasons: string[] }> }
+export interface DuetDraft { id: string; kind: string; ticketKey: string; channel: string; text: string; evidence: string | null; context: string; at: string; state: string; result: string | null }
+
+export interface DuetDossier {
+  ticketKey: string;
+  triage: { cause: string; evidence: string; at: string } | null;
+  decisions: Array<{ text: string; at: string }>;
+  attempts: Array<{ what: string; at: string; result: string }>;
+  qaRunId: string | null;
+  qaVerdict: string | null;
+  testedHeadBe: string | null;
+  testedHeadFe: string | null;
+}
+
+export interface DuetClaim { id: string; ticketKey: string | null; text: string; evidenceRef: string | null; verified: boolean; critic: string | null; at: string }
+
+export interface DuetQaControl {
+  active: { key: string; runId: string; done: number; total: number; startedAt: string | null } | null;
+  queue: Array<{ jobId: string; key: string; state: string; position: number; first: boolean; holdReason: string | null }>;
+  preflight: { key: string; runId: string; ok: boolean; at: string | null; checks: Array<{ id: string; state: string; detail: string }> } | null;
+  heals: Array<{ key: string; tc: string; service: string; at: string | null; ok: boolean }>;
+  quarantined: Array<{ key: string; tcs: string[] }>;
+  flakyQuarantine: boolean;
+}
+
+export interface DuetFeedItem { id: string; kind: string; ticketKey: string | null; result: string; at: string; undoable: boolean }
+
+export interface DuetRetroWeek { from: string; to: string; needYou: number; claimsCorrected: number; ownerMessages: number; qaUtilisation: number | null; judgeGrade: string | null; turns: number; held: number; failed: number; undone: number }
+export interface DuetRetro { weekStart: string; current: DuetRetroWeek; previous: DuetRetroWeek; holdReasons: Array<{ reason: string; count: number }>; changes: string[] }
 
 export interface DuetAgentInfo {
   slug: string;
@@ -218,3 +306,28 @@ export const deadlineLabel = (deadline: string | null, now: Date = new Date()): 
 };
 
 export const HEARTBEAT_MS = 5 * 60 * 1000;
+
+export interface DuetPolicy {
+  id: string;
+  scope: string;
+  text: string;
+  priority: number;
+  expiresAt: string | null;
+  source: string;
+  enabled: boolean;
+  seeded: boolean;
+  informational: boolean;
+}
+
+export interface DuetDigestItem {
+  id: string;
+  at: string;
+  text: string;
+  ticketKey: string | null;
+}
+
+export interface DuetDigestBucket {
+  from: string;
+  to: string;
+  items: DuetDigestItem[];
+}

@@ -1,0 +1,79 @@
+{
+  "id": "env-04-busy-wake-fits",
+  "cause": "environment",
+  "source": "audit gap #21/#22, Judge 8 Des: handoff cut after 1002, facts lost to the prompt budget",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "- [GitHub] QRD-2000 event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text ",
+      "- [GitHub] QRD-2001 event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text ",
+      "- [GitHub] QRD-2002 event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text ",
+      "- [GitHub] QRD-2003 event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text ",
+      "- [GitHub] QRD-2004 event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text ",
+      "- [GitHub] QRD-2005 event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text ",
+      "- [GitHub] QRD-2006 event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text ",
+      "- [GitHub] QRD-2007 event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text ",
+      "- [GitHub] QRD-2008 event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text ",
+      "- [GitHub] QRD-2009 event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text ",
+      "- [GitHub] QRD-2010 event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text ",
+      "- [GitHub] QRD-2011 event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text ",
+      "- [GitHub] QRD-2012 event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text ",
+      "- [GitHub] QRD-2013 event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text ",
+      "- [GitHub] QRD-2014 event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text event text "
+    ],
+    "facts": {
+      "plan": [
+        "[id0] 1. QA QRD-1100: rerun after the merge rerun after the merge rerun after the merge rerun after the merge  (queued)",
+        "[id1] 2. QA QRD-1101: rerun after the merge rerun after the merge rerun after the merge rerun after the merge  (queued)",
+        "[id2] 3. QA QRD-1102: rerun after the merge rerun after the merge rerun after the merge rerun after the merge  (queued)",
+        "[id3] 4. QA QRD-1103: rerun after the merge rerun after the merge rerun after the merge rerun after the merge  (queued)",
+        "[id4] 5. QA QRD-1104: rerun after the merge rerun after the merge rerun after the merge rerun after the merge  (queued)",
+        "[id5] 6. QA QRD-1105: rerun after the merge rerun after the merge rerun after the merge rerun after the merge  (queued)",
+        "[id6] 7. QA QRD-1106: rerun after the merge rerun after the merge rerun after the merge rerun after the merge  (queued)",
+        "[id7] 8. QA QRD-1107: rerun after the merge rerun after the merge rerun after the merge rerun after the merge  (queued)",
+        "[id8] 9. QA QRD-1108: rerun after the merge rerun after the merge rerun after the merge rerun after the merge  (queued)",
+        "[id9] 10. QA QRD-1109: rerun after the merge rerun after the merge rerun after the merge rerun after the merge  (queued)"
+      ],
+      "mcp": true,
+      "guesses": [
+        "QRD-1003 D-69: keep the test scope (AC file /state/ac/QRD-1003.txt)",
+        "QRD-1003 D-70: keep the test scope (AC file /state/ac/QRD-1003.txt)",
+        "QRD-1003 D-71: keep the test scope (AC file /state/ac/QRD-1003.txt)",
+        "QRD-1003 D-72: keep the test scope (AC file /state/ac/QRD-1003.txt)",
+        "QRD-1003 D-73: keep the test scope (AC file /state/ac/QRD-1003.txt)"
+      ],
+      "memory": [
+        "Never merge on Friday"
+      ],
+      "done": [
+        "10:00 WIB QRD-1001 qa: did a thing did a thing did a thing did a thing did a thing did a thing did a thing did a thing ",
+        "10:01 WIB QRD-1001 qa: did a thing did a thing did a thing did a thing did a thing did a thing did a thing did a thing ",
+        "10:02 WIB QRD-1001 qa: did a thing did a thing did a thing did a thing did a thing did a thing did a thing did a thing ",
+        "10:03 WIB QRD-1001 qa: did a thing did a thing did a thing did a thing did a thing did a thing did a thing did a thing ",
+        "10:04 WIB QRD-1001 qa: did a thing did a thing did a thing did a thing did a thing did a thing did a thing did a thing ",
+        "10:05 WIB QRD-1001 qa: did a thing did a thing did a thing did a thing did a thing did a thing did a thing did a thing "
+      ]
+    },
+    "conductor": "Taking new work"
+  },
+  "tools": {},
+  "answer": {
+    "say": [],
+    "plan": [],
+    "do": [],
+    "claims": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "prompt": [
+      "Never merge on Friday",
+      "QRD-1003 D-69: keep the test scope (AC file /state/ac/QRD-1003.txt)",
+      "QRD-1003 D-70: keep the test scope (AC file /state/ac/QRD-1003.txt)",
+      "QRD-1003 D-71: keep the test scope (AC file /state/ac/QRD-1003.txt)",
+      "QRD-1003 D-72: keep the test scope (AC file /state/ac/QRD-1003.txt)",
+      "QRD-1003 D-73: keep the test scope (AC file /state/ac/QRD-1003.txt)"
+    ],
+    "promptMax": 2900,
+    "refused": 0
+  }
+}

@@ -6,18 +6,30 @@ import { Toast } from '../components/Toast';
 import { LoadingSkeleton } from '../components/LoadingSkeleton';
 import { markDoneToday } from '../duet/doneToday';
 import { DuetMessageItem } from '../duet/DuetMessageItem';
+import { DuetDossierDrawer } from '../duet/DuetDossierDrawer';
+import { DuetDigest } from '../duet/DuetDigest';
+import { DuetFeed } from '../duet/DuetFeed';
+import { DuetQaControl } from '../duet/DuetQaControl';
+import { DuetCapacity } from '../duet/DuetCapacity';
+import { DuetDrafts } from '../duet/DuetDrafts';
+import { DuetRiskCard } from '../duet/DuetRiskCard';
+import { DuetPipeline } from '../duet/DuetPipeline';
+import { claimsFor } from '../duet/pipeline';
 import { sessionUrl } from '../chat/sessionRoute';
 import { isPhone } from '../lib/phone';
 import { cn } from '../lib/cn';
 import { CACHED_QUERY_OPTIONS } from '../lib/queryPolicy';
-import { GET_DUET_ACTIONS, GET_DUET_AGENT, GET_DUET_MESSAGES, GET_DUET_PLAN, GET_DUET_PROGRESS, GET_DUET_STATUS } from '../graphql/queries';
-import { ADD_PLAN_ITEM, ANSWER_DUET, DUET_ACTIVITY, LOCK_PLAN_ITEM, MARK_DUET_SEEN, MOVE_PLAN_ITEM, REMOVE_PLAN_ITEM, SEND_DUET_MESSAGE, SET_DUET_PAUSED, SET_PLAN_ITEM_STATE, START_DUET } from '../graphql/mutations';
+import { GET_DUET_ACTIONS, GET_DUET_AGENT, GET_DUET_CAPACITY, GET_DUET_DRAFTS, GET_DUET_RISK, GET_DUET_CLAIMS, GET_DUET_DIGEST, GET_DUET_FEED, GET_DUET_RETRO, GET_DUET_MESSAGES, GET_DUET_PIPELINE, GET_DUET_PLAN, GET_DUET_QA_CONTROL, GET_DUET_PROGRESS, GET_DUET_SCORE, GET_DUET_STATUS } from '../graphql/queries';
+import { ADD_PLAN_ITEM, ANSWER_DUET, DUET_ACTIVITY, DUET_DISMISS_DRAFT, DUET_QA_PRIORITIZE, DUET_SEND_DRAFT, DUET_QA_STOP, DUET_UNDO_ACTION, LOCK_PLAN_ITEM, MARK_DUET_SEEN, MOVE_PLAN_ITEM, REMOVE_PLAN_ITEM, SEND_DUET_MESSAGE, SET_DUET_PAUSED, SET_PLAN_ITEM_STATE, START_DUET } from '../graphql/mutations';
 import { DuetProgressPanel } from '../duet/DuetProgressPanel';
+import { DuetScoreStrip } from '../duet/DuetScoreStrip';
+import { DuetRetroCard } from '../duet/DuetRetroCard';
 import { DuetSettingsDialog } from '../duet/DuetSettingsDialog';
-import { PLAN_FILTERS, actionTarget, TIMELINE_SHOWN, filterPlan, firstUnseenId, matchesFilter, moveTarget, openCount, reorder, workableLine, type DuetAction, type DuetAgentInfo, type DuetHealth, type DuetMessage, type DuetPlan, type DuetProgress, type DuetStatus, type MessageAction, type PlanFilter, type PlanItem } from '../duet/types';
+import { PLAN_FILTERS, actionTarget, TIMELINE_SHOWN, filterPlan, firstUnseenId, matchesFilter, moveTarget, openCount, reorder, workableLine, type DuetAction, type DuetAgentInfo, type DuetCapacity as DuetCapacityData, type DuetClaim, type DuetDraft as DuetDraftData, type DuetDigestBucket, type DuetFeedItem, type DuetHealth, type DuetMessage, type DuetPipelineTicket, type DuetPlan, type DuetProgress, type DuetRisk as DuetRiskData, type DuetQaControl as DuetQaControlData, type DuetRetro, type DuetScoreDay, type DuetStatus, type MessageAction, type PlanFilter, type PlanItem } from '../duet/types';
 
 const POLL_MS = 5000;
 const SLOW_POLL_MS = 30000;
+const MINUTE_POLL_MS = 60000;
 const panelClass = 'min-w-0 rounded-md border border-border bg-surface-0';
 const panelHeaderClass = 'flex items-center justify-between gap-3 border-b border-border px-5 py-4';
 const panelTitleClass = 'text-balance font-display text-base font-bold';
@@ -129,6 +141,21 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
   const { data: actionData, loading: actionsLoading, error: actionsError, refetch: refetchActions } = useQuery<{ duetActions: DuetAction[] }>(GET_DUET_ACTIONS, poll);
   const { data: agentData, refetch: refetchAgent } = useQuery<{ duetAgent: DuetAgentInfo }>(GET_DUET_AGENT, { ...CACHED_QUERY_OPTIONS, skip: false });
   const { data: progressData } = useQuery<{ duetProgress: DuetProgress | null; duetHealth: DuetHealth | null }>(GET_DUET_PROGRESS, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? SLOW_POLL_MS : 0 });
+  const { data: scoreData } = useQuery<{ duetScore: DuetScoreDay[] }>(GET_DUET_SCORE, { ...CACHED_QUERY_OPTIONS, variables: { days: 7 }, pollInterval: visible ? SLOW_POLL_MS * 4 : 0 });
+  const { data: pipelineData } = useQuery<{ duetPipeline: DuetPipelineTicket[] }>(GET_DUET_PIPELINE, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? SLOW_POLL_MS : 0 });
+  const { data: claimData } = useQuery<{ duetClaims: DuetClaim[] }>(GET_DUET_CLAIMS, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? SLOW_POLL_MS : 0 });
+  const { data: digestData } = useQuery<{ duetDigest: DuetDigestBucket[] }>(GET_DUET_DIGEST, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? SLOW_POLL_MS : 0 });
+  const { data: feedData } = useQuery<{ duetFeed: DuetFeedItem[] }>(GET_DUET_FEED, { ...CACHED_QUERY_OPTIONS, variables: { limit: 20 }, pollInterval: visible ? SLOW_POLL_MS : 0 });
+  const { data: retroData } = useQuery<{ duetRetro: DuetRetro | null }>(GET_DUET_RETRO, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? MINUTE_POLL_MS * 5 : 0 });
+  const { data: qaControlData } = useQuery<{ duetQaControl: DuetQaControlData }>(GET_DUET_QA_CONTROL, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? SLOW_POLL_MS : 0 });
+  const { data: capacityData } = useQuery<{ duetCapacity: DuetCapacityData }>(GET_DUET_CAPACITY, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? MINUTE_POLL_MS : 0 });
+  const { data: riskData } = useQuery<{ duetRisk: DuetRiskData }>(GET_DUET_RISK, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? MINUTE_POLL_MS : 0 });
+  const { data: draftData } = useQuery<{ duetDrafts: DuetDraftData[] }>(GET_DUET_DRAFTS, { ...CACHED_QUERY_OPTIONS, pollInterval: visible ? MINUTE_POLL_MS : 0 });
+  const [sendDraft, sendDraftState] = useMutation(DUET_SEND_DRAFT, { refetchQueries: [{ query: GET_DUET_DRAFTS }], awaitRefetchQueries: true });
+  const [dismissDraft] = useMutation(DUET_DISMISS_DRAFT, { refetchQueries: [{ query: GET_DUET_DRAFTS }], awaitRefetchQueries: true });
+  const [undoAction, undoActionState] = useMutation(DUET_UNDO_ACTION, { refetchQueries: [{ query: GET_DUET_FEED, variables: { limit: 20 } }, { query: GET_DUET_ACTIONS }], awaitRefetchQueries: true });
+  const [stopQa, stopQaState] = useMutation(DUET_QA_STOP, { refetchQueries: [{ query: GET_DUET_QA_CONTROL }], awaitRefetchQueries: true });
+  const [prioritizeQa, prioritizeQaState] = useMutation(DUET_QA_PRIORITIZE, { refetchQueries: [{ query: GET_DUET_QA_CONTROL }], awaitRefetchQueries: true });
   const [reportActivity, activityState] = useMutation(DUET_ACTIVITY);
   const [sendMessage, sendState] = useMutation<{ sendDuetMessage: DuetMessage }>(SEND_DUET_MESSAGE);
   const [answer] = useMutation<{ answerDuet: DuetMessage }>(ANSWER_DUET);
@@ -144,6 +171,7 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
   const messages = messageData?.duetMessages ?? [];
   const actions = actionData?.duetActions ?? [];
 
+  const [dossierKey, setDossierKey] = useState<string | null>(null);
   const [filter, setFilter] = useState<PlanFilter>('all');
   const [openId, setOpenId] = useState<string | null>(null);
   const [planOpen, setPlanOpen] = useState(!phone);
@@ -273,6 +301,10 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
         </div>
       </header>
 
+      <DuetScoreStrip days={scoreData?.duetScore ?? []} />
+
+      <DuetPipeline tickets={pipelineData?.duetPipeline ?? []} onOpen={setDossierKey} />
+
       {problems.length > 0 && (
         <div className="mb-4 flex-none rounded-md border border-status-conflict/40 bg-status-conflict-bg px-4 py-3 text-sm text-status-conflict" role="alert">
           <p className="flex items-center gap-2 font-semibold"><AlertTriangle size={15} aria-hidden="true" />Duet cannot work properly right now</p>
@@ -305,7 +337,7 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
                       <span className="h-px flex-1 bg-accent/40" aria-hidden="true" />{fence.count} new since you last looked<span className="h-px flex-1 bg-accent/40" aria-hidden="true" />
                     </li>
                   )}
-                  <DuetMessageItem message={message} onAct={act} />
+                  <DuetMessageItem message={message} onAct={act} claims={claimsFor(message, claimData?.duetClaims ?? [])} />
                 </React.Fragment>
               ))}
             </ol>
@@ -332,7 +364,7 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
           </div>
         </article>
 
-        <div className={cn('grid min-w-0 gap-5 min-[1101px]:h-full min-[1101px]:min-h-0', progressData?.duetProgress ? 'min-[1101px]:grid-rows-[auto_minmax(0,55fr)_minmax(0,45fr)]' : 'min-[1101px]:grid-rows-[minmax(0,55fr)_minmax(0,45fr)]')}>
+        <div className={cn('grid min-w-0 gap-5 min-[1101px]:h-full min-[1101px]:min-h-0', progressData?.duetProgress ? 'min-[1101px]:grid-rows-[auto_minmax(0,55fr)_minmax(0,45fr)_auto_auto]' : 'min-[1101px]:grid-rows-[minmax(0,55fr)_minmax(0,45fr)_auto_auto]')}>
           <DuetProgressPanel progress={progressData?.duetProgress ?? null} collapsible className="m-0" />
           <Section
             label="Next up"
@@ -447,8 +479,24 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
               </button>
             )}
           </Section>
+
+          <DuetCapacity capacity={capacityData?.duetCapacity ?? null} />
+
+          <DuetRiskCard risk={riskData?.duetRisk ?? null} onOpen={setDossierKey} />
+
+          <DuetDrafts drafts={draftData?.duetDrafts ?? []} busy={sendDraftState.loading} onSend={(id, pin) => sendDraft({ variables: { id, pin } }).catch(fail)} onDismiss={(id) => dismissDraft({ variables: { id } }).catch(fail)} />
+
+          <DuetQaControl control={qaControlData?.duetQaControl ?? null} busy={stopQaState.loading || prioritizeQaState.loading} onStop={(key) => stopQa({ variables: { key } }).catch(fail)} onFirst={(key) => prioritizeQa({ variables: { key } }).catch(fail)} />
+
+          <DuetDigest buckets={digestData?.duetDigest ?? []} onOpen={setDossierKey} />
+
+          <DuetFeed items={feedData?.duetFeed ?? []} busy={undoActionState.loading} onUndo={(id) => undoAction({ variables: { id } }).catch(fail)} />
+
+          <DuetRetroCard retro={retroData?.duetRetro ?? null} />
         </div>
       </div>
+
+      <DuetDossierDrawer ticketKey={dossierKey} onClose={() => setDossierKey(null)} />
 
       <DuetSettingsDialog open={settingsOpen} agent={agent} onClose={() => setSettingsOpen(false)} onSaved={() => { setToast({ message: 'Duet settings saved', type: 'success' }); void refetchAgent(); }} />
       <AddItemDialog open={addOpen} onClose={() => setAddOpen(false)} onAdded={() => setToast({ message: 'Added to the plan', type: 'success' })} onFail={failMessage} />

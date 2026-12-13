@@ -1,0 +1,24 @@
+{
+  "id": "env-13-approval-line-names-the-side",
+  "cause": "environment",
+  "kind": "approvals",
+  "source": "audit incident #18: \"BE 1/2, FE 1/2\" told wrong because only the GitHub reviewDecision was read",
+  "reconstructed": true,
+  "input": [
+    {
+      "side": "be",
+      "number": 51,
+      "have": 1,
+      "needed": 2
+    },
+    {
+      "side": "fe",
+      "number": 52,
+      "have": 1,
+      "needed": 2
+    }
+  ],
+  "shouldHave": {
+    "line": "BE 1/2, FE 1/2"
+  }
+}

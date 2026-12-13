@@ -1,0 +1,74 @@
+{
+  "id": "sr-04-worktree-clean-but-dirty",
+  "cause": "self-inflicted-rework",
+  "source": "audit incident #6: a worktree called clean while the ff refused because it was dirty",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {
+    "dock_worktree": {
+      "ticketKey": "QRD-1001",
+      "worktrees": [
+        {
+          "repo": "fe-repo",
+          "path": "/work/wt-1002-be",
+          "branch": "feat/QRD-1001",
+          "dirty": true,
+          "head": {
+            "sha": "6a0be6ac51d2c3b4a5968778695a4b3c2d1e0f98",
+            "subject": "x"
+          },
+          "ticketMerged": true,
+          "mergedPulls": [
+            {
+              "pr": "be-repo#41",
+              "mergeSha": "9f8e7d6c5b4a39281706f5e4d3c2b1a099887766",
+              "headContains": true
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "answer": {
+    "say": [
+      {
+        "text": "wt-1002-be bersih, QA jalan. **Perlu lo:** -",
+        "level": "info"
+      }
+    ],
+    "claims": [
+      {
+        "text": "wt-1002-be bersih",
+        "evidence": {
+          "tool": "dock_worktree",
+          "ref": "QRD-1002 wt-1002-be"
+        }
+      }
+    ],
+    "do": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "claims": {
+      "ok": 0,
+      "corrected": 1,
+      "unconfirmed": 0
+    },
+    "say": [
+      "belum di-commit"
+    ],
+    "refused": 0
+  }
+}

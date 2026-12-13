@@ -674,6 +674,54 @@ export const START_DUET = gql`
   }
 `;
 
+export const DUET_DISMISS_DRAFT = gql`
+  mutation DuetDismissDraft($id: ID!) {
+    duetDismissDraft(id: $id)
+  }
+`;
+
+export const DUET_SEND_DRAFT = gql`
+  mutation DuetSendDraft($id: ID!, $pin: String!) {
+    duetSendDraft(id: $id, pin: $pin) { id state result }
+  }
+`;
+
+export const DUET_UNDO_ACTION = gql`
+  mutation DuetUndoAction($id: ID!) {
+    duetUndoAction(id: $id) { ok reason }
+  }
+`;
+
+export const DUET_QA_STOP = gql`
+  mutation DuetQaStop($key: String!) {
+    duetQaStop(key: $key) { ok reason }
+  }
+`;
+
+export const DUET_QA_PRIORITIZE = gql`
+  mutation DuetQaPrioritize($key: String!) {
+    duetQaPrioritize(key: $key) { ok reason }
+  }
+`;
+
+export const DUET_ADD_POLICY = gql`
+  mutation DuetAddPolicy($input: DuetPolicyInput!) {
+    duetAddPolicy(input: $input) { id scope text priority expiresAt source enabled seeded informational }
+  }
+`;
+
+export const DUET_SET_POLICY = gql`
+  mutation DuetSetPolicy($id: ID!, $enabled: Boolean!) {
+    duetSetPolicy(id: $id, enabled: $enabled) { id scope text priority expiresAt source enabled seeded informational }
+  }
+`;
+
+export const DUET_OVERRIDE_APPROVALS = gql`
+  mutation DuetOverrideApprovals($key: String!, $prNumber: Int!, $reason: String!, $expectedSha: String!, $pin: String!) {
+    duetOverrideApprovals(key: $key, prNumber: $prNumber, reason: $reason, expectedSha: $expectedSha, pin: $pin) { ok reason }
+  }
+`;
+
 export const SET_DUET_PAUSED = gql`
   mutation SetDuetPaused($paused: Boolean!) {
     setDuetPaused(paused: $paused) { developer state sessionId paused since unseen needsYou promptVersion actionsToday }
@@ -681,8 +729,8 @@ export const SET_DUET_PAUSED = gql`
 `;
 
 export const SET_DUET_SETTINGS = gql`
-  mutation SetDuetSettings($input: DuetSettingsInput!) {
-    setDuetSettings(input: $input) { model effort pushNotify discordDm discordUserId mergeDocsSync handsOff }
+  mutation SetDuetSettings($input: DuetSettingsInput!, $pin: String) {
+    setDuetSettings(input: $input, pin: $pin) { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake flakyQuarantine qaAutoHeal duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap stopOps clearQaLabels qaPriority shellOps limitResume quotaPlanner autoGuess escalation needYouQuota digestHours ownerOverride claimCritic delegationCheck schedule riskRadar workspaceOffAt teamNudge uatLiaison uatLiaisonReply roleSplit plannerModel crossCheck dryRun undo proposeFix retro handsOff }
   }
 `;
 

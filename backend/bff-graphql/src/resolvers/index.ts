@@ -82,7 +82,7 @@ import { dockMode, ownRuns } from '../mode';
 import { conductor } from '../integrations/conductor-live';
 import { lightConflicts, mergeGateCard } from '../integrations/light-conflict-live';
 import { duetService } from '../integrations/duet-live';
-import { createDuetResolvers, withDuetEntry } from './duet';
+import { createDuetResolvers, rateLimitedPin, withDuetEntry } from './duet';
 import { buildIssueBody, currentBuild, dockIssueError, draftUrl, issueEnvironment, issueTitle, issuesRepo, reporterName, type IssueDraft } from '../integrations/dock-issues';
 import { forumTags } from '../integrations/forum-tags-live';
 import { ChangesInputError } from '../integrations/pull-changes';
@@ -500,7 +500,7 @@ async function requireUnlocked(context: AuthContext): Promise<void> {
   }
 }
 
-const duet = createDuetResolvers({ duet: () => duetService, conductor: () => conductor, mode: dockMode });
+const duet = createDuetResolvers({ duet: () => duetService, conductor: () => conductor, mode: dockMode, pin: rateLimitedPin(hasMasterPin, (pin) => storageAPI.verifyMasterPin(pin)) });
 
 export const resolvers = {
   Query: {
@@ -1560,7 +1560,7 @@ export const protectedQueries = [
   'planningSprints', 'sprintDraft', 'sprintDraftVisuals', 'planningChatPrompt', 'sprintPlanSignal', 'planningFlow', 'planningSplitPage', 'previewSprintDraftPublish', 'sprintDrift', 'acIncoming', 'ticketSummary', 'ticketReadiness', 'ticketGrade',
   'checkpoints', 'sousFlow', 'ticketSousFlow', 'mergeGate', 'lightRunStats', 'sousFlowPrompt', 'opsRules', 'sprintStart', 'workspaceResources', 'qaQueue', 'qaQueuePosition', 'worktrees',
   'judgeDays', 'judgeDay', 'judgeWaiting', 'judgeSettings', 'lessons',
-  'duetStatus', 'duetPlan', 'duetMessages', 'duetActions', 'duetEvents', 'duetAgent', 'duetProgress', 'duetHealth', 'conductorStatus',
+  'duetStatus', 'duetPlan', 'duetMessages', 'duetActions', 'duetEvents', 'duetAgent', 'duetProgress', 'duetScore', 'duetPipeline', 'duetCapacity', 'duetRisk', 'duetDrafts', 'duetDossier', 'duetClaims', 'duetFeed', 'duetRetro', 'duetPolicies', 'duetDigest', 'duetOverridePreview', 'duetQaControl', 'duetHealth', 'conductorStatus',
   'duetDaily', 'duetAgenda', 'previewDuetAgenda', 'duetStartDecision',
 ] as const;
 export const protectedMutations = [
@@ -1725,6 +1725,14 @@ export const protectedMutations = [
   'setDuetDaily',
   'holdDuetStart',
   'askDuetStartAgain',
+  'duetQaStop',
+  'duetUndoAction',
+  'duetQaPrioritize',
+  'duetSendDraft',
+  'duetDismissDraft',
+  'duetAddPolicy',
+  'duetSetPolicy',
+  'duetOverrideApprovals',
 ] as const;
 
 for (const field of protectedQueries) {

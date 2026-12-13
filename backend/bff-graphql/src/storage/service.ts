@@ -1325,8 +1325,8 @@ export class StorageService {
     return newest.reverse();
   }
 
-  countChatMessagesInState(sessionId: string, states: string[]) {
-    return this.db.chatMessage.count({ where: { sessionId, state: { in: states } } });
+  countChatMessagesInState(sessionId: string, states: string[], since?: Date) {
+    return this.db.chatMessage.count({ where: { sessionId, state: { in: states }, ...(since ? { at: { gte: since } } : {}) } });
   }
 
   async getQueuedChatMessages(machine: string, take: number) {
