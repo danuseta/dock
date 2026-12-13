@@ -12,7 +12,7 @@ const PROTOCOL = '2024-11-05';
 const TIMEOUT_MS = 20_000;
 
 export function httpBackend(baseUrl: string, token: string, fetcher: typeof fetch = fetch): DuetMcpBackend {
-  const root = `${baseUrl.replace(/\/+$/, '')}/ingest/duet-mcp`;
+  const root = `${baseUrl.replace(/\/+$/, '').replace(/\/ingest(\/.*)?$/, '')}/ingest/duet-mcp`;
   const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
   return {
     tools: async () => {
