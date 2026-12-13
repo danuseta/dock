@@ -1,7 +1,7 @@
 import express, { Router } from 'express';
 import { PinRateLimiter } from '../auth/session';
-import { markToolsFetched, type DuetMcp } from '../integrations/duet-mcp';
-import { duetMcp } from '../integrations/duet-live';
+import { type DuetMcp } from '../integrations/duet-mcp';
+import { duetMcp, rememberToolsFetch } from '../integrations/duet-live';
 import { OrchestratorService, orchestratorService } from '../integrations/orchestrator';
 import { ingestAuth } from './orchestrator';
 
@@ -18,7 +18,7 @@ export function createDuetMcpRouter(
   const calls = new Map<string, number[]>();
   router.use(ingestAuth(service, limiter));
   router.get('/tools', async (_request, response) => {
-    markToolsFetched();
+    void rememberToolsFetch();
     response.json({ tools: await mcp.list() });
   });
   router.post('/call', express.json({ limit: '8kb' }), async (request, response) => {

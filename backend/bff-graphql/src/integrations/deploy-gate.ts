@@ -3,9 +3,11 @@
 // failed that passed on the next run. A deploy is cumulative, so a merge counts as deployed once any successful run of the
 // repo's deploy workflow, on the branch the pull request merged into, ran on a commit that contains the merge commit.
 
+import { isDocsSyncPull } from './merge-state';
+
 export type DeployState = 'deployed' | 'deploying' | 'failed' | 'not-merged' | 'unknown';
 
-export interface GatePull { owner: string; repo: string; number: number; status: string }
+export interface GatePull { owner: string; repo: string; number: number; status: string; title?: string; headBranch?: string }
 export interface MergedPull { merged: boolean; mergeSha: string | null; mergedAt: string | null; base: string }
 export interface WorkflowRun { headSha: string; status: string; conclusion: string | null; createdAt: string; updatedAt: string; url: string }
 
@@ -65,7 +67,7 @@ async function repoDeploy(p: GatePull, deps: DeployGateDeps): Promise<RepoDeploy
 
 /** Ready only when the ticket has at least one merged pull request and every one of them is deployed. */
 export async function deployGate(key: string, deps: DeployGateDeps): Promise<DeployGate> {
-  const pulls = await deps.pulls(key);
+  const pulls = (await deps.pulls(key))?.filter((pull) => !isDocsSyncPull(pull)) ?? null;
   if (!pulls || !pulls.length) return { key, ready: false, repos: [], summary: 'no pull request found for this ticket' };
   const repos = await Promise.all(pulls.map((p) => repoDeploy(p, deps).catch((error) => ({
     repo: `${p.owner}/${p.repo}`, pull: p.number, state: 'unknown' as const, mergeSha: null, runUrl: null, finishedAt: null,

@@ -1122,6 +1122,12 @@ describe('DuetRunner flow (lead)', () => {
     assert.match(asks[0].text, /QRD-1647 QA-ESCALATED: run bukti 20261203T040000Z REVISION 10\/0\/4/);
   });
 
+  it('D4: a hands-off ticket in UAT CHECK with QA-ESCALATED gets no proof run', async () => {
+    const t = setup({ handsOff: ['QRD-1'], board: () => boardOf([ticket('QRD-1', 'UAT CHECK', { labels: ['QA-ESCALATED'] })]) });
+    await t.runner.runFlow();
+    assert.equal(t.jobs.filter((job) => job.payload?.proof).length, 0);
+  });
+
   it('D4: a proof run with 0 failed whose blocked TCs are a dependency and a test account continues with a Jira comment, no ask', async () => {
     let latest: RunnerQaRun | null = null;
     const t = setup({ board: () => boardOf([ticket('QRD-1647', 'UAT CHECK', { labels: ['QA-ESCALATED'] })]), latestRun: () => latest });

@@ -47,7 +47,7 @@ import {
 } from './duet-plan';
 import { conductorJobLines, doneLines, DUET_AUTHORITY, DUET_EVENTS, DUET_GATES, DUET_PROMPT, DUET_PROMPT_VERSION, DUET_PROTOCOL, duetProtocol, shownGuessLines } from './duet-prompt';
 import { criticText, delegationGaps, DELEGATION_PROMPT_START, delegationPrompt, isDoneReport, type ToolFetch } from './duet-critic';
-import { DuetMcp, firstLine, framed, mcpWired } from './duet-mcp';
+import { DuetMcp, TOOLS_FETCHED_KEY, firstLine, framed, lastToolsFetchAt, markToolsFetched, mcpWired } from './duet-mcp';
 import { crossCheck } from './duet-crosscheck';
 import { plannerModel } from './duet-roles';
 import { PLAN_KINDS } from './duet-protocol';
@@ -99,7 +99,19 @@ const UNAVAILABLE = 'Duet runs on the workspace DOCK only';
 
 const developer = () => reporterName();
 const setting = async (key: string) => (await storage.getSettingValues([key])).find((row) => row.key === key)?.value ?? null;
-const readSettings = async (): Promise<DuetSettings> => readDuetSettings(await setting(DUET_SETTINGS_KEY));
+let toolsFetchHydrated = false;
+const readSettings = async (): Promise<DuetSettings> => {
+  if (!toolsFetchHydrated) {
+    toolsFetchHydrated = true;
+    const at = Number(await setting(TOOLS_FETCHED_KEY));
+    if (!lastToolsFetchAt() && at > 0) markToolsFetched(at);
+  }
+  return readDuetSettings(await setting(DUET_SETTINGS_KEY));
+};
+export const rememberToolsFetch = (at = Date.now()) => {
+  markToolsFetched(at);
+  return storage.upsertSetting(TOOLS_FETCHED_KEY, String(at)).catch(() => undefined);
+};
 const iso = (date: Date | null | undefined) => (date ? date.toISOString() : null);
 
 let tickets: any[] = [];

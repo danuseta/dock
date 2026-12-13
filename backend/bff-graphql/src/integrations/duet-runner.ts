@@ -971,7 +971,8 @@ export class DuetRunner {
    */
   private async proveEscalated(tickets: BoardTicket[], rows: string[][]): Promise<void> {
     const now = this.deps.now();
-    for (const ticket of tickets.filter((item) => isUatCheck(item.status) && item.labels.includes(QA_ESCALATED))) {
+    const handsOff = new Set(((await this.deps.settings()).handsOff ?? []).map((key) => key.toUpperCase()));
+    for (const ticket of tickets.filter((item) => isUatCheck(item.status) && item.labels.includes(QA_ESCALATED) && !handsOff.has(item.key.toUpperCase()))) {
       const did = `Queued proof ${ticket.key}`;
       const queued = (await this.recent(did, new Date(now.getTime() - PROOF_TTL_MS))).filter((row) => LIVE_STATES.has(row.result.split(':')[0]));
       if (!queued.length) {
