@@ -97,3 +97,16 @@ test('a pull request merged into another ticket branch does not hold the gate (F
   assert.equal(gate.ready, true);
   assert.match(gate.repos[1].detail, /merged into feat\/QRD-1296/);
 });
+
+test('a docs sync pull request a bot opened after the merge does not hold the ticket back', async () => {
+  const gate = await deployGate('QRD-1', deps({
+    pulls: [
+      { ...BE, number: 1652, status: 'merged', title: 'fix(QRD-1): preview draft merge', headBranch: 'fix/QRD-1-preview-draft-merge' },
+      { ...BE, number: 1653, status: 'open', title: 'docs: sync for #1652 (QRD-1)', headBranch: 'docs/auto-update/QRD-1-pr-1652' },
+    ],
+    merged: { 1652: { sha: 'b28ac10', at: '2026-12-13T12:31:00Z' } },
+    runs: { 'ms-admin-worker-backend': [run('b28ac10', 'completed', 'success', '2026-12-13T12:31:30Z')] },
+  }));
+  assert.equal(gate.ready, true);
+  assert.deepEqual(gate.repos.map((r) => r.pull), [1652]);
+});

@@ -20,7 +20,7 @@ async function client() {
 async function pulls(key: string): Promise<GatePull[] | null> {
   const cached = await github.cachedPullRequestsForTicket(key);
   const list = cached && cached.length ? cached : (await github.freshPullRequestsForTicket(key)).prs;
-  return (list || []).map((p: any) => ({ owner: p.owner, repo: p.repo, number: Number(p.number || p.pullNumber), status: String(p.status || 'open') }));
+  return (list || []).map((p: any) => ({ owner: p.owner, repo: p.repo, number: Number(p.number || p.pullNumber), status: String(p.status || 'open'), title: String(p.title || ''), headBranch: String(p.headBranch || p.head?.ref || '') }));
 }
 
 export async function deployGateFor(key: string): Promise<DeployGate> {

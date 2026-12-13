@@ -58,6 +58,7 @@ export const defuse = (text: string) => text.replace(/<{3,}/g, '<<').replace(/>{
 
 export const framed = (text: string) => (text ? `${DATA_OPEN}${defuse(text)}${DATA_CLOSE}` : text);
 
+export const TOOLS_FETCHED_KEY = 'duetMcpToolsFetchedAt';
 let toolsFetchedAt = 0;
 export const markToolsFetched = (at = Date.now()) => { toolsFetchedAt = at; };
 export const lastToolsFetchAt = () => toolsFetchedAt;
