@@ -208,3 +208,16 @@ test('the wake facts carry the need-you count and at most the policies that fit 
 test('the boot protocol keeps the plain-text table rule', () => {
   assert.ok(DUET_PROTOCOL.includes('(no markdown, no HTML)'));
 });
+
+test('a boot prompt with the MCP and shell on never exceeds the send limit and keeps room for the data', async () => {
+  const { bootPrompt } = await import('../integrations/duet-prompt');
+  const facts = { plan: Array.from({ length: 60 }, (_, index) => `[id${index}] QA QRD-${index} ${'rerun after the merge '.repeat(5)}`), shell: true, mcp: true };
+  const crowded = bootPrompt({ handoff: 'y'.repeat(20000), facts, decisions: [], memory: Array.from({ length: 30 }, (_, index) => `owner rule ${index} ${'z'.repeat(150)}`), today: '2026-12-12' });
+  assert.ok(crowded.length <= MAX_PROMPT_CHARS, `${crowded.length}`);
+  for (const [mcp, shell] of [[false, false], [true, false], [false, true], [true, true]]) {
+    const prompt = bootPrompt({ handoff: 'x'.repeat(5000), facts: { plan: [], mcp, shell }, decisions: [], memory: [], today: '2026-12-12' });
+    assert.ok(prompt.length <= MAX_PROMPT_CHARS, `${mcp} ${shell} ${prompt.length}`);
+  }
+  const prompt = bootPrompt({ handoff: 'x'.repeat(5000), facts: { plan: [], mcp: true, shell: true }, decisions: [], memory: [], today: '2026-12-12' });
+  assert.ok((prompt.match(/x/g) ?? []).length >= 550, `${(prompt.match(/x/g) ?? []).length}`);
+});
