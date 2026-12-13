@@ -36,6 +36,16 @@ export interface DuetGuardDeps {
   title(sessionId: string): Promise<string | null>;
   refused(sessionId: string, what: string, stopped: boolean): Promise<unknown>;
   refuseAsk(): Error;
+  allowAsk?(sessionId: string, id: number): Promise<unknown>;
+}
+
+export function ownMcpAsk(input: unknown): boolean {
+  if (!isRecord(input) || input.kind !== 'permission') return false;
+  let body: unknown = input.body;
+  if (typeof body === 'string') {
+    try { body = JSON.parse(body); } catch { return false; }
+  }
+  return isRecord(body) && typeof body.tool === 'string' && DUET_MCP_TOOL.has(body.tool);
 }
 
 export function guardDuetChat(chat: DuetGuardChat, deps: DuetGuardDeps): void {
@@ -67,6 +77,11 @@ export function guardDuetChat(chat: DuetGuardChat, deps: DuetGuardDeps): void {
   const ask = chat.ask.bind(chat);
   chat.ask = async (input, machine) => {
     const id = await isDuet(input);
+    if (id && deps.allowAsk && ownMcpAsk(input)) {
+      const created = await ask(input, machine);
+      if (isRecord(created) && typeof created.id === 'number' && created.closed !== true) await deps.allowAsk(id, created.id);
+      return created;
+    }
     if (id) {
       await deps.refused(id, `a ${isRecord(input) ? String(input.kind ?? 'permission') : 'permission'} request`, false).catch(() => undefined);
       throw deps.refuseAsk();

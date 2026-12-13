@@ -1871,6 +1871,7 @@ export function startDuet(): void {
       ? duetRunner.discardTurn(sessionId, what)
       : duetRunner.refuseRequest(sessionId, what)),
     refuseAsk: () => new OrchestratorInputError('Duet sessions are read-only: DOCK refuses every permission and plan request'),
+    allowAsk: async (sessionId, id) => (mcpWired((await readSettings()).duetMcp) ? chatService.answerInteraction(sessionId, id, 'allow', null, null) : chatService.answerInteraction(sessionId, id, 'deny', null, null)),
   });
   guarded = true;
   const turnEndedBefore = chatService.onTurnEnded;
