@@ -45,13 +45,14 @@ export class JiraAPI {
   }
 
   async getTicket(key: string) {
+    if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(String(key).trim().toUpperCase())) return null;
     try {
       const { credentials } = await this.getConfiguration();
       return await this.jiraService.getTicketDetails(credentials, key);
     } catch (error: any) {
       const statusCode = Number.isInteger(error?.response?.status) ? error.response.status : undefined;
       if (statusCode === 404) return null;
-      console.error(`[BFF JiraAPI] Error getting ticket ${key}:`, statusCode || error?.code || error?.message || 'unknown error');
+      if (!error?.paused) console.error(`[BFF JiraAPI] Error getting ticket ${key}:`, statusCode || error?.code || error?.message || 'unknown error');
       throw new JiraTicketLookupError(statusCode);
     }
   }

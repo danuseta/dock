@@ -197,6 +197,13 @@ test('status gate: the commits the QA run tested must contain every merged pull 
   assert.strictEqual(await world({ pulls: merged }).testedGap('QRD-1', run()), null);
 });
 
+test('a merged widget PR is not compared against the tested FE commit, which lives in the dashboard repo', async () => {
+  const widget = 'https://github.com/qonekid/qonflo-chat-widget/pull/64';
+  const compares: string[] = [];
+  assert.strictEqual(await world({ pulls: { 'QRD-1': [ticketPull(BE, 'merged'), ticketPull(widget, 'merged')] }, compares }).testedGap('QRD-1', run()), null);
+  assert.deepStrictEqual(compares, ['ms-admin-worker-backend:merge-1552...ee76c9678']);
+});
+
 test('a move to UAT CHECK clears only the QA result labels', () => {
   assert.deepStrictEqual(qaResultLabels(['QA-ESCALATED', 'alvinPass', 'QA-DONE-NOT-PASSED', 'QA-PASSED', 'UAT', 'qa-notes']), ['QA-ESCALATED', 'QA-DONE-NOT-PASSED', 'QA-PASSED']);
 });

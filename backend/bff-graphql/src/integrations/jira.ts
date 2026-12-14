@@ -33,14 +33,48 @@ function cleanProjectKeys(projectKeys: string[] = []): string[] {
     .filter((key) => /^[A-Z][A-Z0-9_]{0,19}$/.test(key)))];
 }
 
+const RATE_LIMIT_PAUSE_MS = 60_000;
+let pausedUntil = 0;
+
+export class JiraRateLimitError extends Error {
+  readonly response = { status: 429 };
+  readonly paused = true;
+  constructor(until: number) {
+    super(`Jira rate limit: paused until ${new Date(until).toISOString()}`);
+  }
+}
+
+export function jiraPausedUntil(): number {
+  return pausedUntil;
+}
+
+export function pauseOnRateLimit(status: number | undefined, retryAfter: unknown, now = Date.now()): void {
+  if (status !== 429) return;
+  const seconds = Number(retryAfter);
+  pausedUntil = Math.max(pausedUntil, now + (Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : RATE_LIMIT_PAUSE_MS));
+}
+
+export function resetJiraPause(): void {
+  pausedUntil = 0;
+}
+
 export class JiraClient {
   private getClient(credentials: JiraCredentials): AxiosInstance {
     const auth = Buffer.from(`${credentials.email.trim()}:${credentials.apiToken.trim()}`).toString('base64');
-    return axios.create({
+    const client = axios.create({
       baseURL: atlassianBaseUrl(credentials.domain),
       headers: { Authorization: `Basic ${auth}`, Accept: 'application/json' },
       timeout: 10000,
     });
+    client.interceptors.request.use((config) => {
+      if (Date.now() < pausedUntil) throw new JiraRateLimitError(pausedUntil);
+      return config;
+    });
+    client.interceptors.response.use(undefined, (error) => {
+      pauseOnRateLimit(error?.response?.status, error?.response?.headers?.['retry-after']);
+      throw error;
+    });
+    return client;
   }
 
   async fetchAssignedTickets(credentials: JiraCredentials, projectKeys: string[] = []) {
