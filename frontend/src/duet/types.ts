@@ -96,6 +96,7 @@ export interface DuetSettings {
   discordUserId: string | null;
   mergeDocsSync: boolean;
   autoRfpAfterProof: boolean;
+  autoStartAnyway: boolean;
   retryBrake: boolean;
   flakyQuarantine: boolean;
   qaAutoHeal: boolean;
@@ -330,4 +331,10 @@ export interface DuetDigestBucket {
   from: string;
   to: string;
   items: DuetDigestItem[];
+}
+
+export interface DuetPersona {
+  name: string;
+  voice: string;
+  rules: string[];
 }

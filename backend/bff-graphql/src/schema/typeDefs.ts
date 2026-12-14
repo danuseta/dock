@@ -2698,6 +2698,8 @@ export const typeDefs = gql`
     mergeDocsSync: Boolean!
     "After a LOLOS proof of a QA-ESCALATED ticket Duet moves it to Ready for Production."
     autoRfpAfterProof: Boolean!
+    "An own ticket in the active sprint that grades Held: needs fixes starts anyway; the build records its assumptions as GUESS."
+    autoStartAnyway: Boolean!
     "No QA rerun when the last two runs gave the same verdict and counts on the same commit."
     retryBrake: Boolean!
     "A failed TC that also passed on the same commit is quarantined as flaky: no code-bug triage, one proof rerun."
@@ -2773,6 +2775,19 @@ export const typeDefs = gql`
     template: String!
   }
 
+  "Duet's name, voice and extra style rules; the gates and the protocol stay as they are."
+  type DuetPersona {
+    name: String!
+    voice: String!
+    rules: [String!]!
+  }
+
+  input DuetPersonaInput {
+    name: String!
+    voice: String
+    rules: [String!]
+  }
+
   input DuetDailyInput {
     enabled: Boolean!
     startHour: Int!
@@ -2818,6 +2833,7 @@ export const typeDefs = gql`
     discordUserId: String
     mergeDocsSync: Boolean
     autoRfpAfterProof: Boolean
+    autoStartAnyway: Boolean
     retryBrake: Boolean
     flakyQuarantine: Boolean
     qaAutoHeal: Boolean
@@ -3964,6 +3980,7 @@ export const typeDefs = gql`
     duetHealth: DuetHealth!
     conductorStatus: ConductorStatus!
     duetDaily: DuetDaily!
+    duetPersona: DuetPersona!
     duetAgenda: DuetAgenda
     previewDuetAgenda(template: String!): DuetAgenda!
     duetStartDecision(ticketKey: String!): DuetStartDecision
@@ -4210,6 +4227,7 @@ export const typeDefs = gql`
     setPlanItemState(id: ID!, state: String!): DuetPlanItem!
     setConductorLimits(input: ConductorLimitsInput!): ConductorLimits!
     setDuetDaily(input: DuetDailyInput!): DuetDaily!
+    setDuetPersona(input: DuetPersonaInput!): DuetPersona!
     holdDuetStart(ticketKey: String!): DuetStartDecision
     askDuetStartAgain(ticketKey: String!): DuetStartDecision
     "Stops the QA run and queued QA jobs of an own ticket."

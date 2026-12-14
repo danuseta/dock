@@ -330,6 +330,27 @@ describe('DuetRunner security gates', () => {
     assert.ok(t.actions.some((action) => action.did === 'Moved QRD-1647 to In Progress'));
   });
 
+  it('a hands-off ticket past UAT CHECK leaves the hands-off list, one still in UAT CHECK stays', async () => {
+    const dropped: string[][] = [];
+    const t = setup({
+      handsOff: ['QRD-1647', 'QRD-1653'],
+      board: () => boardOf([ticket('QRD-1647', 'ReadyForProduction'), ticket('QRD-1653', 'UAT CHECK')]),
+      deps: { dropHandsOff: async (keys: string[]) => { dropped.push(keys); } },
+    });
+    await t.runner.runFlow();
+    assert.deepEqual(dropped, [['QRD-1647']]);
+  });
+
+  it('a plan item of a ticket that is already done leaves the plan; a locked one and a follow-up stay', async () => {
+    const row = (id: string, ticketKey: string, kind: string, locked = false): PlanRow => ({ id, position: 0, kind, ticketKey, title: `${kind} ${ticketKey}`, why: '', after: null, weight: 'light', state: 'queued', locked, gate: null, mergeOrder: null, mergeText: null, removed: false, updatedBy: 'duet' });
+    const t = setup({
+      plans: { '2026-12-03': [row('p1', 'QRD-1647', 'QA'), row('p2', 'QRD-1647', 'Follow-up'), row('p3', 'QRD-1047', 'QA', true), row('p4', 'QRD-1653', 'QA')] },
+      board: () => boardOf([ticket('QRD-1647', 'ReadyForProduction'), ticket('QRD-1047', 'Done'), ticket('QRD-1653', 'UAT CHECK')]),
+    });
+    await t.runner.runFlow();
+    assert.deepEqual(t.plans['2026-12-03'].filter((item) => !item.removed).map((item) => item.id).sort(), ['p2', 'p3', 'p4']);
+  });
+
   it('a second jira-comment for the same QA run is dropped, whatever its text', async () => {
     const t = setup();
     await t.runner.runOp({ type: 'jira-comment', ticketKey: 'QRD-1647', text: 'QA-ESCALATED dibuktikan ulang di lokal: LOLOS 18/0/0', evidence: '20261205T103311Z' }, 'duet');

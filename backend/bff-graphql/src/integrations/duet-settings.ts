@@ -4,11 +4,11 @@ import { OrchestratorInputError } from './orchestrator';
  * `idleMinutes`: minutes without DOCK activity after which the developer's work session ends and Duet writes the recap.
  * `handsOff`: ticket keys Duet never acts on: no op, no session, no GUESS.
  */
-export interface DuetSettings { model: string; effort: string; pushNotify: boolean; discordDm: boolean; discordUserId: string | null; mergeDocsSync: boolean; autoRfpAfterProof: boolean; retryBrake: boolean; flakyQuarantine: boolean; qaAutoHeal: boolean; duetMcp: boolean; claimCritic: boolean; delegationCheck: boolean; criticModel: string; fsm: boolean; reconcile: boolean; reconcileWeekends: boolean; reliableEvents: boolean; turnCap: number; stopOps: boolean; clearQaLabels: boolean; qaPriority: boolean; shellOps: boolean; limitResume: boolean; quotaPlanner: boolean; autoGuess: boolean; escalation: boolean; needYouQuota: number; digestHours: number; ownerOverride: boolean; schedule: boolean; riskRadar: boolean; workspaceOffAt: string; teamNudge: boolean; uatLiaison: boolean; uatLiaisonReply: boolean; roleSplit: boolean; plannerModel: string; crossCheck: string; dryRun: boolean; undo: boolean; proposeFix: boolean; retro: boolean; idleMinutes: number; handsOff: string[] }
+export interface DuetSettings { model: string; effort: string; pushNotify: boolean; discordDm: boolean; discordUserId: string | null; mergeDocsSync: boolean; autoRfpAfterProof: boolean; autoStartAnyway: boolean; retryBrake: boolean; flakyQuarantine: boolean; qaAutoHeal: boolean; duetMcp: boolean; claimCritic: boolean; delegationCheck: boolean; criticModel: string; fsm: boolean; reconcile: boolean; reconcileWeekends: boolean; reliableEvents: boolean; turnCap: number; stopOps: boolean; clearQaLabels: boolean; qaPriority: boolean; shellOps: boolean; limitResume: boolean; quotaPlanner: boolean; autoGuess: boolean; escalation: boolean; needYouQuota: number; digestHours: number; ownerOverride: boolean; schedule: boolean; riskRadar: boolean; workspaceOffAt: string; teamNudge: boolean; uatLiaison: boolean; uatLiaisonReply: boolean; roleSplit: boolean; plannerModel: string; crossCheck: string; dryRun: boolean; undo: boolean; proposeFix: boolean; retro: boolean; idleMinutes: number; handsOff: string[] }
 
 export const DUET_SETTINGS_KEY = 'duetSettings';
 export const DUET_MEMORY_KEY = 'duetMemory';
-export const DEFAULT_DUET_SETTINGS: DuetSettings = { model: 'opus', effort: 'high', pushNotify: true, discordDm: true, discordUserId: null, mergeDocsSync: false, autoRfpAfterProof: true, retryBrake: true, flakyQuarantine: true, qaAutoHeal: true, duetMcp: true, claimCritic: true, delegationCheck: true, criticModel: 'none', fsm: true, reconcile: true, reconcileWeekends: false, reliableEvents: true, turnCap: 150, stopOps: true, clearQaLabels: true, qaPriority: true, shellOps: false, limitResume: true, quotaPlanner: true, autoGuess: false, escalation: true, needYouQuota: 5, digestHours: 2, ownerOverride: false, schedule: true, riskRadar: true, workspaceOffAt: '23:00', teamNudge: false, uatLiaison: true, uatLiaisonReply: false, roleSplit: true, plannerModel: 'default', crossCheck: 'rules', dryRun: false, undo: true, proposeFix: true, retro: true, idleMinutes: 60, handsOff: [] };
+export const DEFAULT_DUET_SETTINGS: DuetSettings = { model: 'opus', effort: 'high', pushNotify: true, discordDm: true, discordUserId: null, mergeDocsSync: false, autoRfpAfterProof: true, autoStartAnyway: true, retryBrake: true, flakyQuarantine: true, qaAutoHeal: true, duetMcp: true, claimCritic: true, delegationCheck: true, criticModel: 'none', fsm: true, reconcile: true, reconcileWeekends: false, reliableEvents: true, turnCap: 150, stopOps: true, clearQaLabels: true, qaPriority: true, shellOps: false, limitResume: true, quotaPlanner: true, autoGuess: false, escalation: true, needYouQuota: 5, digestHours: 2, ownerOverride: false, schedule: true, riskRadar: true, workspaceOffAt: '23:00', teamNudge: false, uatLiaison: true, uatLiaisonReply: false, roleSplit: true, plannerModel: 'default', crossCheck: 'rules', dryRun: false, undo: true, proposeFix: true, retro: true, idleMinutes: 60, handsOff: [] };
 
 const MODELS = ['opus', 'sonnet', 'haiku'];
 const CRITIC_MODELS = ['none'];
@@ -62,6 +62,7 @@ export function readDuetSettings(raw: string | null | undefined): DuetSettings {
     discordUserId: id,
     mergeDocsSync: value.mergeDocsSync === true,
     autoRfpAfterProof: typeof value.autoRfpAfterProof === 'boolean' ? value.autoRfpAfterProof : DEFAULT_DUET_SETTINGS.autoRfpAfterProof,
+    autoStartAnyway: typeof value.autoStartAnyway === 'boolean' ? value.autoStartAnyway : DEFAULT_DUET_SETTINGS.autoStartAnyway,
     retryBrake: typeof value.retryBrake === 'boolean' ? value.retryBrake : DEFAULT_DUET_SETTINGS.retryBrake,
     flakyQuarantine: typeof value.flakyQuarantine === 'boolean' ? value.flakyQuarantine : DEFAULT_DUET_SETTINGS.flakyQuarantine,
     qaAutoHeal: typeof value.qaAutoHeal === 'boolean' ? value.qaAutoHeal : DEFAULT_DUET_SETTINGS.qaAutoHeal,
@@ -114,6 +115,7 @@ export function validateDuetSettings(input: unknown): DuetSettings {
   if (rawId && !USER_ID.test(rawId)) throw new OrchestratorInputError('discordUserId must be a Discord user id');
   if (input.mergeDocsSync != null && typeof input.mergeDocsSync !== 'boolean') throw new OrchestratorInputError('mergeDocsSync must be true or false');
   if (input.autoRfpAfterProof != null && typeof input.autoRfpAfterProof !== 'boolean') throw new OrchestratorInputError('autoRfpAfterProof must be true or false');
+  if (input.autoStartAnyway != null && typeof input.autoStartAnyway !== 'boolean') throw new OrchestratorInputError('autoStartAnyway must be true or false');
   if (input.retryBrake != null && typeof input.retryBrake !== 'boolean') throw new OrchestratorInputError('retryBrake must be true or false');
   if (input.flakyQuarantine != null && typeof input.flakyQuarantine !== 'boolean') throw new OrchestratorInputError('flakyQuarantine must be true or false');
   if (input.qaAutoHeal != null && typeof input.qaAutoHeal !== 'boolean') throw new OrchestratorInputError('qaAutoHeal must be true or false');
@@ -138,6 +140,7 @@ export function validateDuetSettings(input: unknown): DuetSettings {
   return {
     model, effort, pushNotify: input.pushNotify, discordDm: input.discordDm, discordUserId: rawId || null, mergeDocsSync: input.mergeDocsSync === true,
     autoRfpAfterProof: input.autoRfpAfterProof == null ? DEFAULT_DUET_SETTINGS.autoRfpAfterProof : input.autoRfpAfterProof === true,
+    autoStartAnyway: input.autoStartAnyway == null ? DEFAULT_DUET_SETTINGS.autoStartAnyway : input.autoStartAnyway === true,
     retryBrake: input.retryBrake == null ? DEFAULT_DUET_SETTINGS.retryBrake : input.retryBrake === true,
     flakyQuarantine: input.flakyQuarantine == null ? DEFAULT_DUET_SETTINGS.flakyQuarantine : input.flakyQuarantine === true,
     qaAutoHeal: input.qaAutoHeal == null ? DEFAULT_DUET_SETTINGS.qaAutoHeal : input.qaAutoHeal === true,

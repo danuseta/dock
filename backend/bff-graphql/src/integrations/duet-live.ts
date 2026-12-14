@@ -55,6 +55,7 @@ import { Reconciler, RECONCILE_MS } from './duet-reconcile';
 import { maskSecrets } from './duet-senders';
 import { DuetRunner, MAX_COMMENTS_PER_DAY, MAX_POSTS_PER_HOUR, readActions, sessionBusy, type RunnerBoard, type RunnerFacts } from './duet-runner';
 import { DuetSenders, type SenderPr } from './duet-senders';
+import { DUET_PERSONA_KEY, personaRules, readPersona, validatePersona, type DuetPersona } from './duet-persona';
 import { DEFAULT_DUET_SETTINGS, DUET_MEMORY_KEY, DUET_SETTINGS_KEY, readDuetSettings, readMemory, validateDuetSettings, type DuetSettings } from './duet-settings';
 import { DuetSources, ownMessage } from './duet-sources';
 import { START_DECISIONS_KEY, decideStart, holdDecision, readStartDecisions, sameDecision, storedDecisions, type StartDecision } from './duet-start';
@@ -100,6 +101,9 @@ const UNAVAILABLE = 'Duet runs on the workspace DOCK only';
 const developer = () => reporterName();
 const setting = async (key: string) => (await storage.getSettingValues([key])).find((row) => row.key === key)?.value ?? null;
 let toolsFetchHydrated = false;
+const readPersonaSetting = async (): Promise<DuetPersona> => readPersona(await setting(DUET_PERSONA_KEY));
+const duetMemory = async (): Promise<string[]> => [...personaRules(await readPersonaSetting()), ...readMemory(await setting(DUET_MEMORY_KEY))];
+
 const readSettings = async (): Promise<DuetSettings> => {
   if (!toolsFetchHydrated) {
     toolsFetchHydrated = true;
@@ -451,7 +455,7 @@ async function facts(items: PlanRow[]): Promise<RunnerFacts> {
     unfinished: await unfinishedBuilds().catch(() => []),
     bugs,
     policies: await policyFactLines(items).catch(() => []),
-    memory: readMemory(await setting(DUET_MEMORY_KEY)),
+    memory: await duetMemory(),
     decisions: (await duetStore.openDecisions(developer()).catch(() => [])).map((item) => `${item.ticketKey ? `${item.ticketKey}: ` : ''}${item.question}`),
     mcp: mcpWired((await readSettings()).duetMcp),
     shell: (await readSettings()).shellOps,
@@ -961,7 +965,7 @@ export const duetRunner = new DuetRunner({
     return [`${view.holding ? `Holding new work: ${view.reason}` : 'Taking new work'} · ${view.limits} · ${view.queue} queued · ${slots}`, ...conductorJobLines(jobs)].join('\n');
   },
   settings: readSettings,
-  memory: async () => readMemory(await setting(DUET_MEMORY_KEY)),
+  memory: duetMemory,
   facts,
   createSession: (title, options) => chatService.createSession({ title, machine: 'workspace', origin: 'cron', options }),
   sendMessage: async (sessionId, text, options) => {
@@ -997,6 +1001,11 @@ export const duetRunner = new DuetRunner({
   labels: (key) => jiraAPI.labelsNow(key),
   statusNow: (key) => jiraAPI.statusNow(key),
   startProgress: (key) => jiraAPI.transitionTicket(key, 'In Progress'),
+  dropHandsOff: async (keys) => {
+    const drop = new Set(keys.map((key) => key.toUpperCase()));
+    const current = await readSettings();
+    await storage.upsertSetting(DUET_SETTINGS_KEY, JSON.stringify({ ...current, handsOff: current.handsOff.filter((key) => !drop.has(key.toUpperCase())) }), 'Duet: model, effort, push and Discord DM');
+  },
   crossCheck: async (op) => {
     const mode = (await readSettings()).crossCheck;
     if (mode !== 'rules') return null;
@@ -1715,13 +1724,21 @@ export const duetService = {
     const fields = input && typeof input === 'object' ? input as Record<string, unknown> : {};
     const current = await readSettings();
     const settings = validateDuetSettings(input && typeof input === 'object'
-      ? { ...fields, dryRun: fields.dryRun ?? current.dryRun, undo: fields.undo ?? current.undo, proposeFix: fields.proposeFix ?? current.proposeFix, retro: fields.retro ?? current.retro, idleMinutes: fields.idleMinutes ?? current.idleMinutes, handsOff: fields.handsOff ?? current.handsOff, autoRfpAfterProof: fields.autoRfpAfterProof ?? current.autoRfpAfterProof, retryBrake: fields.retryBrake ?? current.retryBrake, flakyQuarantine: fields.flakyQuarantine ?? current.flakyQuarantine, duetMcp: fields.duetMcp ?? current.duetMcp, claimCritic: fields.claimCritic ?? current.claimCritic, delegationCheck: fields.delegationCheck ?? current.delegationCheck, criticModel: fields.criticModel ?? current.criticModel, fsm: fields.fsm ?? current.fsm, reconcile: fields.reconcile ?? current.reconcile, reconcileWeekends: fields.reconcileWeekends ?? current.reconcileWeekends, reliableEvents: fields.reliableEvents ?? current.reliableEvents, turnCap: fields.turnCap ?? current.turnCap, stopOps: fields.stopOps ?? current.stopOps, clearQaLabels: fields.clearQaLabels ?? current.clearQaLabels, qaPriority: fields.qaPriority ?? current.qaPriority, shellOps: fields.shellOps ?? current.shellOps, limitResume: fields.limitResume ?? current.limitResume, quotaPlanner: fields.quotaPlanner ?? current.quotaPlanner, autoGuess: fields.autoGuess ?? current.autoGuess, escalation: fields.escalation ?? current.escalation, needYouQuota: fields.needYouQuota ?? current.needYouQuota, digestHours: fields.digestHours ?? current.digestHours, ownerOverride: fields.ownerOverride ?? current.ownerOverride, qaAutoHeal: fields.qaAutoHeal ?? current.qaAutoHeal, schedule: fields.schedule ?? current.schedule, riskRadar: fields.riskRadar ?? current.riskRadar, workspaceOffAt: fields.workspaceOffAt ?? current.workspaceOffAt, teamNudge: fields.teamNudge ?? current.teamNudge, uatLiaison: fields.uatLiaison ?? current.uatLiaison, uatLiaisonReply: fields.uatLiaisonReply ?? current.uatLiaisonReply, roleSplit: fields.roleSplit ?? current.roleSplit, plannerModel: fields.plannerModel ?? current.plannerModel, crossCheck: fields.crossCheck ?? current.crossCheck }
+      ? { ...fields, dryRun: fields.dryRun ?? current.dryRun, undo: fields.undo ?? current.undo, proposeFix: fields.proposeFix ?? current.proposeFix, retro: fields.retro ?? current.retro, idleMinutes: fields.idleMinutes ?? current.idleMinutes, handsOff: fields.handsOff ?? current.handsOff, autoRfpAfterProof: fields.autoRfpAfterProof ?? current.autoRfpAfterProof, autoStartAnyway: fields.autoStartAnyway ?? current.autoStartAnyway, retryBrake: fields.retryBrake ?? current.retryBrake, flakyQuarantine: fields.flakyQuarantine ?? current.flakyQuarantine, duetMcp: fields.duetMcp ?? current.duetMcp, claimCritic: fields.claimCritic ?? current.claimCritic, delegationCheck: fields.delegationCheck ?? current.delegationCheck, criticModel: fields.criticModel ?? current.criticModel, fsm: fields.fsm ?? current.fsm, reconcile: fields.reconcile ?? current.reconcile, reconcileWeekends: fields.reconcileWeekends ?? current.reconcileWeekends, reliableEvents: fields.reliableEvents ?? current.reliableEvents, turnCap: fields.turnCap ?? current.turnCap, stopOps: fields.stopOps ?? current.stopOps, clearQaLabels: fields.clearQaLabels ?? current.clearQaLabels, qaPriority: fields.qaPriority ?? current.qaPriority, shellOps: fields.shellOps ?? current.shellOps, limitResume: fields.limitResume ?? current.limitResume, quotaPlanner: fields.quotaPlanner ?? current.quotaPlanner, autoGuess: fields.autoGuess ?? current.autoGuess, escalation: fields.escalation ?? current.escalation, needYouQuota: fields.needYouQuota ?? current.needYouQuota, digestHours: fields.digestHours ?? current.digestHours, ownerOverride: fields.ownerOverride ?? current.ownerOverride, qaAutoHeal: fields.qaAutoHeal ?? current.qaAutoHeal, schedule: fields.schedule ?? current.schedule, riskRadar: fields.riskRadar ?? current.riskRadar, workspaceOffAt: fields.workspaceOffAt ?? current.workspaceOffAt, teamNudge: fields.teamNudge ?? current.teamNudge, uatLiaison: fields.uatLiaison ?? current.uatLiaison, uatLiaisonReply: fields.uatLiaisonReply ?? current.uatLiaisonReply, roleSplit: fields.roleSplit ?? current.roleSplit, plannerModel: fields.plannerModel ?? current.plannerModel, crossCheck: fields.crossCheck ?? current.crossCheck }
       : input);
     await storage.upsertSetting(DUET_SETTINGS_KEY, JSON.stringify(settings), 'Duet: model, effort, push and Discord DM');
     return settings;
   },
 
   daily: readDaily,
+
+  persona: readPersonaSetting,
+
+  async setPersona(input: unknown): Promise<DuetPersona> {
+    const persona = validatePersona(input);
+    await storage.upsertSetting(DUET_PERSONA_KEY, JSON.stringify(persona), 'Duet: persona name, voice and rules');
+    return persona;
+  },
 
   async setDaily(input: unknown): Promise<DuetDaily> {
     const daily = validateDuetDaily(input);

@@ -15,6 +15,7 @@ import { SET_DUET_PAUSED, START_DUET } from '../../graphql/mutations';
 import { DuetSettingsDialog } from '../../duet/DuetSettingsDialog';
 import type { DuetAgentInfo, DuetStatus } from '../../duet/types';
 import { LookAvatar } from './LookAvatar';
+import { DuetPersonaCard } from './DuetPersonaCard';
 
 const section = 'font-mono text-[0.66rem] font-bold uppercase tracking-[0.1em] text-muted-foreground';
 const EVENT_ICONS = [Github, Ticket, MessagesSquare, TerminalSquare, FlaskConical, Cpu];
@@ -82,6 +83,8 @@ export const DuetAgentDetail: React.FC<{ onBack: () => void }> = ({ onBack }) =>
         </div>
       </Card>
 
+      <DuetPersonaCard onSaved={(message, type) => setToast({ message, type })} />
+
       <Card className="p-5" aria-label="Authority">
         <h3 className={cn(section, 'flex items-center gap-1.5')}><ShieldCheck size={13} aria-hidden="true" />Authority</h3>
         <div className="mt-3 overflow-x-auto">
@@ -97,7 +100,7 @@ export const DuetAgentDetail: React.FC<{ onBack: () => void }> = ({ onBack }) =>
             </tbody>
           </table>
         </div>
-        <p className="mt-3 rounded-sm border border-border bg-surface-0 px-3 py-2.5 text-sm text-secondary-foreground"><b className="font-semibold text-foreground">Owner settings:</b> Guild Master only. <b className="font-semibold text-foreground">PR reviews:</b> DOCK lead. Duet only queues an incoming review for the lead.</p>
+        <p className="mt-3 rounded-sm border border-border bg-surface-0 px-3 py-2.5 text-sm text-secondary-foreground"><b className="font-semibold text-foreground">Owner settings:</b> Guild Master only. <b className="font-semibold text-foreground">PR reviews:</b> DOCK auto review. Duet can start the next round of a teammate's PR the owner said on it to.</p>
       </Card>
 
       <div className="grid gap-4 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] max-[1000px]:grid-cols-1">

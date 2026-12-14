@@ -47,6 +47,8 @@ export interface DuetFacade {
   removePlanItem(id: string): Promise<unknown>;
   setPlanItemState(id: string, state: string): Promise<unknown>;
   daily(): Promise<unknown>;
+  persona(): Promise<unknown>;
+  setPersona(input: unknown): Promise<unknown>;
   setDaily(input: unknown): Promise<unknown>;
   agenda(): Promise<unknown>;
   previewAgenda(template: string): Promise<unknown>;
@@ -149,6 +151,7 @@ export function createDuetResolvers(deps: DuetResolverDeps) {
       duetHealth: async () => (workspace() ? deps.duet().health().catch(inputError) : { ok: false, problems: [DUET_WORKSPACE_ONLY] }),
       conductorStatus: async () => run(() => deps.conductor().status()),
       duetDaily: async () => run(() => deps.duet().daily()),
+      duetPersona: async () => run(() => deps.duet().persona()),
       duetAgenda: async () => (workspace() ? deps.duet().agenda().catch(inputError) : null),
       previewDuetAgenda: async (_: unknown, { template }: { template: string }) => run(() => deps.duet().previewAgenda(template)),
       duetStartDecision: async (_: unknown, { ticketKey }: { ticketKey: string }) => (workspace() ? deps.duet().startDecision(ticketKey).catch(inputError) : null),
@@ -173,6 +176,7 @@ export function createDuetResolvers(deps: DuetResolverDeps) {
       setPlanItemState: async (_: unknown, { id, state }: { id: string; state: string }) => run(() => deps.duet().setPlanItemState(id, state)),
       setConductorLimits: async (_: unknown, { input }: { input: unknown }) => run(() => deps.conductor().setLimits(input)),
       setDuetDaily: async (_: unknown, { input }: { input: unknown }) => run(() => deps.duet().setDaily(input)),
+      setDuetPersona: async (_: unknown, { input }: { input: unknown }) => run(() => deps.duet().setPersona(input)),
       duetSendDraft: async (_: unknown, { id, pin }: { id: string; pin: string }, context: unknown) => run(async () => {
         if (!deps.pin || !pin || !(await deps.pin(pin, context))) throw new OrchestratorInputError('The master PIN is required');
         return deps.duet().sendDraft(id);

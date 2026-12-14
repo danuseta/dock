@@ -49,7 +49,7 @@ export const DuetSection = () => {
       .catch((failure: unknown) => setError(failure instanceof Error ? failure.message : 'The setting was not saved'));
   };
   const settings = agentQuery.data?.duetAgent.settings;
-  const storeSettings = (patch: Partial<Pick<DuetSettings, 'autoRfpAfterProof' | 'retryBrake' | 'flakyQuarantine' | 'qaAutoHeal' | 'duetMcp' | 'fsm' | 'reconcile' | 'reconcileWeekends' | 'reliableEvents' | 'turnCap' | 'stopOps' | 'clearQaLabels' | 'qaPriority' | 'shellOps' | 'limitResume' | 'quotaPlanner' | 'autoGuess' | 'escalation' | 'needYouQuota' | 'digestHours' | 'ownerOverride' | 'claimCritic' | 'delegationCheck' | 'schedule' | 'riskRadar' | 'workspaceOffAt' | 'teamNudge' | 'uatLiaison' | 'uatLiaisonReply' | 'roleSplit' | 'plannerModel' | 'crossCheck' | 'dryRun' | 'undo' | 'proposeFix' | 'retro'>>, pin?: string) => {
+  const storeSettings = (patch: Partial<Pick<DuetSettings, 'autoRfpAfterProof' | 'autoStartAnyway' | 'retryBrake' | 'flakyQuarantine' | 'qaAutoHeal' | 'duetMcp' | 'fsm' | 'reconcile' | 'reconcileWeekends' | 'reliableEvents' | 'turnCap' | 'stopOps' | 'clearQaLabels' | 'qaPriority' | 'shellOps' | 'limitResume' | 'quotaPlanner' | 'autoGuess' | 'escalation' | 'needYouQuota' | 'digestHours' | 'ownerOverride' | 'claimCritic' | 'delegationCheck' | 'schedule' | 'riskRadar' | 'workspaceOffAt' | 'teamNudge' | 'uatLiaison' | 'uatLiaisonReply' | 'roleSplit' | 'plannerModel' | 'crossCheck' | 'dryRun' | 'undo' | 'proposeFix' | 'retro'>>, pin?: string) => {
     if (!settings) return;
     setError(null);
     const { model, effort, pushNotify, discordDm, discordUserId, mergeDocsSync, autoRfpAfterProof, retryBrake, flakyQuarantine, qaAutoHeal, duetMcp, fsm, reconcile, reconcileWeekends, reliableEvents, turnCap, stopOps, clearQaLabels, qaPriority, shellOps, limitResume, quotaPlanner, autoGuess, escalation, needYouQuota, digestHours, ownerOverride, claimCritic, delegationCheck, handsOff } = settings;
@@ -93,6 +93,9 @@ export const DuetSection = () => {
       <SettingsCard title="Automation" caption="What Duet does on its own once the evidence is in.">
         <SettingRow label="Ready for Production after proof" help="On by default. Needs a LOLOS run started after the merge.">
           <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.autoRfpAfterProof ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ autoRfpAfterProof: event.target.checked })} />Move a proven QA-ESCALATED ticket to Ready for Production</label>
+        </SettingRow>
+        <SettingRow label="Start anyway" help="On by default. An own ticket in the active sprint that grades Held: needs fixes starts without waiting for you; the build records its assumptions as GUESS for you to confirm.">
+          <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.autoStartAnyway ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ autoStartAnyway: event.target.checked })} />Start a held sprint ticket anyway</label>
         </SettingRow>
         <SettingRow label="Retry brake" help="On by default. Stops a QA rerun when the last two runs gave the same result on the same commit.">
           <label className="flex items-center gap-2 text-sm"><Checkbox checked={settings?.retryBrake ?? true} disabled={!settings || settingsState.loading} onChange={(event) => storeSettings({ retryBrake: event.target.checked })} />Do not rerun QA that already gave the same result twice</label>

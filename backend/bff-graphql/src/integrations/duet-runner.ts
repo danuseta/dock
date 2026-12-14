@@ -4,7 +4,7 @@ import { parsePull, prSide } from './conductor-gates';
 import { isQuiet, type DuetBus, type StoredEvent } from './duet-bus';
 import { DUET_PERMISSION_MODE } from './duet-guard';
 import {
-  applyPlanOps, bucketOf, buildOrder, classifyRevision, daysSince, isDoneStatus, isTodoStatus, isUatBug, isUatCheck, lateWaits, LATE_WAIT_MS, moveUp, progressOf, QA_ESCALATED,
+  applyPlanOps, bucketOf, buildOrder, classifyRevision, daysSince, isClosed, isDoneStatus, isTodoStatus, isUatBug, isUatCheck, lateWaits, LATE_WAIT_MS, moveUp, progressOf, QA_ESCALATED,
   QA_WAIT_DEPENDENCY, uatPassed, wibDay, WIB_OFFSET_MS, type BoardTicket, type BugTicket, type PlanRow, type Progress, type RevisionEvidence, type Triage,
 } from './duet-plan';
 import { bootPrompt, failedTurnPrompt, retryPrompt, wakePrompt, type PromptFacts } from './duet-prompt';
@@ -97,6 +97,7 @@ export interface DuetRunnerDeps {
   labels?(key: string): Promise<string[]>;
   statusNow?(key: string): Promise<string | null>;
   startProgress?(key: string): Promise<boolean>;
+  dropHandsOff?(keys: string[]): Promise<void>;
   /** The base branch of a pull request; null when GitHub cannot say. */
   prBase?(url: string): Promise<string | null>;
   /** What the triage of a REVISION reads: the latest local run with its TCs, the AC count, the UAT QA comment. */
@@ -860,6 +861,8 @@ export class DuetRunner {
     this.flowing = true;
     try {
       const rows: string[][] = [];
+      await this.expireHandsOff(read.tickets);
+      await this.pruneClosedPlan(read.tickets);
       await this.decideStarts(read.tickets);
       await this.startBuilds(read.tickets, rows);
       await this.moveRfp(read.tickets, rows);
@@ -956,6 +959,32 @@ export class DuetRunner {
     if (!status || status.trim().toLowerCase() !== 'to do') return;
     const moved = await this.deps.startProgress(key).catch(() => false);
     await this.record(saw, `Moved ${key} to In Progress`, moved ? 'done' : 'Jira did not move it', key);
+  }
+
+  private async expireHandsOff(tickets: BoardTicket[]): Promise<void> {
+    if (!this.deps.dropHandsOff) return;
+    const handsOff = (await this.deps.settings()).handsOff ?? [];
+    if (!handsOff.length) return;
+    const statusOf = new Map(tickets.map((ticket) => [ticket.key.toUpperCase(), ticket.status]));
+    const ended: string[] = [];
+    for (const key of handsOff) {
+      const status = statusOf.get(key.toUpperCase()) ?? (this.deps.statusNow ? await this.deps.statusNow(key).catch(() => null) : null);
+      if (isClosed(status)) ended.push(key);
+    }
+    if (!ended.length) return;
+    await this.deps.dropHandsOff(ended);
+    await this.record('Duet flow', `Ended hands-off ${ended.join(', ')}`, 'past UAT CHECK');
+  }
+
+  private async pruneClosedPlan(tickets: BoardTicket[]): Promise<void> {
+    const closed = new Set(tickets.filter((ticket) => isClosed(ticket.status)).map((ticket) => ticket.key));
+    if (!closed.size) return;
+    const today = this.today();
+    const items = await this.deps.store.planItems(this.developer, today);
+    const stale = items.filter((item) => !item.removed && !item.locked && item.state !== 'done' && item.kind !== 'Follow-up' && item.ticketKey && closed.has(item.ticketKey));
+    if (!stale.length) return;
+    const applied = applyPlanOps(items, stale.map((item) => ({ op: 'remove' as const, id: item.id })), 'duet', () => this.deps.newId());
+    await this.deps.store.savePlan(this.developer, today, applied.items);
   }
 
   private async buildSettled(did: string): Promise<boolean> {
