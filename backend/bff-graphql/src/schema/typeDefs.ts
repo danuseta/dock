@@ -3009,7 +3009,7 @@ export const typeDefs = gql`
 
   type MergeGate {
     key: String!
-    "Approvals each pull request needs: 1 for a Bug, a UAT fix or [HOTFIX], 2 otherwise."
+    "Approvals each pull request needs: 1 for a Bug or a UAT fix, 2 otherwise ([HOTFIX] included)."
     needed: Int!
     prs: [MergeGatePr!]!
     light: LightRun

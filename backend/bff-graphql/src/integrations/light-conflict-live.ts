@@ -5,6 +5,7 @@ import { chatService } from './chat';
 import { prSide } from './conductor-gates';
 import { conductor, mergeApprovalsNeeded, useConflictLight } from './conductor-live';
 import { conductorStore } from './conductor-store';
+import { liveLedgerConfirm } from './ledger-confirm';
 import { LightConflicts, type LightRun } from './light-conflict';
 import { LIGHT_KEYS, lightSettings } from './light-runner';
 import { orchestratorService } from './orchestrator';
@@ -30,6 +31,10 @@ export const lightConflicts = new LightConflicts({
   jobSession: async (jobId) => (await conductorStore.getJob(jobId))?.sessionId ?? null,
   message: async (sessionId, contains) => (await storage.getNewestChatMessage(sessionId, 'assistant', contains))?.text ?? null,
   record: (key, detail) => orchestratorService.recordEvent(key, 'LIGHT_RUN', detail),
+  ledger: async (args) => {
+    const ledger = liveLedgerConfirm(async () => null);
+    if (ledger.available()) await ledger.status(args);
+  },
   notify: (message) => eventPush.send('needsYou', message),
   now: () => new Date(),
   id: () => randomUUID().slice(0, 8),

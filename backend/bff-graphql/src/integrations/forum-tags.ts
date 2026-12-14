@@ -21,8 +21,8 @@ export interface ForumPostInput {
 export const forumTagsOn = (settings: Record<string, unknown>) => settings[FORUM_TAG_KEYS.enabled] !== 'false';
 export const doneTagOn = (settings: Record<string, unknown>) => settings[FORUM_TAG_KEYS.done] !== 'false';
 
-export function reviewerCountTag(input: Pick<ForumPostInput, 'tickets' | 'uatFix' | 'threadName' | 'customMessage'>): '-1' | '-2' {
-  if (input.uatFix || /\[hotfix\]/i.test(`${input.threadName ?? ''}\n${input.customMessage ?? ''}`)) return '-1';
+export function reviewerCountTag(input: Pick<ForumPostInput, 'tickets' | 'uatFix'>): '-1' | '-2' {
+  if (input.uatFix) return '-1';
   return slotsFor(input.tickets.map((ticket) => ticket.issueType)) ?? '-2';
 }
 

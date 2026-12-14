@@ -6,10 +6,11 @@ import { lightSettings } from '../integrations/light-runner';
 const PR = 'https://github.com/qonekid/ms-client-dashboard-frontend/pull/1670';
 const settings = lightSettings(new Map());
 
-function world(over: { saved?: Record<string, string>; enqueue?: string; replies?: Record<string, string>; session?: string | null } = {}) {
+function world(over: { saved?: Record<string, string>; enqueue?: string; replies?: Record<string, string>; session?: string | null; ledgerFails?: boolean } = {}) {
   let runs: LightRun[] = [];
   const jobs: Array<{ ticketKey: string; prompt: string; dedupKey: string }> = [];
   const records: string[] = [];
+  const ledgerCalls: string[][] = [];
   const notified: Array<{ title: string; body: string }> = [];
   let now = new Date('2026-12-09T10:31:00.000Z');
   const deps: LightConflictsDeps = {
@@ -20,11 +21,15 @@ function world(over: { saved?: Record<string, string>; enqueue?: string; replies
     jobSession: async () => (over.session === undefined ? 'chat-1' : over.session),
     message: async (_sessionId, contains) => Object.values(over.replies ?? {}).find((text) => text.includes(contains)) ?? null,
     record: async (_key, detail) => { records.push(detail); },
+    ledger: async (args) => {
+      ledgerCalls.push(args);
+      if (over.ledgerFails) throw new Error('ledger down');
+    },
     notify: async (message) => { notified.push(message); },
     now: () => now,
     id: () => 'r1',
   };
-  return { conflicts: new LightConflicts(deps), jobs, records, notified, runs: () => runs, setNow: (date: Date) => { now = date; } };
+  return { conflicts: new LightConflicts(deps), jobs, records, ledgerCalls, notified, runs: () => runs, setNow: (date: Date) => { now = date; } };
 }
 
 const reply = (result: string, files = 'src/a.ts,src/b.ts') => [
@@ -93,6 +98,41 @@ test('a pushed run writes its stage times to the ticket record; a failed or over
   await quiet.conflicts.start('QRD-1670', PR, 'gate');
   await quiet.conflicts.onTurnEnded({ sessionId: 'chat-1', ticketKey: 'QRD-1670' });
   assert.equal(quiet.runs()[0].state, 'running', 'a turn without the result line keeps the run open');
+});
+
+test('a finished run writes every parsed stage with its seconds to the ledger', async () => {
+  const t = world({ replies: { a: reply('pushed') } });
+  await t.conflicts.start('QRD-1670', PR, 'gate');
+  await t.conflicts.onTurnEnded({ sessionId: 'chat-1', ticketKey: 'QRD-1670' });
+  assert.deepEqual(t.ledgerCalls, [[
+    'handoff', 'QRD-1670', 'light-run',
+    'status=done',
+    'summary=Light run r1 pushed: scout 25s, brief 15s, merge 20s, resolve 110s, verifier 75s',
+    `evidence=${PR}`,
+    'unverified=none',
+  ]]);
+  const blocked = world({ replies: { a: reply('tests-failed') } });
+  await blocked.conflicts.start('QRD-1670', PR, 'gate');
+  await blocked.conflicts.onTurnEnded({ sessionId: 'chat-1', ticketKey: 'QRD-1670' });
+  assert.equal(blocked.ledgerCalls[0][3], 'status=blocked');
+});
+
+test('a finished run with no parsed stages writes a handoff that says no stage times', async () => {
+  const t = world({ replies: { a: 'DOCK-LIGHT-RUN r1 result=failed files=' } });
+  await t.conflicts.start('QRD-1670', PR, 'gate');
+  await t.conflicts.onTurnEnded({ sessionId: 'chat-1', ticketKey: 'QRD-1670' });
+  assert.equal(t.ledgerCalls[0][4], 'summary=Light run r1 failed: no stage times');
+  assert.equal(t.ledgerCalls[0][6], 'unverified=no stage times');
+});
+
+test('a failing ledger write still saves the run, keeps the record and notifies the owner', async () => {
+  const t = world({ replies: { a: reply('tests-failed') }, ledgerFails: true });
+  await t.conflicts.start('QRD-1670', PR, 'gate');
+  await t.conflicts.onTurnEnded({ sessionId: 'chat-1', ticketKey: 'QRD-1670' });
+  assert.equal(t.ledgerCalls.length, 1);
+  assert.equal(t.runs()[0].state, 'done');
+  assert.match(t.records[1], /^Light run r1 tests-failed: /);
+  assert.equal(t.notified[0].title, 'QRD-1670: light run tests-failed');
 });
 
 test('the running light run shows the stages reported so far; the average covers finished runs of the last 7 days', async () => {

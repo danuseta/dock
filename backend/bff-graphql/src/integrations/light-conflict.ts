@@ -80,6 +80,7 @@ export interface LightConflictsDeps {
   jobSession(jobId: string): Promise<string | null>;
   message(sessionId: string, contains: string): Promise<string | null>;
   record(key: string, detail: string): Promise<unknown>;
+  ledger(args: string[]): Promise<unknown>;
   notify(message: { title: string; body: string; url: string; tag: string }): Promise<unknown>;
   now(): Date;
   id(): string;
@@ -119,6 +120,14 @@ export class LightConflicts {
       changed = true;
       const files = parsed.files.length ? ` · files ${parsed.files.join(', ')}` : '';
       await this.deps.record(run.ticketKey, `Light run ${run.id} ${parsed.result}: ${stageLine(parsed.stages) || 'no stage times'}${files}`);
+      const times = parsed.stages.map((stage) => `${stage.name} ${stage.seconds}s`).join(', ');
+      await this.deps.ledger([
+        'handoff', run.ticketKey, 'light-run',
+        `status=${parsed.result === 'pushed' ? 'done' : 'blocked'}`,
+        `summary=Light run ${run.id} ${parsed.result}: ${times || 'no stage times'}`,
+        `evidence=${run.pr}`,
+        `unverified=${times ? 'none' : 'no stage times'}`,
+      ]).catch(() => null);
       if (parsed.result !== 'pushed') {
         const body = parsed.result === 'over-limit'
           ? `The conflict on ${run.pr} is over the light runner limit. Resolve it by hand.`

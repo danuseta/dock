@@ -201,12 +201,15 @@ test('the webhook post waits for the message and returns the thread it opened; a
   }
 });
 
-test('a merge needs the approvals the reviewer tag asks for, and one for a hotfix', () => {
+test('a merge needs the approvals the reviewer tag asks for, and two for a hotfix', () => {
   assert.strictEqual(approvalsNeeded({ issueTypes: ['Story'] }), 2);
   assert.strictEqual(approvalsNeeded({ issueTypes: ['Task'] }), 2);
   assert.strictEqual(approvalsNeeded({ issueTypes: [null] }), 2, 'an unread issue type asks for two like the tag');
   assert.strictEqual(approvalsNeeded({ issueTypes: ['Bug'] }), 1);
   assert.strictEqual(approvalsNeeded({ issueTypes: ['Story'], uatFix: true }), 1);
-  assert.strictEqual(approvalsNeeded({ issueTypes: ['Story'], titles: ['[HOTFIX] broadcast crash'] }), 1);
-  assert.strictEqual(approvalsNeeded({ issueTypes: ['Story'], titles: ['feat: hotfix menu'] }), 2, 'only the [HOTFIX] tag counts');
+  assert.strictEqual(approvalsNeeded({ issueTypes: ['Story', 'Bug'] }), 2);
+  assert.strictEqual(approvalsNeeded({ issueTypes: ['Bug', 'Bug'] }), 1);
+  assert.strictEqual(approvalsNeeded({ issueTypes: [] }), 2);
+  assert.strictEqual(approvalsNeeded({ issueTypes: ['Epic'] }), 2);
+  assert.strictEqual(approvalsNeeded({ issueTypes: ['Bug'], uatFix: true }), 1);
 });

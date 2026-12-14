@@ -141,7 +141,6 @@ export async function mergeApprovalsNeeded(key: string, prTitles: string[], know
   return approvalsNeeded({
     issueTypes: [ticket?.issueType],
     uatFix: isUatFixPost({ threadName: threads.join(' ') }, [{ status: ticket?.status ?? null }]),
-    titles: [...threads, ...prTitles],
   });
 }
 

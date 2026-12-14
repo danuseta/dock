@@ -28,7 +28,7 @@ const ForumTagsCard = ({ values, set }: { values: SectionValues; set: (key: stri
     <SettingsCard title="Forum tags" caption="Tags DOCK puts on the forum post when it opens it. After the merge the post gets done.">
       <label className="mb-3 flex items-start gap-3 text-sm">
         <Checkbox checked={on} onChange={(event) => set('forumTagsEnabled', String(event.target.checked))} />
-        <span><b className="font-semibold text-foreground">Tag the forum post</b><span className="block text-xs text-muted-foreground">Reviewer count: Bug, [UAT Fix] and [HOTFIX] get -1, everything else -2. A tag the forum does not have is left out.</span></span>
+        <span><b className="font-semibold text-foreground">Tag the forum post</b><span className="block text-xs text-muted-foreground">Reviewer count: Bug and [UAT Fix] get -1, everything else -2 ([HOTFIX] included). A tag the forum does not have is left out.</span></span>
       </label>
       <div className={on ? '' : 'opacity-50'}>
         <SettingRow label="Your name tag" help={status?.nameTag ? 'Matched to your name, any case.' : status?.read === false ? 'The bot could not read the forum tags. Check the webhook and the bot token.' : `"${status?.name ?? ''}" is not a tag in the forum yet. Ask a server admin to add it; until then it is left out.`}>

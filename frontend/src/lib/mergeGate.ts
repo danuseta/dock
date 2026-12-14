@@ -3,7 +3,7 @@ export interface LightStage { name: string; seconds: number }
 export interface LightRunView { id: string; pr: string; by: string; state: string; startedAt: string; endedAt: string | null; stages: LightStage[]; files: string[]; result: string | null }
 export interface MergeGateView { key: string; needed: number; prs: MergeGatePr[]; light: LightRunView | null }
 
-export const MERGE_RULES: ReadonlyArray<readonly [string, string]> = [['Story, Task, mixed', '-2'], ['Bug', '-1'], ['[UAT Fix]', '-1'], ['[HOTFIX]', '-1']];
+export const MERGE_RULES: ReadonlyArray<readonly [string, string]> = [['Story, Task, mixed', '-2'], ['Bug', '-1'], ['[UAT Fix]', '-1'], ['[HOTFIX]', '-2']];
 export const LIGHT_STAGE_NAMES = ['scout', 'brief', 'merge', 'resolve', 'verifier', 'browser', 'push'] as const;
 
 export const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.round(seconds) % 60).padStart(2, '0')}`;
