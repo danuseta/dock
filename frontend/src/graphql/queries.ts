@@ -2196,7 +2196,7 @@ export const GET_DUET_AGENT = gql`
       gates { name detail }
       authority { may gate }
       instances { developer state detail }
-      settings { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake flakyQuarantine qaAutoHeal duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap stopOps clearQaLabels qaPriority shellOps limitResume quotaPlanner autoGuess escalation needYouQuota digestHours ownerOverride claimCritic delegationCheck schedule riskRadar workspaceOffAt teamNudge uatLiaison uatLiaisonReply roleSplit plannerModel crossCheck dryRun undo proposeFix retro handsOff }
+      settings { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof autoStartAnyway retryBrake flakyQuarantine qaAutoHeal duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap stopOps clearQaLabels qaPriority shellOps limitResume quotaPlanner autoGuess escalation needYouQuota digestHours ownerOverride claimCritic delegationCheck schedule riskRadar workspaceOffAt teamNudge uatLiaison uatLiaisonReply roleSplit plannerModel crossCheck dryRun undo proposeFix retro handsOff }
       limits { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
       health { ok problems }
     }
@@ -2336,6 +2336,12 @@ export const GET_TICKET_LOG = gql`
 export const GET_DUET_DAILY = gql`
   query GetDuetDaily {
     duetDaily { enabled startHour workDays showOnHome template }
+  }
+`;
+
+export const GET_DUET_PERSONA = gql`
+  query GetDuetPersona {
+    duetPersona { name voice rules }
   }
 `;
 

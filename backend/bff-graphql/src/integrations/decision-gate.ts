@@ -21,7 +21,7 @@ export const stillWorking = (run: Partial<Pick<Orchestration, 'activity' | 'acti
   (run.activity === 'ACTIVE' || (run.activity === 'WAITING' && run.activityDetail !== 'gate'))
   && (run.eventIdleSeconds == null || run.eventIdleSeconds < STALE_ACTIVE_MS / 1000);
 /** `auto` holds the confirmed guesses DOCK kept on its own, not the owner. */
-interface GateRecord { confirmed: number[]; ready: string[]; auto: number[] }
+interface GateRecord { confirmed: number[]; ready: string[]; auto: number[]; qaHold?: string | null }
 
 /** Why DOCK keeps a guess on its own: the ticket is done or merged, so there is nothing left to change. */
 export const AUTO_KEEP_REASON = 'ticket done';
@@ -47,6 +47,7 @@ export interface GateDeps {
   writeLedger?(key: string, machine: string, decisions: ConfirmedDecision[], auto?: string | null): Promise<'written' | 'skipped'>;
   /** Whether the ticket's guesses hold its pull requests until confirmed (Sous flow › Decisions ask first); held when absent or unreadable. */
   guessesHold?(key: string): Promise<boolean>;
+  qaHold?(key: string, prUrls: string[]): Promise<string | null>;
 }
 
 const numbers = (value: unknown) => (Array.isArray(value) ? value.filter((item): item is number => Number.isInteger(item) && item > 0) : []);
@@ -68,7 +69,7 @@ export class DecisionGate {
   private async record(key: string): Promise<GateRecord> {
     const saved = await this.deps.getCache(GATE_CACHE, key);
     const value = typeof saved === 'object' && saved !== null ? saved as Record<string, unknown> : {};
-    return { confirmed: numbers(value.confirmed), ready: strings(value.ready), auto: numbers(value.auto) };
+    return { confirmed: numbers(value.confirmed), ready: strings(value.ready), auto: numbers(value.auto), qaHold: typeof value.qaHold === 'string' ? value.qaHold : null };
   }
 
   async confirmed(key: string): Promise<number[]> {
@@ -111,6 +112,14 @@ export class DecisionGate {
     const pending = ownerPending(run, record.confirmed);
     if (pending.issues.length) return [];
     if (pending.decisions.length && (!this.deps.guessesHold || await this.deps.guessesHold(run.key).catch(() => true))) return [];
+    const qaHold = this.deps.qaHold ? await this.deps.qaHold(run.key, urls).catch(() => 'local QA could not be read') : null;
+    if (qaHold) {
+      if (record.qaHold !== qaHold) {
+        await this.deps.upsertCache(GATE_CACHE, run.key, { ...record, qaHold }, 0);
+        await this.deps.event(run.key, 'PR_READY_HELD', qaHold).catch(() => undefined);
+      }
+      return [];
+    }
     const checked: string[] = [];
     const marked: string[] = [];
     for (const url of urls) {
@@ -123,7 +132,7 @@ export class DecisionGate {
         await this.deps.event(run.key, 'PR_READY_FAILED', `${url}: ${reason(error)}`).catch(() => undefined);
       }
     }
-    if (checked.length) await this.deps.upsertCache(GATE_CACHE, run.key, { ...record, ready: [...record.ready, ...checked] }, 0);
+    if (checked.length) await this.deps.upsertCache(GATE_CACHE, run.key, { ...record, ready: [...record.ready, ...checked], qaHold: null }, 0);
     if (marked.length) {
       await this.deps.event(run.key, 'PR_READY', marked.join(' ')).catch(() => undefined);
       await this.deps.afterReady(run).catch(() => undefined);
@@ -175,4 +184,9 @@ export const decisionGate = new DecisionGate({
   afterReady: (run) => (dockMode() === 'workspace' ? autoBroadcast.afterLedger(run) : Promise.resolve()),
   writeLedger: (key, machine, decisions, auto) => writeConfirmations(liveLedgerConfirm((ledger, from) => orchestratorService.ingestLedger(ledger, new Date(), from)), key, machine, decisions, auto ?? null),
   guessesHold: (key) => ticketGuessesHold(key),
+  qaHold: async (key, prUrls) => {
+    const qa = await import('./qa-local-live');
+    if (!qa.qaAvailable() || !(await qa.qaEnabled())) return null;
+    return (await import('./conductor-live')).conductorGates.readyHold(key, prUrls);
+  },
 });

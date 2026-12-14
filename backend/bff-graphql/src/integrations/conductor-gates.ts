@@ -125,6 +125,23 @@ export class ConductorGates {
    * Why the BE and FE commits a QA run tested lack a merged pull request of the ticket, as "tested FE 304e0b5d6 lacks #1349";
    * null when they contain every one. A docs-sync pull request is left out like at UAT MERGED. Throws when GitHub cannot tell.
    */
+  async readyHold(key: string, prUrls: string[]): Promise<string | null> {
+    const run = this.deps.latestRun(key);
+    if (!run) return 'no local QA run yet';
+    if (run.state === 'running') return `local QA ${run.runId} is still running`;
+    if (!passesForUatCheck(run)) return `latest local QA ${run.runId} is ${run.verdict ?? 'without a verdict'}`;
+    const heads = this.deps.testedHeads(key, run.runId);
+    for (const url of prUrls) {
+      const match = /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(url);
+      const side = prSide(url);
+      const tested = side ? heads[side] : null;
+      if (!match || !side || !tested || /widget/i.test(match[2])) continue;
+      const live = await this.deps.pull(match[1], match[2], Number(match[3]));
+      if (live.headSha && !live.headSha.startsWith(tested) && !tested.startsWith(live.headSha)) return `local QA ${run.runId} tested ${side.toUpperCase()} ${tested.slice(0, 9)}, the PR head is ${live.headSha.slice(0, 9)} now`;
+    }
+    return null;
+  }
+
   async testedGap(key: string, run: QaRun): Promise<string | null> {
     const read = await this.deps.ticketPulls(key);
     if (!read.complete) throw new Error('could not read every pull request');

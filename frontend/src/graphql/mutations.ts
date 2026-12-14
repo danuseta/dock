@@ -730,7 +730,7 @@ export const SET_DUET_PAUSED = gql`
 
 export const SET_DUET_SETTINGS = gql`
   mutation SetDuetSettings($input: DuetSettingsInput!, $pin: String) {
-    setDuetSettings(input: $input, pin: $pin) { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof retryBrake flakyQuarantine qaAutoHeal duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap stopOps clearQaLabels qaPriority shellOps limitResume quotaPlanner autoGuess escalation needYouQuota digestHours ownerOverride claimCritic delegationCheck schedule riskRadar workspaceOffAt teamNudge uatLiaison uatLiaisonReply roleSplit plannerModel crossCheck dryRun undo proposeFix retro handsOff }
+    setDuetSettings(input: $input, pin: $pin) { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof autoStartAnyway retryBrake flakyQuarantine qaAutoHeal duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap stopOps clearQaLabels qaPriority shellOps limitResume quotaPlanner autoGuess escalation needYouQuota digestHours ownerOverride claimCritic delegationCheck schedule riskRadar workspaceOffAt teamNudge uatLiaison uatLiaisonReply roleSplit plannerModel crossCheck dryRun undo proposeFix retro handsOff }
   }
 `;
 
@@ -802,6 +802,12 @@ export const SET_CONDUCTOR_LIMITS = gql`
 export const SET_DUET_DAILY = gql`
   mutation SetDuetDaily($input: DuetDailyInput!) {
     setDuetDaily(input: $input) { enabled startHour workDays showOnHome template }
+  }
+`;
+
+export const SET_DUET_PERSONA = gql`
+  mutation SetDuetPersona($input: DuetPersonaInput!) {
+    setDuetPersona(input: $input) { name voice rules }
   }
 `;
 

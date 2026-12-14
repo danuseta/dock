@@ -61,6 +61,15 @@ function world(over: { owners?: string[]; pulls?: Record<string, TicketPull[]>; 
   return new ConductorGates(deps);
 }
 
+test('PRs go up for review only once the latest local QA passed on their head; a widget PR is not compared', async () => {
+  const tested = { be: 'sha-1552', fe: 'sha-1348' };
+  assert.strictEqual(await world({ tested }).readyHold('QRD-1', [BE, FE, 'https://github.com/qonekid/qonflo-chat-widget/pull/64']), null);
+  assert.strictEqual(await world({ latest: null }).readyHold('QRD-1', [BE]), 'no local QA run yet');
+  assert.match(String(await world({ latest: run({ state: 'running' }) }).readyHold('QRD-1', [BE])), /still running/);
+  assert.match(String(await world({ latest: run({ verdict: 'REVISION', failed: 1 }), tested }).readyHold('QRD-1', [BE])), /is REVISION/);
+  assert.match(String(await world({ tested: { be: 'old123456', fe: 'sha-1348' } }).readyHold('QRD-1', [BE, FE])), /tested BE old123456, the PR head is sha-1552/);
+});
+
 test('BE or FE from the repository name; an unknown repository has no side', () => {
   assert.strictEqual(prSide(BE), 'be');
   assert.strictEqual(prSide(FE), 'fe');
