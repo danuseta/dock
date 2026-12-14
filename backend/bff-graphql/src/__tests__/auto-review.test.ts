@@ -602,6 +602,16 @@ test('an arena quiet for 72 h opens again when the author answers the last round
   assert.strictEqual(await answered.review.tick(), 1);
   assert.deepStrictEqual(answered.records.map((record) => [record.headSha, record.round]), [['abc1234', 1], ['def5678', 2]]);
 
+  const withHead = arena({ ...quiet, messages: [message('m5', new Date(NOW.getTime() - 24 * 3_600_000), 'body pr sudah diisi explain before/after. Head sekarang def5678 (merge develop), tolong dicek ulang')] });
+  (await withHead.deps.rows())[0].createdById = 'u2';
+  withHead.deps.settings = async () => ({ ...SETTINGS, reReviewOnCommit: false });
+  assert.strictEqual(await withHead.review.tick(), 1, 'an answer that also names the new head still counts');
+
+  const shaOnly = arena({ ...quiet, messages: [message('m5', new Date(NOW.getTime() - 24 * 3_600_000), 'pushed def5678 abc1234fe')] });
+  (await shaOnly.deps.rows())[0].createdById = 'u2';
+  shaOnly.deps.settings = async () => ({ ...SETTINGS, reReviewOnCommit: false });
+  assert.strictEqual(await shaOnly.review.tick(), 0, 'a line that only names commits is no answer');
+
   const silent = arena(quiet);
   (await silent.deps.rows())[0].createdById = 'u2';
   assert.strictEqual(await silent.review.tick(), 0);
