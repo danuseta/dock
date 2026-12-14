@@ -310,8 +310,9 @@ const ANSWER_MIN = 40;
 const COMMIT = /\b[0-9a-f]{7,40}\b/;
 const answerText = (text: string) => text.replace(/<[@#][!&]?\d+>|@\S+/g, ' ').replace(/\s+/g, ' ').trim();
 
-function authorReplied(row: ThreadRow, since: number, people: DiscordPerson[], roster: string[], answersOnly = false): boolean {
-  const humans = row.messages.filter((message) => !message.webhookId && !message.mine && (!answersOnly || (answerText(message.text).length >= ANSWER_MIN && !COMMIT.test(message.text))));
+function authorReplied(row: ThreadRow, since: number, people: DiscordPerson[], roster: string[], answersOnly = false, withCommits = false): boolean {
+  const answers = (text: string) => (withCommits ? answerText(text).replace(new RegExp(COMMIT.source, 'g'), ' ').replace(/\s+/g, ' ').trim().length >= ANSWER_MIN : answerText(text).length >= ANSWER_MIN && !COMMIT.test(text));
+  const humans = row.messages.filter((message) => !message.webhookId && !message.mine && (!answersOnly || answers(message.text)));
   const poster = row.messages.find((message) => message.authorId === row.createdById);
   const named = poster?.webhookId ? webhookReviewer(poster.author, [...new Map(humans.map((message) => [message.authorId, { id: message.authorId, name: message.author }])).values()]) : undefined;
   const learned = poster?.webhookId ? webhookPersonId(poster.author, people, roster) : undefined;
@@ -784,7 +785,7 @@ export class AutoReview {
     const settled = (arena.finishedAt ?? arena.startedAt).getTime();
     if (row.messages.some((message) => isFixReply(message, settled))) return true;
     const roster = this.deps.people ? await this.deps.people().catch(() => [] as string[]) : [];
-    return authorReplied(row, settled, learned, roster, true);
+    return authorReplied(row, settled, learned, roster, true, true);
   }
 
   /** When DOCK first saw a head commit; a commit date can be set to anything, the moment it showed up cannot. */
