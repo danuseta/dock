@@ -233,7 +233,7 @@ function leanWake(input: { lines: string[]; facts: PromptFacts; conductor: strin
   return withData(`# Duet wake\n\n${leanRules(input.facts.memory)}`.trimEnd(), [
     section(GUESS_TITLE, input.facts.guesses),
     section(DONE_TITLE, input.facts.done),
-    section('Events since your last turn', trimmed(shown)),
+    section('Events since your last turn', shown.map((line) => (line.includes('Developer: ') ? line : trimmed([line])![0]))),
     input.conductor ? `## Conductor\n${input.conductor.split('\n')[0]}` : '',
     section('Tickets hit by bugs', trimmed(input.facts.bugged, 400)),
     section('Merge order', trimmed(input.facts.mergeOrder)),

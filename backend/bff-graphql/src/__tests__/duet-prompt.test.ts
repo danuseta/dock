@@ -117,6 +117,14 @@ test('a lean wake prompt for a typical fixture stays under 3000 characters and n
   assert.ok(!prompt.includes('## Reply protocol'));
 });
 
+test('lean wake keeps the whole developer message and still cuts other long events', () => {
+  const said = `- [You] Developer: ${'r'.repeat(500)} END`;
+  const other = `- [QA] ${'q'.repeat(500)} TAIL`;
+  const prompt = wakePrompt({ lines: [said, other], facts: leanFacts(), conductor: null });
+  assert.ok(prompt.includes(' END'));
+  assert.ok(!prompt.includes(' TAIL'));
+});
+
 test('lean wake puts the owner rules in the head, whole, before the data block', () => {
   const rules = Array.from({ length: 12 }, (_, index) => `Rule ${index + 1}: ${'keep this rule whole '.repeat(5).trim()}.`);
   const prompt = wakePrompt({ lines: ['- [QA] x'], facts: leanFacts({ memory: rules }), conductor: null });
