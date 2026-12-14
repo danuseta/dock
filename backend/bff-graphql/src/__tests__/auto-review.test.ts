@@ -594,6 +594,20 @@ test("a poster webhook stands for the author's Discord account its DOCK review m
   assert.strictEqual(await unlearned.review.tick(), 0, 'without a DOCK marker for the id the name alone does not match');
 });
 
+test('an arena quiet for 72 h opens again when the author answers the last round in the thread, with a new head', async () => {
+  const quiet = { claim: new Date(NOW.getTime() - 170 * 3_600_000), startedAt: new Date(NOW.getTime() - 168 * 3_600_000), commitAt: new Date(NOW.getTime() - 70 * 3_600_000) };
+  const answered = arena({ ...quiet, messages: [message('m5', new Date(NOW.getTime() - 24 * 3_600_000), 'body pr sudah diisi explain before/after, mohon dicek lagi')] });
+  (await answered.deps.rows())[0].createdById = 'u2';
+  answered.deps.settings = async () => ({ ...SETTINGS, reReviewOnCommit: false });
+  assert.strictEqual(await answered.review.tick(), 1);
+  assert.deepStrictEqual(answered.records.map((record) => [record.headSha, record.round]), [['abc1234', 1], ['def5678', 2]]);
+
+  const silent = arena(quiet);
+  (await silent.deps.rows())[0].createdById = 'u2';
+  assert.strictEqual(await silent.review.tick(), 0);
+  assert.strictEqual(silent.review.skipReason('t1'), 'arena closed: 72 h without a new commit');
+});
+
 test('the arena closes on approve, on a closed pull request, after the last round, on stop dock and after 72 h without a commit', async () => {
   const fresh = new Date(NOW.getTime() - 20 * 60_000);
   const cases: Array<[Parameters<typeof arena>[0], string]> = [

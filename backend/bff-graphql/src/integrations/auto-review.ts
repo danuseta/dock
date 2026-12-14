@@ -574,7 +574,8 @@ export class AutoReview {
       }
       if (arena && (arena.status === 'running' || arena.status === 'deciding')) continue;
       const answered = Boolean(arena && arena.round >= settings.maxRounds && await this.answeredSince(row, arena, learned));
-      const closed = arena ? this.closed(row, arena, saidAt, settings, retrigger, answered) : null;
+      const revived = Boolean(arena && !retrigger && this.deps.now().getTime() - lastActivity(arena) > ON_IT_WINDOW_MS && await this.answeredSince(row, arena, learned));
+      const closed = arena ? this.closed(row, arena, saidAt, settings, retrigger || revived, answered) : null;
       if (closed) {
         reasons.push(closed);
         continue;
@@ -605,7 +606,7 @@ export class AutoReview {
         reasons.push(`arena closed: ${settings.maxRounds} rounds`);
         continue;
       }
-      const waiting = arena && !(retrigger && last?.headSha === state.headSha) ? await this.waiting(row, match, arena, state.headSha, saidAt, settings, learned, retrigger) : null;
+      const waiting = arena && !(retrigger && last?.headSha === state.headSha) ? await this.waiting(row, match, arena, state.headSha, saidAt, settings, learned, retrigger || revived) : null;
       if (waiting) {
         reasons.push(waiting);
         continue;
