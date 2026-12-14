@@ -89,12 +89,14 @@ export interface DuetRunnerDeps {
   addLabels?(key: string, labels: string[]): Promise<void>;
   disablePolicy?(id: string): Promise<unknown>;
   proposeFix?(input: FixProposal, now: Date): Promise<string>;
+  reviewNow?(prUrl: string): Promise<string | null>;
   shell?(cmd: string): Promise<{ ok: boolean; text: string }>;
   crossCheck?(op: CrossOp): Promise<string | null>;
   quota?(): Promise<QuotaWindow | null>;
   /** The labels Jira holds now for the ticket; throws when they cannot be read. */
   labels?(key: string): Promise<string[]>;
   statusNow?(key: string): Promise<string | null>;
+  startProgress?(key: string): Promise<boolean>;
   /** The base branch of a pull request; null when GitHub cannot say. */
   prBase?(url: string): Promise<string | null>;
   /** What the triage of a REVISION reads: the latest local run with its TCs, the AC count, the UAT QA comment. */
@@ -948,6 +950,14 @@ export class DuetRunner {
     }
   }
 
+  private async startProgress(saw: string, key: string): Promise<void> {
+    if (!this.deps.startProgress || !this.deps.statusNow) return;
+    const status = await this.deps.statusNow(key).catch(() => null);
+    if (!status || status.trim().toLowerCase() !== 'to do') return;
+    const moved = await this.deps.startProgress(key).catch(() => false);
+    await this.record(saw, `Moved ${key} to In Progress`, moved ? 'done' : 'Jira did not move it', key);
+  }
+
   private async buildSettled(did: string): Promise<boolean> {
     return (await this.recent(did, wibMidnight(this.deps.now()))).some((row) => BUILD_SETTLED.test(row.result));
   }
@@ -1122,6 +1132,7 @@ export class DuetRunner {
         }
         const state = await queue('task', op.ticketKey, { prompt: op.prompt, fix: op.fix });
         if (op.fix && LIVE_STATES.has(state)) await this.moveTicketUp(op.ticketKey);
+        if (LIVE_STATES.has(state) && state !== 'held') await this.startProgress(saw, op.ticketKey);
         return state;
       }
       case 'qa': {
@@ -1219,6 +1230,13 @@ export class DuetRunner {
       }
       case 'for-lead': {
         if (await this.dryRun()) return this.wouldDo(saw, `hand ${op.url} to the DOCK lead`, op.ticketKey);
+        if (this.deps.reviewNow) {
+          if (counted(await this.recent(`Started the review of ${op.url}`, new Date(now.getTime() - TASK_COOLDOWN_MS)))) return refuse(`the review of ${op.url} was started less than ${TASK_COOLDOWN_MS / 60_000} minutes ago`);
+          const why = await this.deps.reviewNow(op.url);
+          if (why) return refuse(`the review of ${op.url} did not start: ${why}`);
+          await this.record(saw, `Started the review of ${op.url}`, 'review started');
+          return 'review started';
+        }
         await this.deps.bus.emit({ source: 'Duet', kind: 'lead.review', ticketKey: op.ticketKey, summary: op.text || `Review ${op.url}`, dedupKey: `for-lead:${op.url}`, payload: { url: op.url }, forLead: true });
         await this.record(saw, `Handed ${op.url} to the DOCK lead`, 'queued for the lead');
         return 'for lead';

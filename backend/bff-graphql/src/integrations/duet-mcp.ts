@@ -25,6 +25,8 @@ export interface DuetMcpDeps {
   worktree(key: string): Promise<unknown>;
   prs(key: string): Promise<unknown>;
   qaComments(key: string): Promise<unknown[]>;
+  jiraThread?(key: string): Promise<unknown[]>;
+  discordThreads?(key: string): Promise<unknown[]>;
   deploy(key: string): Promise<unknown>;
   dossier?(key: string): Promise<unknown>;
   policy?(key: string | null): Promise<unknown>;
@@ -40,6 +42,8 @@ export const DUET_MCP_TOOLS: McpTool[] = [
   { name: 'dock_worktree', description: 'Worktree path, HEAD sha and subject of a ticket\'s BE and FE, whether its PRs are merged and whether HEAD contains them.', inputSchema: keySchema },
   { name: 'dock_pr', description: 'The ticket\'s PRs: state, CI, approvals against needed, mergeable.', inputSchema: keySchema },
   { name: 'dock_jira_comments', description: 'QA-result Jira comments of a ticket only.', inputSchema: keySchema },
+  { name: 'dock_jira_thread', description: 'The last five Jira comments of a ticket from anyone: id, time, whether the developer wrote it, and the text.', inputSchema: keySchema },
+  { name: 'dock_discord_thread', description: 'The Discord threads of a ticket (PR review, UAT Fix): title, state and the last ten messages.', inputSchema: keySchema },
   { name: 'dock_deploy', description: 'The last deploy and sha information DOCK has for a ticket.', inputSchema: keySchema },
   { name: 'dock_dossier', description: 'The stored dossier of a ticket.', inputSchema: keySchema },
   { name: 'dock_policy', description: 'The stored Duet policy, for one ticket or for all.', inputSchema: { type: 'object', properties: { ticketKey: keyProp }, additionalProperties: false } },
@@ -134,6 +138,14 @@ export class DuetMcp {
       case 'dock_worktree': return this.deps.worktree((await this.scoped(args, true)) as string);
       case 'dock_pr': return this.deps.prs((await this.scoped(args, true)) as string);
       case 'dock_jira_comments': return (await this.deps.qaComments((await this.scoped(args, true)) as string)).slice(-5);
+      case 'dock_jira_thread': {
+        const key = (await this.scoped(args, true)) as string;
+        return this.deps.jiraThread ? (await this.deps.jiraThread(key)).slice(-5) : 'not available yet';
+      }
+      case 'dock_discord_thread': {
+        const key = (await this.scoped(args, true)) as string;
+        return this.deps.discordThreads ? (await this.deps.discordThreads(key)).slice(0, MAX_LIST) : 'not available yet';
+      }
       case 'dock_deploy': return this.deps.deploy((await this.scoped(args, true)) as string);
       case 'dock_dossier': {
         const key = (await this.scoped(args, true)) as string;

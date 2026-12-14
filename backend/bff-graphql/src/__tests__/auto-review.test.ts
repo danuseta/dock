@@ -1344,3 +1344,13 @@ test('a review session that changes its message after the post sends a follow-up
   assert.strictEqual(restarted.records[0].postStatus, 'sent', 'a message written before this DOCK started is not posted again');
 
 });
+
+test('reviewNow starts the next round of the thread that links the pull request, and says why when none does', async () => {
+  const w = world({ enabled: true, rows: [row({ claim: claimedAgo(100), ownClaim: claimedAgo(100) })] });
+  assert.strictEqual(await w.review.reviewNow('https://github.com/o/r/pull/999'), 'no Discord review thread links this pull request');
+  assert.strictEqual(await w.review.reviewNow(PR), null);
+  assert.deepStrictEqual(w.records.map((record) => [record.prUrl, record.round]), [[PR, 1]]);
+  assert.strictEqual(await w.review.reviewNow('not a url'), 'not a pull request url');
+  const unclaimed = world({ enabled: true, rows: [row({ claim: null, ownClaim: null })] });
+  assert.strictEqual(await unclaimed.review.reviewNow(PR), 'the owner has not said on it in the review thread');
+});

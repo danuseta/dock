@@ -309,6 +309,27 @@ describe('DuetRunner security gates', () => {
     assert.equal(await t.runner.runOp({ type: 'qa', ticketKey: 'QRD-1647', prs: [] }, 'duet'), 'queued');
   });
 
+  it('for-lead starts the review of the pull request now, and says why when it cannot', async () => {
+    const asked: string[] = [];
+    const t = setup({ deps: { reviewNow: async (url: string) => { asked.push(url); return asked.length > 1 ? 'no Discord review thread links this pull request' : null; } } });
+    const op = { type: 'for-lead' as const, ticketKey: 'QRD-1', url: PR, text: 'round 2' };
+    assert.equal(await t.runner.runOp(op, 'duet'), 'review started');
+    assert.equal(await t.runner.runOp({ ...op, url: `${PR}9` }, 'duet'), 'refused');
+    assert.equal(await t.runner.runOp(op, 'duet'), 'refused', 'the same pull request is not started again within the cooldown');
+    assert.deepEqual(asked, [PR, `${PR}9`]);
+    assert.ok(t.actions.some((action) => /no Discord review thread links this pull request/.test(action.result ?? '')));
+  });
+
+  it('a Task session on a To Do ticket moves it to In Progress, and leaves other statuses alone', async () => {
+    const moved: string[] = [];
+    const status: Record<string, string> = { 'QRD-1647': 'To Do', 'QRD-1653': 'PR Review' };
+    const t = setup({ deps: { statusNow: async (key: string) => status[key] ?? null, startProgress: async (key: string) => { moved.push(key); return true; } } });
+    assert.equal(await t.runner.runOp({ type: 'task', ticketKey: 'QRD-1647', prompt: 'build', fix: false }, 'duet'), 'queued');
+    assert.equal(await t.runner.runOp({ type: 'task', ticketKey: 'QRD-1653', prompt: 'build', fix: false }, 'duet'), 'queued');
+    assert.deepEqual(moved, ['QRD-1647']);
+    assert.ok(t.actions.some((action) => action.did === 'Moved QRD-1647 to In Progress'));
+  });
+
   it('a second jira-comment for the same QA run is dropped, whatever its text', async () => {
     const t = setup();
     await t.runner.runOp({ type: 'jira-comment', ticketKey: 'QRD-1647', text: 'QA-ESCALATED dibuktikan ulang di lokal: LOLOS 18/0/0', evidence: '20261205T103311Z' }, 'duet');

@@ -488,6 +488,26 @@ export class AutoReview {
     }
   }
 
+  async reviewNow(prUrl: string): Promise<string | null> {
+    const match = PULL.exec(prUrl);
+    if (!match) return 'not a pull request url';
+    if (this.busy) return 'DOCK is looking at the review threads right now; ask again in a minute';
+    this.busy = true;
+    try {
+      const settings = await this.deps.settings();
+      const rows = await this.deps.rows();
+      for (const row of rows) {
+        const key = row.kind === 'pr' ? ticketOf(row) : null;
+        if (!key || !(await this.pullsOf(row, key)).some((url) => PULL.exec(url)?.[0] === match[0])) continue;
+        if (await this.consider(row, settings, learnPeople(rows), true)) return null;
+        return this.skipped.get(row.id) ?? 'the owner has not said on it in the review thread';
+      }
+      return 'no Discord review thread links this pull request';
+    } finally {
+      this.busy = false;
+    }
+  }
+
   /** Why the last look at a thread did not start a review; null when it did or the thread was never skipped. */
   skipReason(threadId: string): string | null {
     return this.skipped.get(threadId) ?? null;
