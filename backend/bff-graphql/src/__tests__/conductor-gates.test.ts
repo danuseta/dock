@@ -117,7 +117,7 @@ test('merge gate: approvals are counted from distinct reviewers against the coun
   assert.deepStrictEqual(held.detail, { approvals: { have: 1, needed: 2, complete: false, reviewers: ['alvin'] } });
   const two = { checks: 'passing' as const, reviewDecision: 'approved' as const, approvals: ['alvin', 'yusril'] };
   assert.strictEqual((await world({ needed: 2, signal: { [BE]: two, [FE]: two } }).mergeGate('QRD-1', [BE, FE])).ok, true);
-  assert.strictEqual((await world({ needed: 1, signal: { [BE]: one, [FE]: one } }).mergeGate('QRD-1', [BE, FE])).ok, true, 'a Bug, UAT fix or hotfix needs one');
+  assert.strictEqual((await world({ needed: 1, signal: { [BE]: one, [FE]: one } }).mergeGate('QRD-1', [BE, FE])).ok, true, 'a Bug or UAT fix needs one');
   assert.strictEqual((await world({ needed: 2, signal: { [BE]: { ...two, reviewDecision: 'changes_requested' } } }).mergeGate('QRD-1', [BE, FE])).reason, 'BE #1552 is waiting on requested changes');
   assert.deepStrictEqual((await world({ conflict: [FE] }).mergeGate('QRD-1', [BE, FE])).detail, { conflict: { url: FE, owner: 'qonekid', repo: 'ms-client-dashboard-frontend', number: 1348, side: 'fe' } }, 'a conflict names the pull request for the light runner');
 });

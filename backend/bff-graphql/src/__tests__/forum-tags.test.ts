@@ -43,11 +43,11 @@ function world(overrides: Partial<ForumTagDeps> = {}, answers: Record<string, Di
   return { deps, calls, logs, threads, refused: () => refused };
 }
 
-test('the reviewer count tag is -1 for a Bug-only post, a UAT fix or a hotfix, and -2 otherwise', () => {
+test('the reviewer count tag is -1 for a Bug-only post or a UAT fix, and -2 otherwise, a hotfix included', () => {
   assert.strictEqual(reviewerCountTag({ tickets: [{ key: 'A-1', issueType: 'Bug' }, { key: 'A-2', issueType: 'bug' }] }), '-1');
   assert.strictEqual(reviewerCountTag({ tickets: [{ key: 'A-1', issueType: 'Bug' }, { key: 'A-2', issueType: 'Story' }] }), '-2');
   assert.strictEqual(reviewerCountTag({ tickets: [{ key: 'A-1', issueType: 'Story' }], uatFix: true }), '-1');
-  assert.strictEqual(reviewerCountTag({ tickets: [{ key: 'A-1', issueType: 'Task' }], threadName: '[HOTFIX] QRD-1730 billing' }), '-1');
+  assert.strictEqual(reviewerCountTag({ tickets: [{ key: 'A-1', issueType: 'Task' }] }), '-2');
   assert.strictEqual(reviewerCountTag({ tickets: [{ key: 'A-1', issueType: null }] }), '-2');
 });
 
