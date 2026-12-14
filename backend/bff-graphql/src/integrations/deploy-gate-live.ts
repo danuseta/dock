@@ -9,6 +9,7 @@ export const DEPLOY_WORKFLOWS_SETTING = 'deployWorkflows';
 export const DEFAULT_DEPLOY_WORKFLOWS: Record<string, string> = {
   'qonekid/ms-admin-worker-backend': 'deploy.uat.yml',
   'qonekid/ms-client-dashboard-frontend': 'deploy-dev.yml',
+  'qonekid/qonflo-chat-widget': 'publish.uat.yml@develop-v2',
 };
 
 async function client() {

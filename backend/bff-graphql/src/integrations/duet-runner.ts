@@ -85,6 +85,7 @@ export interface DuetRunnerDeps {
   /** Every ticket of the developer in the active sprint, with what each waits on; null when Jira cannot be read. */
   board?(): Promise<RunnerBoard | null>;
   stopWork?(key: string, what: 'qa' | 'task'): Promise<{ ok: boolean; reason: string }>;
+  qaNote?(key: string, text: string): Promise<{ ok: boolean; reason: string }>;
   clearQaLabels?(key: string): Promise<{ ok: boolean; reason: string; labels?: string[] }>;
   addLabels?(key: string, labels: string[]): Promise<void>;
   disablePolicy?(id: string): Promise<unknown>;
@@ -132,7 +133,7 @@ export const STOP_COOLDOWN_MS = 30 * 60_000;
 export const MAX_PROPOSALS_PER_DAY = 3;
 const CANCELLABLE = new Set(['task', 'qa', 'build']);
 const LEAD_TTL_MS = 2 * 24 * 3600_000;
-const OWN_TICKET = new Set<DuetOp['type']>(['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'stop', 'clear-qa-labels']);
+const OWN_TICKET = new Set<DuetOp['type']>(['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'stop', 'clear-qa-labels', 'qa-note']);
 const LIVE_STATES = new Set(['queued', 'running', 'held', 'done']);
 const QA_RUNNING = new Set(['running', 'preparing', 'waiting']);
 export const MAX_WAIT_MS = 3 * 60_000;
@@ -146,7 +147,7 @@ const UAT_READY_KINDS = new Set(['qa.run-finished', 'github.merged', 'github.tea
 /** Events that may free a plan item waiting on that ticket. */
 const RELEASE_KINDS = new Set(['github.merged', 'github.teammate-pr', 'jira.status-changed', 'jira.moved']);
 const BUILD_SETTLED = /already has a run|is worked by hand|is already held|Held: needs fixes/;
-const REPORTED_OPS = new Set<DuetOp['type']>(['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'stop', 'clear-qa-labels']);
+const REPORTED_OPS = new Set<DuetOp['type']>(['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'stop', 'clear-qa-labels', 'qa-note']);
 const REPORT_COLUMNS = ['Tiket', 'Aksi', 'Hasil'];
 const REPORT_TITLE = 'Yang gw jalanin:';
 const REPORT_REPEAT_MS = 10 * 60_000;
@@ -793,6 +794,7 @@ export class DuetRunner {
         case 'qa': return 'QA lokal';
         case 'stop': return op.what === 'qa' ? 'Stop QA' : 'Stop sesi Task';
         case 'clear-qa-labels': return 'Hapus label QA-*';
+        case 'qa-note': return 'Catatan ke sesi QA';
         case 'task': return op.fix ? 'Sesi fix' : 'Sesi Task';
         case 'merge': return 'Merge lewat gate';
         case 'jira-comment': return 'Komentar Jira';
@@ -1189,6 +1191,15 @@ export class DuetRunner {
         const cleared = await this.deps.clearQaLabels(op.ticketKey);
         if (!cleared.ok) return refuse(cleared.reason);
         await this.record(saw, `Cleared QA labels ${op.ticketKey}`, cleared.reason, op.ticketKey, null, cleared.labels?.length ? { kind: 'labels', ticketKey: op.ticketKey, add: cleared.labels } : null);
+        return 'done';
+      }
+      case 'qa-note': {
+        if (!this.deps.qaNote) return refuse('this DOCK cannot message QA sessions');
+        if (counted(await this.recent(`Sent a note to QA ${op.ticketKey}`, new Date(now.getTime() - TASK_COOLDOWN_MS)))) return refuse(`a note went to the QA session of ${op.ticketKey} less than ${TASK_COOLDOWN_MS / 60_000} minutes ago`);
+        if (await this.dryRun()) return this.wouldDo(saw, `send a note to QA ${op.ticketKey}`, op.ticketKey);
+        const sent = await this.deps.qaNote(op.ticketKey, op.text);
+        if (!sent.ok) return refuse(sent.reason);
+        await this.record(saw, `Sent a note to QA ${op.ticketKey}`, sent.reason, op.ticketKey);
         return 'done';
       }
       case 'shell': {

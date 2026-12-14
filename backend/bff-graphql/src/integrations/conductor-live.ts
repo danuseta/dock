@@ -224,6 +224,7 @@ export const conductor = new Conductor({
     return { runId: run.runId, ...qaHeads(key, run.runId), refused };
   },
   stopSession: (sessionId) => chatService.stopTurn(sessionId),
+  sendToSession: async (sessionId, text) => chatService.sendMessage(sessionId, text, await orchestratorService.machines(), { cronSlot: false, mode: 'queue' }),
   stopQaRunner: (key, since) => stopRunner(key, since),
   limitResume: async () => readDuetSettings((await storage.getSettingValues([DUET_SETTINGS_KEY]))[0]?.value).limitResume,
   liveQaRunners: () => liveRunners(),
@@ -239,6 +240,7 @@ export const capacity = (): Promise<ConductorCapacity> => conductor.capacity();
 /** For Duet's Undo: drops a queued or held job, or stops the session a started job opened. */
 export const cancelJob = (jobId: string): Promise<boolean> => conductor.cancel(jobId);
 export const stopWork = (key: string, what: 'qa' | 'task', options?: { anyOrigin?: boolean }) => conductor.stopWork(key, what, options);
+export const qaNote = (key: string, text: string) => conductor.qaNote(key, text);
 const clearedRuns = new Set<string>();
 export async function clearQaLabels(key: string): Promise<{ ok: boolean; reason: string; labels?: string[] }> {
   const gate = await conductorGates.statusGate(key, 'UAT CHECK', true);

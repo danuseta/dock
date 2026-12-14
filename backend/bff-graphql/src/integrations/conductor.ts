@@ -95,6 +95,7 @@ export interface ConductorDeps {
   qaTested?(key: string, since: Date): { runId: string; be: string | null; fe: string | null; refused?: string | null } | null;
   /** Stops a session's turn the way the stop action does; cancel uses it for a job whose session already started. */
   stopSession?(sessionId: string): Promise<unknown>;
+  sendToSession?(sessionId: string, text: string): Promise<unknown>;
   stopQaRunner?(key: string, since?: Date): Promise<boolean> | boolean;
   limitResume?(): Promise<boolean>;
   liveQaRunners?(): string[];
@@ -764,6 +765,21 @@ export class Conductor {
       dedupKey: `resume:${session.id}:limit:${earlier.length + 1}`,
       reason: `${session.title}: usage limit, resumes at ${resetAt.toISOString()}`,
     });
+  }
+
+  async qaNote(key: string, text: string): Promise<{ ok: boolean; reason: string }> {
+    const upper = key.toUpperCase();
+    if (!this.deps.sendToSession) return { ok: false, reason: 'this DOCK cannot message QA sessions' };
+    const sessions = await this.deps.sessions();
+    const qa = sessions.filter((session) => QA_TITLE.test(session.title));
+    const other = qa.find((session) => session.ticketKey?.toUpperCase() !== upper && LIVE(session.status))?.ticketKey
+      ?? (this.deps.liveQaRunners?.() ?? []).find((runner) => runner.toUpperCase() !== upper);
+    if (other) return { ok: false, reason: `the QA slot is in use by ${other}` };
+    const own = qa.filter((session) => session.ticketKey?.toUpperCase() === upper)
+      .sort((a, b) => (b.updatedAt?.getTime() ?? 0) - (a.updatedAt?.getTime() ?? 0))[0];
+    if (!own) return { ok: false, reason: `${upper} has no QA session yet; queue qa first` };
+    await this.deps.sendToSession(own.id, text);
+    return { ok: true, reason: `sent to ${own.title}` };
   }
 
   async stopWork(key: string, what: 'qa' | 'task', options: { anyOrigin?: boolean } = {}): Promise<{ ok: boolean; reason: string }> {

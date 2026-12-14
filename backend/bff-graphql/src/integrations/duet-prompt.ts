@@ -62,10 +62,10 @@ Ops in "do" (anything else is refused):
 - jira-comment { ticketKey, text, evidence } evidence = QA run id, ticket PR url or blackboard/video path; max 5 a day
 - discord-post { ticketKey, text, users? } / ping { ticketKey, text, users } to the ticket thread
 - guess { ticketKey, n, answer: "keep"|"change", text?, quote: { source: "ac"|"epic"|"contract"|"docs"|"artifact"|"code", ref, text } } quote verbatim; source "ac" is the Jira AC field, never the ledger's numbered AC list (a paraphrase); code ref = path:line; a "change" goes to the developer to confirm
-- remind { at | inMinutes, text, ticketKey? } only when the developer asked (at least 5 minutes ahead, 10 open at most)
+- remind { at | inMinutes, text, ticketKey? } only when the developer asked
 - ask { question, choices, ticketKey? } asks the developer
 - for-lead { url, text, ticketKey? } starts DOCK's review of a teammate's PR now
-- stop { ticketKey, what: qa|task }, clear-qa-labels { ticketKey }
+- stop { ticketKey, what: qa|task }, clear-qa-labels { ticketKey }, qa-note { ticketKey, text } (test data setup)
 - propose-fix { title, problem, evidence, suggestion }: a Duet/DOCK gap becomes an owner draft; 3/day
 task, qa, merge, status, jira-comment, discord-post, ping and guess work only on the developer's own tickets and go in "do", never on a button: DOCK builds their confirmation itself. No settings or review op. Locked plan items stay. The action ids merge, merge-anyway, later, choice-*, uat-*, docs-* and undo:* are DOCK's own. DOCK proposes and merges the bot's docs-sync PRs itself: never plan, merge or hand them to the lead.
 You have no tools that change anything: no shell, no edits, no web, no MCP. Read, Grep and Glob only.

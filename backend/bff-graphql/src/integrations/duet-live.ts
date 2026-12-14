@@ -15,7 +15,7 @@ import { blackboard, defaultBlackboardRoot } from './blackboard';
 import { STALE_TEXT, SILENT_TEXT, chatService } from './chat';
 import { TAKEN_HARD_TEXT } from './chat-interactions';
 import { parsePull, prSide } from './conductor-gates';
-import { cancelJob, clearQaLabels, conductor, conductorActive, conductorGates, mergeApprovalsNeeded, sentByDock, stopWork, useApprovalsOverride, useMergeAsk, useMyKeys } from './conductor-live';
+import { cancelJob, clearQaLabels, conductor, conductorActive, conductorGates, mergeApprovalsNeeded, qaNote, sentByDock, stopWork, useApprovalsOverride, useMergeAsk, useMyKeys } from './conductor-live';
 import { conductorStore } from './conductor-store';
 import type { JobInput } from './conductor';
 import { confluenceFrom } from './confluence';
@@ -945,6 +945,7 @@ export const duetRunner = new DuetRunner({
     openBuilds: async () => (await conductorStore.listJobs({ kind: 'build', states: ['queued', 'held', 'running'] })).map((job) => job.ticketKey).filter((key): key is string => !!key),
   },
   stopWork: (key, what) => stopWork(key, what),
+  qaNote: (key, text) => qaNote(key, text),
   clearQaLabels: (key) => clearQaLabels(key),
   addLabels: async (key, labels) => { for (const label of labels) await jiraAPI.addLabel(key, label); },
   disablePolicy: (id) => duetStore.setPolicyEnabled(id, false),
