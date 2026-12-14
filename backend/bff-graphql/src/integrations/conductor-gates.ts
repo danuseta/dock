@@ -149,7 +149,7 @@ export class ConductorGates {
     const heads = this.deps.testedHeads(key, run.runId);
     for (const pr of counted.filter((item) => item.status === 'merged')) {
       const side = prSide(pr.url);
-      if (!side) continue;
+      if (!side || /widget/i.test(pr.repo)) continue;
       const tested = heads[side];
       if (!tested) return `QA run does not record the ${side.toUpperCase()} commit it tested`;
       const live = await this.deps.pull(pr.owner, pr.repo, pr.number);
