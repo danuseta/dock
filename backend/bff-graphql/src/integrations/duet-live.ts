@@ -781,6 +781,19 @@ export const duetMcp = new DuetMcp({
     }
     return out;
   },
+  jiraThread: async (key) => {
+    const client = await jiraClient();
+    if (!client) return [];
+    const own = await ownJiraId(client);
+    return (await client.comments(key)).slice(-5).map((comment) => ({ id: comment.id, created: comment.created, mine: Boolean(own && comment.authorId === own), text: framed(commentText(comment.body).slice(0, 800)) }));
+  },
+  discordThreads: async (key) => {
+    const own = webhookIdOf(String((await storageAPI.getSettings()).discordWebhookUrl || ''));
+    return [...(await threadService.stored()).values()].filter((row) => row.tickets.includes(key)).map((row) => ({
+      title: framed(String(row.title ?? '').slice(0, 200)), kind: row.kind, state: row.state,
+      messages: row.messages.slice(-10).map((message) => ({ author: message.author, mine: ownMessage(message, own), text: framed(String(message.text ?? '').slice(0, 600)) })),
+    }));
+  },
   qaComments: async (key) => {
     const client = await jiraClient();
     if (!client) return [];
@@ -932,6 +945,7 @@ export const duetRunner = new DuetRunner({
   addLabels: async (key, labels) => { for (const label of labels) await jiraAPI.addLabel(key, label); },
   disablePolicy: (id) => duetStore.setPolicyEnabled(id, false),
   proposeFix: (input, now) => writeProposal(defaultBlackboardRoot(), input, now),
+  reviewNow: async (prUrl) => (await import('./auto-review-live')).autoReview.reviewNow(prUrl),
   shell: (cmd) => runShell(cmd, shellDeps),
   quota: async () => {
     const window = chatService.statusSnapshot('workspace').limits?.sevenDay;
@@ -982,6 +996,7 @@ export const duetRunner = new DuetRunner({
   board,
   labels: (key) => jiraAPI.labelsNow(key),
   statusNow: (key) => jiraAPI.statusNow(key),
+  startProgress: (key) => jiraAPI.transitionTicket(key, 'In Progress'),
   crossCheck: async (op) => {
     const mode = (await readSettings()).crossCheck;
     if (mode !== 'rules') return null;

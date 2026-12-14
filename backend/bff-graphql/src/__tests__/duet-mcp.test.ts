@@ -64,6 +64,17 @@ describe('Duet MCP tools', () => {
     assert.equal(JSON.parse((await wired.mcp.call('dock_policy', {})).text)[0].scope, null);
   });
 
+  it('reads the last five Jira comments from anyone and the Discord threads of an own ticket only', async () => {
+    const t = setup({
+      jiraThread: async (key) => Array.from({ length: 7 }, (_, index) => ({ id: String(index), key })),
+      discordThreads: async (key) => [{ title: `review ${key}`, messages: [] }],
+    });
+    const comments = JSON.parse((await t.mcp.call('dock_jira_thread', { ticketKey: 'QRD-1001' })).text);
+    assert.deepEqual(comments.map((comment: { id: string }) => comment.id), ['2', '3', '4', '5', '6']);
+    assert.equal(JSON.parse((await t.mcp.call('dock_discord_thread', { ticketKey: 'QRD-1001' })).text)[0].title, 'review QRD-1001');
+    for (const name of ['dock_jira_thread', 'dock_discord_thread']) assert.match((await t.mcp.call(name, { ticketKey: 'QRD-2002' })).text, /not one of the developer's tickets/);
+  });
+
   it('caps one result and hides a thrown error', async () => {
     const big = setup({ worktree: async () => ({ blob: 'x'.repeat(50_000) }) });
     const result = await big.mcp.call('dock_worktree', { ticketKey: 'QRD-1001' });

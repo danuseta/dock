@@ -54,7 +54,7 @@ export interface PlanUpsertOp {
 }
 export type PlanOp = PlanUpsertOp | { op: 'order'; ids: string[] } | { op: 'remove'; id: string };
 
-export const CLAIM_TOOLS = ['dock_jobs', 'dock_qa_run', 'dock_worktree', 'dock_pr', 'dock_jira_comments', 'dock_deploy', 'dock_dossier', 'dock_policy'] as const;
+export const CLAIM_TOOLS = ['dock_jobs', 'dock_qa_run', 'dock_worktree', 'dock_pr', 'dock_jira_comments', 'dock_jira_thread', 'dock_discord_thread', 'dock_deploy', 'dock_dossier', 'dock_policy'] as const;
 export type ClaimTool = typeof CLAIM_TOOLS[number];
 export interface DuetClaim { text: string; evidence: { tool: ClaimTool; ref: string } | null }
 
