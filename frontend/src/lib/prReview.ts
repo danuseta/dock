@@ -11,6 +11,9 @@ export interface PrReviewRow {
   required: number;
   link: string;
   linkLabel: string;
+  checks: string;
+  threadUrl: string;
+  prUrl: string | null;
 }
 
 export interface PrReview {
@@ -31,6 +34,9 @@ export const PR_REVIEW_SECTIONS = [
   { key: 'yoursWaiting', title: 'Yours, waiting on others', empty: 'None of your pull requests is short of approvals.' },
   { key: 'yoursComments', title: 'Yours, with comments', empty: 'No comments or conflicts to answer.' },
 ] as const;
+
+export const ciLabel = (checks: string) =>
+  checks === 'passing' ? 'CI passing' : checks === 'pending' ? 'checks running' : checks === 'failing' ? 'CI failing' : 'No CI';
 
 /** The sidebar badge: pull requests waiting on the owner. */
 export const waitingOnYouCount = (review: PrReview | null | undefined) => review?.waitingOnYou.length ?? 0;
