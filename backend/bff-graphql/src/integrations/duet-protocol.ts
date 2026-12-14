@@ -1,7 +1,7 @@
 export const DUET_LEVELS = ['info', 'important', 'need-you'] as const;
 export type DuetLevel = typeof DUET_LEVELS[number];
 
-export const DUET_OP_TYPES = ['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'remind', 'ask', 'for-lead', 'docs-merge', 'stop', 'clear-qa-labels', 'shell', 'propose-fix'] as const;
+export const DUET_OP_TYPES = ['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'remind', 'ask', 'for-lead', 'docs-merge', 'stop', 'clear-qa-labels', 'shell', 'propose-fix', 'qa-note'] as const;
 export type DuetOpType = typeof DUET_OP_TYPES[number];
 
 export const STATUS_TARGETS = ['UAT MERGED', 'UAT CHECK', 'Ready for Production'] as const;
@@ -29,6 +29,7 @@ export type DuetOp =
   | { type: 'docs-merge'; prs: string[] }
   | { type: 'stop'; ticketKey: string; what: 'qa' | 'task' }
   | { type: 'clear-qa-labels'; ticketKey: string }
+  | { type: 'qa-note'; ticketKey: string; text: string }
   | { type: 'shell'; cmd: string }
   | { type: 'propose-fix'; title: string; problem: string; evidence: string; suggestion: string };
 
@@ -77,7 +78,7 @@ const MAX_COLUMN = 40;
 const MAX_CELL = 300;
 const CODE_REF = /^[\w./ -]+:\d+(?:-\d+)?$/;
 export const OVERRIDE_FIELDS = ['override', 'overrideBy', 'overrideReason', 'approvedBy', 'approvedAt', 'overrideSha', 'expectedSha'];
-const CONFIRMED_BY_DOCK = new Set<DuetOpType>(['merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'task', 'qa', 'docs-merge', 'stop', 'clear-qa-labels', 'shell']);
+const CONFIRMED_BY_DOCK = new Set<DuetOpType>(['merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'task', 'qa', 'docs-merge', 'stop', 'clear-qa-labels', 'shell', 'qa-note']);
 
 export const isReservedActionId = (id: string) => id === 'merge' || id === 'merge-anyway' || id === 'later' || /^(choice|uat|docs)-/i.test(id) || /^undo:/i.test(id);
 
@@ -205,6 +206,11 @@ export function validateOp(input: unknown): OpCheck<DuetOp> {
     }
     case 'clear-qa-labels':
       return ticketKey ? { ok: true, value: { type: 'clear-qa-labels', ticketKey } } : needKey();
+    case 'qa-note': {
+      if (!ticketKey) return needKey();
+      const text = str(input.text, 2000);
+      return text ? { ok: true, value: { type: 'qa-note', ticketKey, text } } : fail('qa-note needs a text');
+    }
     case 'shell': {
       const cmd = str(input.cmd, 1200);
       return cmd ? { ok: true, value: { type: 'shell', cmd } } : fail('shell needs a cmd');

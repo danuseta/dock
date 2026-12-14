@@ -48,6 +48,7 @@ function world(options: { limits?: Partial<ConductorLimits>; sample?: Partial<Ma
     sessions: options.sessions ?? [] as SessionLite[],
     active: options.active ?? true,
     actions: [] as Array<{ did: string; result: string }>,
+    sent: [] as string[],
     events: [] as Array<{ kind: string; summary: string; payload?: unknown }>,
     failSessions: false,
     now: NOW,
@@ -64,6 +65,7 @@ function world(options: { limits?: Partial<ConductorLimits>; sample?: Partial<Ma
     ticketClosed: async (key) => (options.closed ?? []).includes(key),
     qaTested: options.tested,
     stopSession: async (id) => { state.stopped.push(id); },
+    sendToSession: async (id, text) => { state.sent.push(`${id}: ${text}`); },
     stopQaRunner: (key, since) => { state.killed.push(key); state.killedSince.push(since); return true; },
     liveQaRunners: () => options.runners ?? [],
     store: memory.store,
@@ -708,6 +710,16 @@ test('a job marked first goes ahead of an older queued job', async () => {
   assert.deepStrictEqual(ran, ['QRD-2'], 'one sandbox: the first-flagged job takes it');
   await w.conductor.pump();
   assert.deepStrictEqual(ran, ['QRD-2', 'QRD-1']);
+});
+
+test('a QA note goes to the newest QA session of the ticket, and waits while another ticket holds the QA slot', async () => {
+  const idle = { status: 'idle' };
+  const w = world({ sessions: [session('q1', 'QA-QRD-1', { ...idle, updatedAt: new Date('2026-12-14T09:00:00Z') }), session('q4', 'QA-QRD-1 (4)', { ...idle, updatedAt: new Date('2026-12-14T11:00:00Z') }), session('q2', 'QA-QRD-2', { status: 'running' })] });
+  assert.deepStrictEqual(await w.conductor.qaNote('QRD-1', 'seed a sharer'), { ok: false, reason: 'the QA slot is in use by QRD-2' });
+  w.state.sessions = w.state.sessions.filter((item) => item.id !== 'q2');
+  assert.deepStrictEqual(await w.conductor.qaNote('qrd-1', 'seed a sharer'), { ok: true, reason: 'sent to QA-QRD-1 (4)' });
+  assert.deepStrictEqual(w.state.sent, ['q4: seed a sharer']);
+  assert.match((await w.conductor.qaNote('QRD-7', 'x')).reason, /QRD-7 has no QA session yet/);
 });
 
 test('stopWork stops only QA- or Task- sessions that carry the ticket key, plus its QA job and runner', async () => {

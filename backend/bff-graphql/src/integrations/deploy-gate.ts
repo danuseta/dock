@@ -26,7 +26,7 @@ export interface DeployGate { key: string; ready: boolean; repos: RepoDeploy[]; 
 export interface DeployGateDeps {
   pulls(key: string): Promise<GatePull[] | null>;
   pull(owner: string, repo: string, number: number): Promise<MergedPull>;
-  /** The deploy workflow file of `owner/repo` (Settings `deployWorkflows`), or null when none is set. */
+  /** The deploy workflow file of `owner/repo` (Settings `deployWorkflows`), `file@branch` when it deploys another branch, or null when none is set. */
   workflow(fullName: string): Promise<string | null>;
   runs(owner: string, repo: string, workflow: string, branch: string): Promise<WorkflowRun[]>;
   contains(owner: string, repo: string, base: string, head: string): Promise<boolean>;
@@ -42,10 +42,11 @@ async function repoDeploy(p: GatePull, deps: DeployGateDeps): Promise<RepoDeploy
   if (p.status === 'closed') return { ...base, state: 'not-merged', detail: 'closed without merge; it does not count' };
   const pull = await deps.pull(p.owner, p.repo, p.number);
   if (!pull.merged || !pull.mergeSha) return { ...base, state: 'not-merged', detail: 'not merged yet' };
-  const deployBranch = deps.branch ?? 'develop';
+  const spec = await deps.workflow(fullName);
+  const [workflow, specBranch] = spec ? spec.split('@') : [null, null];
+  const deployBranch = specBranch || deps.branch || 'develop';
   if (pull.base !== deployBranch) return { ...base, state: 'not-merged', mergeSha: pull.mergeSha, detail: `merged into ${pull.base}; it reaches UAT through that branch's own pull request` };
   const merged = { ...base, mergeSha: pull.mergeSha };
-  const workflow = await deps.workflow(fullName);
   if (!workflow) return { ...merged, detail: `no deploy workflow set for ${fullName} (Settings deployWorkflows)` };
   const since = pull.mergedAt ? Date.parse(pull.mergedAt) : 0;
   const runs = (await deps.runs(p.owner, p.repo, workflow, pull.base)).filter((r) => Date.parse(r.createdAt) >= since - 60_000);

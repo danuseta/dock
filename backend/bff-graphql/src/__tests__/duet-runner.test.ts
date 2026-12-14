@@ -1450,6 +1450,15 @@ describe('DuetRunner docs-sync PRs', () => {
     const stopped: Array<[string, string]> = [];
     const stopWork = async (key: string, what: 'qa' | 'task') => { stopped.push([key, what]); return key === 'QRD-1653' ? { ok: true, reason: 'QA runner' } : { ok: false, reason: `nothing ${what} runs for ${key}` }; };
 
+    it('a QA note reaches the own ticket\'s QA session once per 10 minutes and is refused on a teammate ticket', async () => {
+      const notes: string[] = [];
+      const t = setup({ deps: { qaNote: async (key: string, text: string) => { notes.push(`${key}: ${text}`); return { ok: true, reason: 'sent to QA-QRD-1653' }; } } });
+      assert.equal(await t.runner.runOp({ type: 'qa-note', ticketKey: 'QRD-1653', text: 'seed a sharer' }, 'duet'), 'done');
+      assert.equal(await t.runner.runOp({ type: 'qa-note', ticketKey: 'QRD-1653', text: 'again' }, 'duet'), 'refused');
+      assert.equal(await t.runner.runOp({ type: 'qa-note', ticketKey: 'QRD-1001', text: 'x' }, 'duet'), 'refused');
+      assert.deepEqual(notes, ['QRD-1653: seed a sharer']);
+    });
+
     it('stop works on an own ticket, is refused on a teammate or hands-off ticket, off in Settings and when nothing runs', async () => {
       stopped.length = 0;
       const t = setup({ deps: { stopWork }, handsOff: ['QRD-1647'] });
