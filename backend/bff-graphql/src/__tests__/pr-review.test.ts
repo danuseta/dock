@@ -138,6 +138,49 @@ test('yours with comments: changes requested, comments on the head and a conflic
   assert.strictEqual(result.yoursWaiting.length, 0);
 });
 
+test('yours with comments and yours waiting carry the DOCK verdict', () => {
+  const comments = row('13', { createdById: ME, createdAt: hoursAgo(10) });
+  const waiting = row('14', { createdById: ME, createdAt: hoursAgo(10) });
+  const result = buildPrReview(input([comments, waiting], [
+    pull('13', { author: 'danuseta', mergeable: false }),
+    pull('14', { author: 'danuseta' }),
+  ], { autoReviews: new Map([
+    ['https://github.com/o/r/pull/13', { status: 'blockers', round: 2 }],
+    ['https://github.com/o/r/pull/14', { status: 'lgtm', round: 4 }],
+  ]) }));
+  assert.strictEqual(result.yoursComments[0].sentence, 'DOCK found blockers in round 2. Has a merge conflict. 0 of 2 approved.');
+  assert.strictEqual(result.yoursWaiting[0].sentence, 'Nobody said on it yet. DOCK approved round 4. 0 of 2.');
+});
+
+test('every card carries the combined checks of its open pulls', () => {
+  const states = ['passing', 'pending', 'failing', 'none'] as const;
+  const rows = states.map((_, index) => row(`2${index}`, { state: 'REVIEW_ASKED', why: 'Aken asked you', mentionedAt: hoursAgo(5) }));
+  const result = buildPrReview(input(rows, states.map((checks, index) => pull(`2${index}`, { checks }))));
+  assert.deepStrictEqual(result.waitingOnYou.map((item) => [item.id, item.checks]), states.map((checks, index) => [`2${index}`, checks]));
+  const noPull = buildPrReview(input([row('30', { state: 'REVIEW_ASKED', why: 'Aken asked you', mentionedAt: hoursAgo(5) })], []));
+  assert.strictEqual(noPull.waitingOnYou[0].checks, 'none');
+  const mixed = row('31', { createdById: ME, posterPrs: ['https://github.com/o/r/pull/31', 'https://github.com/o/r/pull/32'] });
+  const both = buildPrReview(input([mixed], [pull('31', { author: 'danuseta', checks: 'passing' }), pull('32', { author: 'danuseta', checks: 'pending' })]));
+  assert.strictEqual(both.yoursWaiting[0].checks, 'pending');
+});
+
+test('every card links the thread and the pull request', () => {
+  const asked = row('40', { state: 'REVIEW_ASKED', why: 'Aken asked you', mentionedAt: hoursAgo(5) });
+  const comments = row('41', { createdById: ME, createdAt: hoursAgo(10) });
+  const waiting = row('42', { createdById: ME, createdAt: hoursAgo(10) });
+  const result = buildPrReview(input([asked, comments, waiting], [
+    pull('40'), pull('41', { author: 'danuseta', mergeable: false }), pull('42', { author: 'danuseta' }),
+  ]));
+  for (const [section, id] of [[result.waitingOnYou, '40'], [result.yoursComments, '41'], [result.yoursWaiting, '42']] as const) {
+    assert.strictEqual(section[0].threadUrl, `https://discord.com/channels/g/${id}`);
+    assert.strictEqual(section[0].prUrl, `https://github.com/o/r/pull/${id}`);
+  }
+  assert.strictEqual(result.yoursWaiting[0].link, waiting.url);
+  const noPr = buildPrReview(input([row('43', { state: 'REVIEW_ASKED', why: 'Aken asked you', mentionedAt: hoursAgo(5), prs: [], posterPrs: [] })], []));
+  assert.strictEqual(noPr.waitingOnYou[0].prUrl, null);
+  assert.strictEqual(noPr.waitingOnYou[0].threadUrl, 'https://discord.com/channels/g/43');
+});
+
 test('GitHub reviews come from one cache entry, refreshed at most every five minutes, and an unchanged pull costs one request', async () => {
   const { GitHubClient, GitHubService } = await import('../integrations/github');
   const cache = new Map<string, unknown>();

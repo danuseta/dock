@@ -2102,7 +2102,7 @@ export const GET_PR_REVIEW = gql`
       yoursComments { ...PrReviewRowFields }
     }
   }
-  fragment PrReviewRowFields on PrReviewRow { id ticket title author initials sentence waitingSince overdue approvals required link linkLabel }
+  fragment PrReviewRowFields on PrReviewRow { id ticket title author initials sentence waitingSince overdue approvals required link linkLabel checks threadUrl prUrl }
 `;
 
 export const GET_QA_QUEUE_POSITION = gql`

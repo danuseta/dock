@@ -6,7 +6,7 @@ import { LoadingSkeleton } from '../components/LoadingSkeleton';
 import { Button, Page, PageHeader } from '../components/ui';
 import { cn } from '../lib/cn';
 import { ago, wibTime } from '../lib/discordThreads';
-import { PR_REVIEW_REFRESH_MS, PR_REVIEW_SECTIONS, approvalDots, type PrReview, type PrReviewRow } from '../lib/prReview';
+import { PR_REVIEW_REFRESH_MS, PR_REVIEW_SECTIONS, approvalDots, ciLabel, type PrReview, type PrReviewRow } from '../lib/prReview';
 import { isInitialQueryLoading } from '../lib/queryPolicy';
 
 interface PrReviewPageProps { onTicketClick: (key: string) => void }
@@ -22,6 +22,7 @@ const Row: React.FC<{ row: PrReviewRow; now: Date; onTicketClick: (key: string) 
           <span className="truncate font-medium" title={row.title}>{row.title}</span>
         </p>
         <p className="mt-0.5 text-pretty text-[0.8rem] text-secondary-foreground">{row.sentence}</p>
+        <p className={cn('mt-0.5 font-mono text-[0.68rem]', row.checks === 'passing' ? 'text-status-merged' : row.checks === 'failing' ? 'text-status-conflict' : row.checks === 'pending' ? 'text-status-warn' : 'text-muted-foreground')}>{ciLabel(row.checks)}</p>
       </div>
       <div className="flex shrink-0 items-center gap-3">
         {dots.length > 0 && (
@@ -30,7 +31,10 @@ const Row: React.FC<{ row: PrReviewRow; now: Date; onTicketClick: (key: string) 
           </span>
         )}
         <span className={cn('w-10 text-right font-mono text-xs tabular-nums', row.overdue ? 'font-bold text-status-warn' : 'text-muted-foreground')} title={`Waiting since ${wibTime(row.waitingSince)}`}>{ago(row.waitingSince, now)}</span>
-        <a href={row.link} target="_blank" rel="noreferrer" className="inline-flex w-[76px] items-center justify-end gap-1 text-xs text-accent hover:underline max-[760px]:min-h-11">{row.linkLabel}<ExternalLink size={12} aria-hidden="true" /></a>
+        <div className="flex w-[76px] flex-col items-end">
+          {row.prUrl && <a href={row.prUrl} target="_blank" rel="noreferrer" className="inline-flex w-[76px] items-center justify-end gap-1 text-xs text-accent hover:underline max-[760px]:min-h-11">Open PR<ExternalLink size={12} aria-hidden="true" /></a>}
+          <a href={row.threadUrl} target="_blank" rel="noreferrer" className="inline-flex w-[76px] items-center justify-end gap-1 text-xs text-accent hover:underline max-[760px]:min-h-11">Thread<ExternalLink size={12} aria-hidden="true" /></a>
+        </div>
       </div>
     </li>
   );

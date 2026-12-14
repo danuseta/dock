@@ -1,7 +1,7 @@
 import { DEFAULT_SLOTS, ON_IT } from './discord-reader';
 import type { ThreadRow } from './discord-threads';
 import { slotsFor } from './pr-followup';
-import type { ChecksState } from './pr-signals';
+import { combineChecks, type ChecksState } from './pr-signals';
 import { nameWords } from './review-findings';
 
 export interface PullReviewEntry { login: string; state: string; at: string; commitId: string | null }
@@ -43,6 +43,9 @@ export interface PrReviewRow {
   required: number;
   link: string;
   linkLabel: 'Open PR' | 'Thread';
+  threadUrl: string;
+  prUrl: string | null;
+  checks: ChecksState;
 }
 
 export interface PrReviewSections { waitingOnYou: PrReviewRow[]; yoursWaiting: PrReviewRow[]; yoursComments: PrReviewRow[] }
@@ -164,7 +167,11 @@ export function buildPrReview(input: PrReviewInput): PrReviewSections {
       overdue: now.getTime() - Date.parse(waitingSince) > OVERDUE_MS,
       link: toPr && prUrl ? prUrl : row.url,
       linkLabel: toPr && prUrl ? 'Open PR' : 'Thread',
+      threadUrl: row.url,
+      prUrl,
+      checks: combineChecks(...open.map((pull) => pull.checks)),
     });
+    const verdict = dockVerdict(open.map((pull) => input.autoReviews.get(pull.url)).find(Boolean));
     const countPart = `${approvers.size} of ${required} approved`;
     const mine = row.createdById === me.discordId || (Boolean(me.webhookId) && row.createdById === me.webhookId);
 
@@ -179,7 +186,6 @@ export function buildPrReview(input: PrReviewInput): PrReviewSections {
       const lead = myChanges ? `You asked for changes ${ago(myChanges.at, now)} and ${authorName} pushed again since`
         : claim ? (myComments ? `You said on it ${ago(claim.at, now)} and left comments, no approval yet` : `You said on it ${ago(claim.at, now)} and have not reviewed yet`)
           : `${row.why} ${ago(row.mentionedAt ?? row.createdAt, now)}`;
-      const verdict = dockVerdict(open.map((pull) => input.autoReviews.get(pull.url)).find(Boolean));
       sections.waitingOnYou.push(make([lead, verdict, conflict ? 'Has a merge conflict' : '', failing ? 'CI is failing' : '', lgtmPart, countPart], claim?.at ?? row.mentionedAt ?? row.createdAt, true));
       continue;
     }
@@ -193,6 +199,7 @@ export function buildPrReview(input: PrReviewInput): PrReviewSections {
         asked.length ? `${listNames(asked.map((change) => who(change.login)))} asked for changes ${ago(latest(asked.map((change) => change.at)), now)}` : '',
         ...[...commenters].map(([login, times]) => `${who(login)} left ${times.length} comment${times.length === 1 ? '' : 's'} ${ago(latest(times), now)}`),
         threadComment && !asked.length && !commenters.size ? `${row.why} ${ago(row.lastActivity, now)}` : '',
+        verdict,
         conflict ? 'Has a merge conflict' : '',
         failing ? 'CI is failing' : '',
         lgtmPart,
@@ -213,6 +220,7 @@ export function buildPrReview(input: PrReviewInput): PrReviewSections {
         return `${name} said on it${at ? ` ${ago(at, now)}` : ''} and has not reviewed`;
       }),
       !approvers.size && !pending.length ? 'Nobody said on it yet' : '',
+      verdict,
       lgtmPart,
       `${approvers.size} of ${required}`,
     ];

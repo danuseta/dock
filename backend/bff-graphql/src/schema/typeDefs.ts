@@ -524,6 +524,10 @@ export const typeDefs = gql`
     link: String!
     """Open PR or Thread."""
     linkLabel: String!
+    threadUrl: String!
+    prUrl: String
+    """Combined state of the open pull requests: passing, pending, failing or none."""
+    checks: String!
   }
 
   """The #pull-request threads with the GitHub reviews DOCK keeps, each section longest wait first."""
