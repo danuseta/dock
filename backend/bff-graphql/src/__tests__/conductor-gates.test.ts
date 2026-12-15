@@ -111,6 +111,11 @@ test('merge gate: an FE pull request is held while a blocker ticket still has it
   assert.strictEqual((await merged.mergeGate('QRD-1', [FE])).ok, true);
 });
 
+test('merge gate: an open docs-sync pull request of a blocker ticket does not hold the FE', async () => {
+  const docsSync = world({ pulls: { 'QRD-1': [ticketPull(FE, 'open')], 'QRD-2': [{ ...ticketPull(OTHER_BE, 'open'), headBranch: 'docs-sync/x' }] }, blockers: ['QRD-2'] });
+  assert.strictEqual((await docsSync.mergeGate('QRD-1', [FE])).ok, true);
+});
+
 test('merge gate: failing or pending checks, no approval, a conflict or a draft hold the merge', async () => {
   assert.strictEqual((await world({ signal: { [BE]: { checks: 'failing', reviewDecision: 'approved' } } }).mergeGate('QRD-1', [BE, FE])).reason, 'CI failing on BE #1552');
   assert.strictEqual((await world({ signal: { [FE]: { checks: 'pending', reviewDecision: 'approved' } } }).mergeGate('QRD-1', [BE, FE])).reason, 'CI pending on FE #1348');

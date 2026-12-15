@@ -208,7 +208,7 @@ export class ConductorGates {
       for (const ticket of tickets) {
         const read = await this.deps.ticketPulls(ticket);
         if (!read.complete) return { ok: false, reason: `could not read every pull request of ${ticket}` };
-        const waiting = read.prs.find((pr) => isOpen(pr.status) && prSide(pr.url) === 'be' && !inJob.has(sameUrl(pr.url) ?? pr.url));
+        const waiting = read.prs.find((pr) => isOpen(pr.status) && prSide(pr.url) === 'be' && !this.deps.isDocsSync(pr) && !inJob.has(sameUrl(pr.url) ?? pr.url));
         if (waiting) return { ok: false, reason: `FE waits for BE ${ticket === key ? '' : `${ticket} `}#${waiting.number}` };
       }
     }

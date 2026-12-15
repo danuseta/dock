@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { JiraClient, JiraRateLimitError, jiraAnswered, jiraPausedUntil, pauseOnRateLimit, resetJiraPause } from '../integrations/jira';
+import { JiraClient, JiraRateLimitError, jiraAnswered, jiraInFlight, jiraPausedUntil, pauseOnRateLimit, releaseJiraSlot, resetJiraPause, takeJiraSlot } from '../integrations/jira';
 
 const credentials = { domain: 'example.invalid', email: 'a@example.invalid', apiToken: 't' };
 
@@ -41,5 +41,22 @@ test('while paused, a Jira call fails at once with a 429 marked paused and sends
   assert.ok(failure instanceof JiraRateLimitError);
   assert.equal(failure.response.status, 429);
   assert.equal(failure.paused, true);
+  resetJiraPause();
+});
+
+test('at most four Jira calls are in flight; the next one waits for a slot', async () => {
+  resetJiraPause();
+  await Promise.all([takeJiraSlot(), takeJiraSlot(), takeJiraSlot(), takeJiraSlot()]);
+  assert.equal(jiraInFlight(), 4);
+  let fifth = false;
+  const waiter = takeJiraSlot().then(() => { fifth = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(fifth, false);
+  releaseJiraSlot();
+  await waiter;
+  assert.equal(fifth, true);
+  assert.equal(jiraInFlight(), 4);
+  for (let slot = 0; slot < 4; slot += 1) releaseJiraSlot();
+  assert.equal(jiraInFlight(), 0);
   resetJiraPause();
 });

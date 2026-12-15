@@ -97,6 +97,14 @@ describe('Duet GUESS answers', () => {
     assert.equal(t.calls.filter((call) => call.startsWith('confirm:')).length, 2);
   });
 
+  it('a line number after a .md or .html artifact is dropped, not refused', async () => {
+    const read: string[] = [];
+    const t = setup({ artifactText: async (_key, ref) => { read.push(ref); return 'The list shows ten rows per page'; } });
+    for (const ref of ['materials/spec.md:4', 'wireframe.html:10-12']) await t.guess.run(job('The list shows ten rows per page', { quote: { source: 'artifact', ref, text: 'The list shows ten rows per page' } }));
+    assert.deepEqual(read, ['materials/spec.md', 'wireframe.html']);
+    assert.equal(t.calls.filter((call) => call.startsWith('confirm:')).length, 2);
+  });
+
   it('a quote that only repeats the decision text is refused', async () => {
     const t = setup({ acText: async () => 'Ten rows per page, as decided' });
     await t.guess.run(job('Ten rows per page'));

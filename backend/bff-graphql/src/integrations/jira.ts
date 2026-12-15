@@ -67,9 +67,33 @@ export function jiraAnswered(): void {
   limitStreak = 0;
 }
 
+const MAX_IN_FLIGHT = 4;
+let inFlight = 0;
+const waiting: Array<() => void> = [];
+
+export async function takeJiraSlot(): Promise<void> {
+  if (inFlight < MAX_IN_FLIGHT) {
+    inFlight += 1;
+    return;
+  }
+  await new Promise<void>((resolve) => waiting.push(resolve));
+}
+
+export function releaseJiraSlot(): void {
+  const next = waiting.shift();
+  if (next) next();
+  else inFlight = Math.max(0, inFlight - 1);
+}
+
+export function jiraInFlight(): number {
+  return inFlight;
+}
+
 export function resetJiraPause(): void {
   pausedUntil = 0;
   limitStreak = 0;
+  inFlight = 0;
+  waiting.length = 0;
 }
 
 export class JiraClient {
@@ -80,14 +104,21 @@ export class JiraClient {
       headers: { Authorization: `Basic ${auth}`, Accept: 'application/json' },
       timeout: 10000,
     });
-    client.interceptors.request.use((config) => {
+    client.interceptors.request.use(async (config) => {
       if (Date.now() < pausedUntil) throw new JiraRateLimitError(pausedUntil);
+      await takeJiraSlot();
+      if (Date.now() < pausedUntil) {
+        releaseJiraSlot();
+        throw new JiraRateLimitError(pausedUntil);
+      }
       return config;
     });
     client.interceptors.response.use((response) => {
+      releaseJiraSlot();
       jiraAnswered();
       return response;
     }, (error) => {
+      if (!error?.paused) releaseJiraSlot();
       pauseOnRateLimit(error?.response?.status, error?.response?.headers?.['retry-after']);
       throw error;
     });
