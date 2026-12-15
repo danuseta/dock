@@ -735,8 +735,8 @@ export const SET_DUET_SETTINGS = gql`
 `;
 
 export const SEND_DUET_MESSAGE = gql`
-  mutation SendDuetMessage($text: String!) {
-    sendDuetMessage(text: $text) { id role level text at resolved unseen table { columns rows } actions { id label primary href done } }
+  mutation SendDuetMessage($text: String!, $replyToId: ID) {
+    sendDuetMessage(text: $text, replyToId: $replyToId) { id role level text at resolved unseen table { columns rows } actions { id label primary href done } replyTo { id role text at } }
   }
 `;
 

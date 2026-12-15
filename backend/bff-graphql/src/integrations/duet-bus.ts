@@ -44,6 +44,10 @@ export function isQuiet(event: Pick<StoredEvent, 'payload'>): boolean {
   }
 }
 
+export function youMessageId(event: Pick<StoredEvent, 'kind' | 'dedupKey'>): string | null {
+  return event.kind === 'you.message' && event.dedupKey.startsWith('message:') ? event.dedupKey.slice('message:'.length) || null : null;
+}
+
 const ALWAYS_MINE = new Set<string>(['Machine', 'Session', 'You', 'Duet']);
 const MAX_SUMMARY = 2100;
 const MAX_PAYLOAD = 4000;
@@ -102,14 +106,18 @@ export class DuetBus {
     const groups = new Map<string, { first: StoredEvent; last: StoredEvent; count: number }>();
     for (const event of [...events].sort((a, b) => a.receivedAt.getTime() - b.receivedAt.getTime())) {
       if (event.forLead) continue;
-      const group = `${event.kind}|${event.ticketKey ?? ''}`;
+      const asked = youMessageId(event);
+      const group = asked ? `${event.kind}|${asked}` : `${event.kind}|${event.ticketKey ?? ''}`;
       const seen = groups.get(group);
       if (seen) {
         seen.count += 1;
         seen.last = event;
       } else groups.set(group, { first: event, last: event, count: 1 });
     }
-    return [...groups.values()].map(({ last, count }) => `[${last.source}] ${last.summary}${count > 1 ? ` (x${count})` : ''}`);
+    return [...groups.values()].map(({ last, count }) => {
+      const asked = youMessageId(last);
+      return `[${last.source}]${asked ? ` [id ${asked}]` : ''} ${last.summary}${count > 1 ? ` (x${count})` : ''}`;
+    });
   }
 
   async markRead(ids: string[], turnMessageId: number): Promise<void> {

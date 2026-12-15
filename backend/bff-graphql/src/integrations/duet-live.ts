@@ -1366,7 +1366,8 @@ const teamMemo = memoOf(TEAM_MEMO_MS, async (): Promise<void> => {
 export interface DuetStatusView { developer: string; state: string; sessionId: string | null; paused: boolean; since: string | null; unseen: number; needsYou: number; promptVersion: string; actionsToday: number }
 export interface DuetPlanItemView extends Omit<PlanRow, 'removed' | 'sessionId' | 'session'> { date: string; session: string | null; sessionId: string | null; updatedAt: string }
 export interface DuetPlanView { date: string; items: DuetPlanItemView[]; workable: number; held: string[]; changes: string[]; updatedAt: string | null }
-export interface DuetMessageView { id: string; role: string; level: string; text: string; at: string; actions: Array<{ id: string; label: string; primary: boolean; href: string | null }>; resolved: string | null; unseen: boolean; table: { columns: string[]; rows: string[][] } | null }
+export interface DuetMessageView { id: string; role: string; level: string; text: string; at: string; actions: Array<{ id: string; label: string; primary: boolean; href: string | null }>; resolved: string | null; unseen: boolean; table: { columns: string[]; rows: string[][] } | null; replyTo: DuetQuoteView | null }
+export interface DuetQuoteView { id: string; role: string; text: string; at: string }
 export interface DuetProgressView { date: string; sprint: string | null; deadline: string | null; total: number; done: number; running: number; todo: number; waiting: number; percent: number; tickets: Array<{ key: string; title: string; status: string | null; bucket: string; next: string; waitsOn: string[] }> }
 export interface DuetHealthView { ok: boolean; problems: string[] }
 export interface DuetDeployView { deployed: boolean; sha: string | null; summary: string }
@@ -1409,13 +1410,28 @@ function readTable(raw: string | null | undefined): DuetMessageView['table'] {
   }
 }
 
-function messageView(row: DuetMessageRow, seenAt: Date | null): DuetMessageView {
+const MAX_QUOTE = 300;
+
+function quoteView(row: DuetMessageRow | null | undefined): DuetQuoteView | null {
+  return row ? { id: row.id, role: row.role, text: row.text.slice(0, MAX_QUOTE), at: row.at.toISOString() } : null;
+}
+
+function messageView(row: DuetMessageRow, seenAt: Date | null, replyTo: DuetMessageRow | null = null): DuetMessageView {
   return {
     id: row.id, role: row.role, level: row.level, text: row.text, at: row.at.toISOString(),
     actions: readActions(row.actions).map((action) => ({ id: action.id, label: action.label, primary: action.primary === true, href: action.href ?? null, done: action.done ?? null })),
-    resolved: row.resolved, unseen: row.role === 'duet' && (!seenAt || row.at > seenAt), table: readTable(row.table),
+    resolved: row.resolved, unseen: row.role === 'duet' && (!seenAt || row.at > seenAt), table: readTable(row.table), replyTo: quoteView(replyTo),
   };
 }
+
+export async function withQuotes(rows: DuetMessageRow[], seenAt: Date | null, load: (ids: string[]) => Promise<DuetMessageRow[]>): Promise<DuetMessageView[]> {
+  const known = new Map(rows.map((row) => [row.id, row]));
+  const missing = [...new Set(rows.map((row) => row.replyToId).filter((id): id is string => !!id && !known.has(id)))];
+  for (const row of missing.length ? await load(missing).catch(() => []) : []) known.set(row.id, row);
+  return rows.map((row) => messageView(row, seenAt, row.replyToId ? known.get(row.replyToId) ?? null : null));
+}
+
+const oneView = (row: DuetMessageRow) => withQuotes([row], null, (ids) => duetStore.messagesByIds(row.developer, ids)).then(([view]) => view);
 
 async function ownItem(id: string) {
   const item = await duetStore.planItem(id);
@@ -1473,7 +1489,7 @@ export const duetService = {
     if (dockMode() !== 'workspace') return [];
     const name = developer();
     const session = await duetStore.session(name);
-    return (await duetStore.messages(name, Math.min(Math.max(limit ?? 200, 1), 500))).map((row) => messageView(row, session?.seenAt ?? null));
+    return withQuotes(await duetStore.messages(name, Math.min(Math.max(limit ?? 200, 1), 500)), session?.seenAt ?? null, (ids) => duetStore.messagesByIds(name, ids));
   },
 
   async actions(limit?: number | null): Promise<DuetActionView[]> {
@@ -1790,14 +1806,14 @@ export const duetService = {
     return duetService.startDecision(key);
   },
 
-  async send(text: string): Promise<DuetMessageView> {
+  async send(text: string, replyToId?: string | null): Promise<DuetMessageView> {
     requireWorkspace();
-    return messageView(await duetRunner.send(String(text ?? '')), null);
+    return oneView(await duetRunner.send(String(text ?? ''), replyToId ? String(replyToId) : null));
   },
 
   async answer(messageId: string, actionId: string): Promise<DuetMessageView> {
     requireWorkspace();
-    return messageView(await duetRunner.answer(String(messageId), String(actionId)), null);
+    return oneView(await duetRunner.answer(String(messageId), String(actionId)));
   },
 
   async markSeen(): Promise<boolean> {

@@ -36,7 +36,7 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
     planItems: async (_dev, date) => (plans[date] ?? []).map((row) => ({ ...row })),
     savePlan: async (_dev, date, rows) => { plans[date] = rows.map((row) => ({ ...row })); },
     addMessage: async (input) => {
-      const row = { id: `m${++ids}`, developer: input.developer, role: input.role, level: input.level ?? 'info', text: input.text, actions: input.actions?.length ? JSON.stringify(input.actions) : null, resolved: null, at: clock, override: input.override ?? null, table: input.table ? JSON.stringify(input.table) : null };
+      const row = { id: `m${++ids}`, developer: input.developer, role: input.role, level: input.level ?? 'info', text: input.text, actions: input.actions?.length ? JSON.stringify(input.actions) : null, resolved: null, at: clock, override: input.override ?? null, table: input.table ? JSON.stringify(input.table) : null, ...(input.replyToId ? { replyToId: input.replyToId } : {}) };
       messages.push(row);
       return row;
     },
@@ -1708,5 +1708,76 @@ describe('DuetRunner G4 escalation and owner override', () => {
     assert.equal(await t.runner.runOp(merge, 'duet', { approvedBy: 'developer' }), 'refused');
     assert.equal(await t.runner.runOp(merge, 'developer', { override: 'approvals' }), 'refused');
     assert.deepEqual(t.jobs, []);
+  });
+});
+
+describe('DuetRunner replies quote the message they answer', () => {
+  const chat = { session: { chatSessionId: 'chat-x', sessionDate: '2026-12-03' } };
+
+  it('send stores the reply target, tells Duet the quoted text and refuses a message that is not in this chat', async () => {
+    const t = setup(chat);
+    const report = await t.runner.say('QA UAT selesai buat QRD-1: ESCALATED', 'info');
+    const reply = await t.runner.send('escalated kenapa?', report.id);
+    assert.equal(reply.replyToId, report.id);
+    assert.equal(t.events[0].summary, 'Developer: escalated kenapa? (replying to your message: "QA UAT selesai buat QRD-1: ESCALATED")');
+    const plain = await t.runner.send('satu lagi');
+    assert.equal(plain.replyToId, undefined);
+    assert.equal(t.events[1].summary, 'Developer: satu lagi');
+    await assert.rejects(() => t.runner.send('hi', 'missing'), /not in this Duet chat/);
+    t.messages.push({ id: 'other-1', developer: 'Other', role: 'duet', level: 'info', text: 'not yours', actions: null, resolved: null, at: new Date() });
+    await assert.rejects(() => t.runner.send('hi', 'other-1'), /not in this Duet chat/);
+    assert.equal(t.messages.filter((row) => row.role === 'user').length, 2);
+  });
+
+  it('the wake lists every owner message with its id and Duet replyTo links each answer', async () => {
+    const t = setup(chat);
+    const first = await t.runner.send('1690 kenapa belum di-merge?');
+    const second = await t.runner.send('1030 escalated kan?');
+    assert.equal(await t.runner.wake(), true);
+    assert.ok(t.sent[0].text.includes(`[You] [id ${first.id}] Developer: 1690 kenapa belum di-merge?`));
+    assert.ok(t.sent[0].text.includes(`[You] [id ${second.id}] Developer: 1030 escalated kan?`));
+    assert.match(t.sent[0].text, /"replyTo"/);
+    t.replies['chat-x'] = block({ say: [{ text: 'Udah pindah ke RFP', replyTo: second.id }, { text: 'QA selesai buat QRD-1' }, { text: 'Ditahan gate', replyTo: first.id }] });
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+    const said = t.messages.filter((row) => row.role === 'duet');
+    assert.deepEqual(said.map((row) => [row.text, row.replyToId]), [['Udah pindah ke RFP', second.id], ['QA selesai buat QRD-1', undefined], ['Ditahan gate', first.id]]);
+  });
+
+  it('a plain reply without replyTo in a turn woken by the owner links to the oldest unanswered owner message', async () => {
+    const t = setup(chat);
+    const first = await t.runner.send('pertama');
+    await t.runner.send('kedua');
+    await t.runner.wake();
+    t.replies['chat-x'] = block({ say: [{ text: 'Jawaban' }, { text: 'Laporan QA' }] });
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+    const said = t.messages.filter((row) => row.role === 'duet');
+    assert.deepEqual(said.map((row) => [row.text, row.replyToId]), [['Jawaban', first.id], ['Laporan QA', undefined]]);
+  });
+
+  it('a replyTo that is not an owner message of this developer gets no quote, and an older owner message still counts', async () => {
+    const t = setup(chat);
+    const older = await t.runner.send('kemarin');
+    const duetLine = await t.runner.say('laporan', 'info');
+    await t.runner.wake();
+    t.replies['chat-x'] = block({ say: [] });
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+    await t.runner.send('hari ini');
+    await t.runner.wake();
+    t.replies['chat-x'] = block({ say: [{ text: 'a', replyTo: 'bogus' }, { text: 'b', replyTo: duetLine.id }, { text: 'c', replyTo: older.id }] });
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+    const said = t.messages.filter((row) => row.role === 'duet' && ['a', 'b', 'c'].includes(row.text));
+    assert.deepEqual(said.map((row) => [row.text, row.replyToId]), [['a', undefined], ['b', undefined], ['c', older.id]]);
+  });
+
+  it('event reports get no quote: a turn woken by events only and DOCK own report table', async () => {
+    const t = setup({ ...chat, askBeforeMerge: false });
+    await t.bus.emit({ source: 'QA', kind: 'qa.run-finished', ticketKey: 'QRD-1647', summary: 'QA LOLOS', dedupKey: 'q1' });
+    await t.runner.wake();
+    assert.doesNotMatch(t.sent[0].text, /"replyTo"/);
+    t.replies['chat-x'] = block({ say: [{ text: 'QA 1647 lolos' }], do: [{ type: 'qa', ticketKey: 'QRD-1653' }] });
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+    const said = t.messages.filter((row) => row.role === 'duet');
+    assert.ok(said.length >= 2);
+    assert.ok(said.every((row) => row.replyToId === undefined));
   });
 });
