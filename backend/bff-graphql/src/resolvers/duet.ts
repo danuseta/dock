@@ -38,7 +38,7 @@ export interface DuetFacade {
   start(): Promise<unknown>;
   setPaused(paused: boolean): Promise<unknown>;
   setSettings(input: unknown): Promise<unknown>;
-  send(text: string): Promise<unknown>;
+  send(text: string, replyToId?: string | null): Promise<unknown>;
   answer(messageId: string, actionId: string): Promise<unknown>;
   markSeen(): Promise<boolean>;
   movePlanItem(id: string, toIndex: number): Promise<unknown>;
@@ -165,7 +165,7 @@ export function createDuetResolvers(deps: DuetResolverDeps) {
         }
         return deps.duet().setSettings(input);
       }),
-      sendDuetMessage: async (_: unknown, { text }: { text: string }) => run(() => deps.duet().send(text)),
+      sendDuetMessage: async (_: unknown, { text, replyToId }: { text: string; replyToId?: string | null }) => run(() => deps.duet().send(text, replyToId ?? null)),
       answerDuet: async (_: unknown, { messageId, actionId }: { messageId: string; actionId: string }) => run(() => deps.duet().answer(messageId, actionId)),
       markDuetSeen: async () => run(() => deps.duet().markSeen()),
       duetActivity: async (_: unknown, { kind }: { kind: string }) => run(() => deps.duet().activity(kind)),

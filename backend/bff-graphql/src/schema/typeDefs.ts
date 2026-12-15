@@ -2351,6 +2351,13 @@ export const typeDefs = gql`
     rows: [[String!]!]!
   }
 
+  type DuetMessageQuote {
+    id: ID!
+    role: String!
+    text: String!
+    at: String!
+  }
+
   type DuetMessage {
     id: ID!
     role: String!
@@ -2361,6 +2368,7 @@ export const typeDefs = gql`
     resolved: String
     unseen: Boolean!
     table: DuetTable
+    replyTo: DuetMessageQuote
   }
 
   type DuetHealth {
@@ -4215,7 +4223,7 @@ export const typeDefs = gql`
     startDuet: DuetStatus!
     setDuetPaused(paused: Boolean!): DuetStatus!
     setDuetSettings(input: DuetSettingsInput!, pin: String): DuetSettings!
-    sendDuetMessage(text: String!): DuetMessage!
+    sendDuetMessage(text: String!, replyToId: ID): DuetMessage!
     answerDuet(messageId: ID!, actionId: String!): DuetMessage!
     markDuetSeen: Boolean!
     "The developer's DOCK activity: active (heartbeat) or end (Done for today)."

@@ -45,6 +45,13 @@ export interface DuetTable {
   rows: string[][];
 }
 
+export interface DuetQuote {
+  id: string;
+  role: string;
+  text: string;
+  at: string;
+}
+
 export interface DuetMessage {
   id: string;
   role: string;
@@ -55,6 +62,7 @@ export interface DuetMessage {
   resolved: string | null;
   unseen: boolean;
   table?: DuetTable | null;
+  replyTo?: DuetQuote | null;
 }
 
 export interface DuetAction {
@@ -264,6 +272,14 @@ export const reorder = (items: PlanItem[], id: string, toIndex: number): PlanIte
 export const workableLine = (plan: Pick<DuetPlan, 'workable' | 'held'>) => ({ workable: `Workable today ${plan.workable}`, held: plan.held.length > 0 ? `held ${plan.held.length} (${plan.held.join(', ')})` : 'none held' });
 
 export const openCount = (items: PlanItem[]) => items.filter((item) => item.state !== 'done').length;
+
+export const quoteOf = (message: Pick<DuetMessage, 'id' | 'role' | 'text' | 'at'>): DuetQuote => ({ id: message.id, role: message.role, text: message.text, at: message.at });
+
+export const quoteAuthor = (quote: Pick<DuetQuote, 'role'>) => (quote.role === 'user' ? 'You' : 'Duet');
+
+export const quoteLine = (text: string) => text.replace(/\*\*|`/g, '').replace(/\s+/g, ' ').trim();
+
+export const messageAnchor = (id: string) => `duet-message-${id}`;
 
 export const firstUnseenId = (messages: DuetMessage[]) => messages.find((message) => message.unseen)?.id ?? null;
 

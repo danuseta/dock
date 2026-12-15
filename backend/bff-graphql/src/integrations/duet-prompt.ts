@@ -187,7 +187,7 @@ const LEAN_LINE = 220;
 const LEAN_KEYS = 12;
 const LEAN_MAX = 2900;
 const LEAN_RULES_CHARS = 900;
-const LEAN_REMINDER = 'End with one ```duet block: {"say":[{text,level:info|important|need-you,table?,actions?}],"plan":[upsert|order|remove],"do":[ops],"claims":[{text,evidence:{tool:dock_*,ref:KEY}}],"seen":[ids]}. Every status fact in say needs a claim with evidence. A need-you over quota needs "reason". Ops only: task, qa, merge, status, jira-comment, discord-post, ping, guess, remind, ask, for-lead, propose-fix, stop, clear-qa-labels. Gaya gw/lo, kalimat pendek, baris terakhir "**Perlu lo:** ...".';
+const LEAN_REMINDER = 'End with one ```duet block: {"say":[{text,level:info|important|need-you,replyTo?,table?,actions?}],"plan":[upsert|order|remove],"do":[ops],"claims":[{text,evidence:{tool:dock_*,ref:KEY}}],"seen":[ids]}. Every status fact in say needs a claim with evidence. A need-you over quota needs "reason". Ops only: task, qa, merge, status, jira-comment, discord-post, ping, guess, remind, ask, for-lead, propose-fix, stop, clear-qa-labels. Gaya gw/lo, kalimat pendek, baris terakhir "**Perlu lo:** ...".';
 const KEY_IN_LINE = /^[A-Z][A-Z0-9]+-\d+/;
 const brief = (lines: string[] | undefined, title: string) => {
   const keys = [...new Set((lines ?? []).map((line) => KEY_IN_LINE.exec(line)?.[0]).filter((key): key is string => Boolean(key)))];
@@ -226,7 +226,7 @@ function leanWake(input: { lines: string[]; facts: PromptFacts; conductor: strin
     brief(input.facts.decisions, 'Open decisions'),
   ].filter(Boolean);
   const tail = [
-    developerWrote ? 'The developer wrote to you (the "Developer:" event above). Your first say item answers that message directly, in your own words.' : '',
+    developerWrote ? 'The developer wrote to you (the "Developer:" event above). Your first say item answers that message directly, in your own words. One say item per developer message, with "replyTo": the [id ...] of the message it answers; event reports have no replyTo.' : '',
     `${MCP_RULE}\nDetail of a ticket (QA run, PR, worktree, jobs, comments, deploy) is not in this prompt: call the tool.`,
     input.facts.shell ? LEAN_REMINDER.replace('clear-qa-labels.', 'clear-qa-labels, shell.') : LEAN_REMINDER,
   ].filter(Boolean).join('\n\n');
@@ -256,7 +256,7 @@ export function wakePrompt(input: { lines: string[]; facts: PromptFacts; conduct
   if (input.facts.mcp) return leanWakePrompt(input);
   const developerWrote = input.lines.some((line) => line.includes('Developer: '));
   const tail = [
-    developerWrote ? 'The developer wrote to you (the "Developer:" event above). Your first say item answers that message directly, in your own words: what you did or will do about it, or why not. A table of ops is not an answer.' : '',
+    developerWrote ? 'The developer wrote to you (the "Developer:" event above). Your first say item answers that message directly, in your own words: what you did or will do about it, or why not. A table of ops is not an answer. One say item per developer message, with "replyTo": the [id ...] of the message it answers; event reports have no replyTo.' : '',
     'Reply with the duet block only for what changed. Plan item states are your own notes: the Conductor jobs above say what really runs.',
     DUET_VOICE,
     DUET_PROTOCOL,

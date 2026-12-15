@@ -807,6 +807,7 @@ model DuetMessage {
   override  String?
   /// JSON { columns: string[], rows: string[][] }: a plain-text table shown under the text.
   table     String?
+  replyToId String?
   at        DateTime @default(now())
 
   @@index([developer, at])

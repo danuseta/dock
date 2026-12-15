@@ -5,7 +5,7 @@ import { Button, Card, Dialog, IconButton, Input, Page, Select } from '../compon
 import { Toast } from '../components/Toast';
 import { LoadingSkeleton } from '../components/LoadingSkeleton';
 import { markDoneToday } from '../duet/doneToday';
-import { DuetMessageItem } from '../duet/DuetMessageItem';
+import { DuetMessageItem, DuetQuoteView } from '../duet/DuetMessageItem';
 import { DuetDossierDrawer } from '../duet/DuetDossierDrawer';
 import { DuetDigest } from '../duet/DuetDigest';
 import { DuetFeed } from '../duet/DuetFeed';
@@ -23,9 +23,10 @@ import { ADD_PLAN_ITEM, ANSWER_DUET, DUET_ACTIVITY, DUET_DISMISS_DRAFT, DUET_QA_
 import { DuetProgressPanel } from '../duet/DuetProgressPanel';
 import { DuetRetroCard } from '../duet/DuetRetroCard';
 import { DuetSettingsDialog } from '../duet/DuetSettingsDialog';
-import { PLAN_FILTERS, actionTarget, TIMELINE_SHOWN, filterPlan, firstUnseenId, matchesFilter, moveTarget, openCount, reorder, workableLine, type DuetAction, type DuetAgentInfo, type DuetCapacity as DuetCapacityData, type DuetClaim, type DuetDraft as DuetDraftData, type DuetDigestBucket, type DuetFeedItem, type DuetHealth, type DuetMessage, type DuetPlan, type DuetProgress, type DuetRisk as DuetRiskData, type DuetQaControl as DuetQaControlData, type DuetRetro, type DuetStatus, type MessageAction, type PlanFilter, type PlanItem } from '../duet/types';
+import { PLAN_FILTERS, actionTarget, TIMELINE_SHOWN, filterPlan, firstUnseenId, matchesFilter, messageAnchor, moveTarget, openCount, reorder, workableLine, type DuetAction, type DuetAgentInfo, type DuetCapacity as DuetCapacityData, type DuetClaim, type DuetDraft as DuetDraftData, type DuetDigestBucket, type DuetFeedItem, type DuetHealth, type DuetMessage, type DuetPlan, type DuetProgress, type DuetQuote, type DuetRisk as DuetRiskData, type DuetQaControl as DuetQaControlData, type DuetRetro, type DuetStatus, type MessageAction, type PlanFilter, type PlanItem } from '../duet/types';
 
 const POLL_MS = 5000;
+const FLASH_MS = 1400;
 const SLOW_POLL_MS = 30000;
 const MINUTE_POLL_MS = 60000;
 const panelClass = 'min-w-0 rounded-md border border-border bg-surface-0';
@@ -179,7 +180,11 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [fence, setFence] = useState<{ id: string; count: number } | null>(null);
+  const [replyTo, setReplyTo] = useState<DuetQuote | null>(null);
+  const [flashId, setFlashId] = useState<string | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const flashTimer = useRef<number | null>(null);
   const seenSent = useRef(false);
 
   const fail = (failure: unknown) => setToast({ message: errorText(failure), type: 'error' });
@@ -210,6 +215,22 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
     };
   }, [markSeen]);
 
+  useEffect(() => () => { if (flashTimer.current !== null) window.clearTimeout(flashTimer.current); }, []);
+
+  const jumpTo = (id: string) => {
+    const target = document.getElementById(messageAnchor(id));
+    if (!target) return;
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    setFlashId(id);
+    if (flashTimer.current !== null) window.clearTimeout(flashTimer.current);
+    flashTimer.current = window.setTimeout(() => { flashTimer.current = null; setFlashId(null); }, FLASH_MS);
+  };
+
+  const startReply = (quote: DuetQuote) => {
+    setReplyTo(quote);
+    composerRef.current?.focus();
+  };
+
   const refetchAll = () => { void refetchMessages(); void refetchActions(); void refetchPlan(); };
 
   const act = (message: DuetMessage, action: MessageAction) => {
@@ -227,8 +248,8 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
   const send = () => {
     const text = draft.trim();
     if (!text || sendState.loading) return;
-    sendMessage({ variables: { text } })
-      .then(() => { setDraft(''); void refetchMessages(); })
+    sendMessage({ variables: { text, replyToId: replyTo?.id ?? null } })
+      .then(() => { setDraft(''); setReplyTo(null); void refetchMessages(); })
       .catch(fail);
   };
 
@@ -329,21 +350,31 @@ const DuetWorkspace: React.FC<{ status: DuetStatus; onNavigate: (path: string) =
                       <span className="h-px flex-1 bg-accent/40" aria-hidden="true" />{fence.count} new since you last looked<span className="h-px flex-1 bg-accent/40" aria-hidden="true" />
                     </li>
                   )}
-                  <DuetMessageItem message={message} onAct={act} claims={claimsFor(message, claimData?.duetClaims ?? [])} />
+                  <DuetMessageItem message={message} onAct={act} claims={claimsFor(message, claimData?.duetClaims ?? [])} onReply={startReply} onJump={jumpTo} flash={flashId === message.id} />
                 </React.Fragment>
               ))}
             </ol>
           </div>
           <div className="border-t border-border bg-surface-0 px-5 pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] max-[760px]:px-3">
             <div className="flex min-w-0 flex-col gap-2 rounded-[14px] border border-border-glow bg-surface-1 px-3.5 pt-3 pb-2.5 focus-within:border-border-accent">
+              {replyTo && (
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <DuetQuoteView quote={replyTo} className="flex-1 bg-surface-0" />
+                  <button type="button" className="flex-none rounded-xs p-1 text-muted-foreground hover:bg-surface-2 hover:text-foreground max-[760px]:min-h-11 max-[760px]:min-w-11" aria-label="Cancel reply" title="Cancel reply" onClick={() => setReplyTo(null)}><X size={15} aria-hidden="true" /></button>
+                </div>
+              )}
               <textarea
+                ref={composerRef}
                 className="max-h-56 min-h-[84px] min-w-0 resize-none bg-transparent px-1 py-0.5 font-body text-base leading-relaxed text-foreground placeholder:text-muted-foreground focus-visible:outline-none"
                 rows={3}
                 value={draft}
                 placeholder="Tell Duet…"
                 aria-label="Message Duet"
                 onChange={(event) => setDraft(event.target.value)}
-                onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); }
+                  if (event.key === 'Escape' && replyTo) setReplyTo(null);
+                }}
               />
               <div className="flex items-center gap-2">
                 <span className="text-[0.8rem] text-muted-foreground max-[760px]:hidden">Enter to send, Shift+Enter for a new line. Locked items keep their place.</span>

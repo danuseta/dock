@@ -37,7 +37,7 @@ export type DuetOp =
 export interface DuetSayAction { id: string; label: string; primary: boolean; href?: string; op?: DuetOp; ops?: DuetOp[]; decisionId?: string; done?: string; undoJob?: string }
 /** A plain-text table of a Duet message: 2 to 5 columns, at most 20 rows. */
 export interface DuetTable { columns: string[]; rows: string[][] }
-export interface DuetSay { text: string; level: DuetLevel; actions: DuetSayAction[]; table?: DuetTable | null; reason?: string }
+export interface DuetSay { text: string; level: DuetLevel; actions: DuetSayAction[]; table?: DuetTable | null; reason?: string; replyTo?: string }
 
 export interface PlanUpsertOp {
   op: 'upsert';
@@ -314,7 +314,8 @@ function sayItem(input: unknown, refused: string[]): DuetSay | null {
     actions.push({ id, label, primary: raw.primary === true, op: op.value });
   }
   const reason = str(input.reason, 200);
-  return { text, level, actions, ...(table ? { table } : {}), ...(reason ? { reason } : {}) };
+  const replyTo = str(input.replyTo, 64);
+  return { text, level, actions, ...(table ? { table } : {}), ...(reason ? { reason } : {}), ...(replyTo ? { replyTo } : {}) };
 }
 
 export function lastDuetBlock(text: string): { from: number; to: number; body: string } | null {

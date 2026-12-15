@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { OrchestratorInputError } from './orchestrator';
 import { parsePull, prSide } from './conductor-gates';
-import { isQuiet, type DuetBus, type StoredEvent } from './duet-bus';
+import { isQuiet, youMessageId, type DuetBus, type StoredEvent } from './duet-bus';
 import { DUET_PERMISSION_MODE } from './duet-guard';
 import {
   applyPlanOps, bucketOf, buildOrder, classifyRevision, daysSince, isClosed, isDoneStatus, isTodoStatus, isUatBug, isUatCheck, lateWaits, LATE_WAIT_MS, moveUp, progressOf, QA_ESCALATED,
@@ -143,6 +143,8 @@ const REMIND_ASK_MS = 2 * 3600_000;
 const REMIND_ASK = /\b(ingat\w*|inget\w*|remind\w*|kabar(?:i|in)\w*)\b/i;
 const MAX_EVENTS = 60;
 const MAX_HEARD = 2000;
+const MAX_QUOTED = 300;
+const DAY_SUMMARY = /^day summary:/i;
 const UAT_READY_KINDS = new Set(['qa.run-finished', 'github.merged', 'github.teammate-pr', 'jira.status-changed', 'jira.moved']);
 /** Events that may free a plan item waiting on that ticket. */
 const RELEASE_KINDS = new Set(['github.merged', 'github.teammate-pr', 'jira.status-changed', 'jira.moved']);
@@ -161,6 +163,10 @@ const UAT_READY_ASK = /\b(uat[ -]?check|ready|siap)\b/i;
 /** A per-ticket button of the UAT CHECK proposal: it marks only itself done and leaves the others open. */
 const UAT_SINGLE = /^uat-(?:move|rerun)-(?!all$)/;
 
+const oneLine = (text: string, max: number) => {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+};
 const hhmm = (date: Date) => new Date(date.getTime() + WIB_OFFSET_MS).toISOString().slice(11, 16);
 const sessionTitle = (developer: string, day: string) => `Duet-${developer.replace(/\s+/g, '-')}-${day.replace(/-/g, '')}`;
 const sha1 = (text: string) => createHash('sha1').update(text).digest('hex');
@@ -233,6 +239,7 @@ export class DuetRunner {
   private readonly latestRevision = new Map<string, string>();
   private readonly fsm = new Map<string, FsmRecord>();
   private pendingRead: { ids: string[]; turn: number } | null = null;
+  private turnAsks: string[] = [];
   private readonly failedReads = new Map<string, number>();
   ready: Promise<void> = Promise.resolve();
 
@@ -318,9 +325,9 @@ export class DuetRunner {
     return levelOf(out.tier as Tier) ?? level;
   }
 
-  async say(text: string, requested: 'info' | 'important' | 'need-you', actions: DuetSayAction[] = [], ticketKey: string | null = null, override: string | null = null, table: DuetTable | null = null, esc: { reason?: string | null; gated?: boolean } = {}): Promise<DuetMessageRow> {
+  async say(text: string, requested: 'info' | 'important' | 'need-you', actions: DuetSayAction[] = [], ticketKey: string | null = null, override: string | null = null, table: DuetTable | null = null, esc: { reason?: string | null; gated?: boolean } = {}, replyToId: string | null = null): Promise<DuetMessageRow> {
     const level = await this.route(requested, esc);
-    const message = await this.deps.store.addMessage({ developer: this.developer, role: 'duet', level, text, actions, ...(override ? { override } : {}), ...(table ? { table } : {}) });
+    const message = await this.deps.store.addMessage({ developer: this.developer, role: 'duet', level, text, actions, ...(override ? { override } : {}), ...(table ? { table } : {}), ...(replyToId ? { replyToId } : {}) });
     await this.deps.notify({ level, title: level === 'need-you' ? 'Duet needs you' : 'Duet', body: text, actions: actions.filter((action) => !action.href).map(({ id, label }) => ({ id, label })), ticketKey, messageId: message.id })
       .catch(() => undefined);
     return message;
@@ -633,6 +640,7 @@ export class DuetRunner {
       const facts = await this.withBoard(await this.deps.facts(items), board);
       const prompt = wakePrompt({ lines: this.deps.bus.coalesce(events), facts, conductor: await this.deps.conductorSummary().catch(() => null) });
       const sent = await this.deps.sendMessage(session.chatSessionId, prompt, await this.options());
+      this.turnAsks = [...events].sort((a, b) => a.receivedAt.getTime() - b.receivedAt.getTime()).map(youMessageId).filter((id): id is string => !!id);
       if ((await this.deps.settings()).reliableEvents === false) await this.deps.bus.markRead(events.map((event) => event.id), sent.id);
       else this.pendingRead = { ids: events.map((event) => event.id), turn: sent.id };
       await this.deps.store.upsertSession(this.developer, { lastWakeAt: now });
@@ -750,10 +758,14 @@ export class DuetRunner {
       return true;
     };
     for (const refused of reply.refused) await attempt('refused note', () => this.record('Duet reply', refused.startsWith('Refused') ? refused : `Refused: ${refused}`, 'not run'));
-    for (const item of reply.say) {
+    const asks = this.turnAsks;
+    this.turnAsks = [];
+    const marked = reply.say.some((item) => item.replyTo);
+    for (const [index, item] of reply.say.entries()) {
       await attempt('say', async () => {
-        await this.say(item.text, item.level, item.actions, null, null, null, { reason: item.reason, gated: true });
-        if (/^day summary:/i.test(item.text)) await this.deps.store.upsertSession(this.developer, { handoff: item.text, handoffAt: this.deps.now() });
+        const replyToId = item.replyTo ? await this.ownerMessage(item.replyTo, asks) : index === 0 && !marked && !DAY_SUMMARY.test(item.text) ? asks[0] ?? null : null;
+        await this.say(item.text, item.level, item.actions, null, null, null, { reason: item.reason, gated: true }, replyToId);
+        if (DAY_SUMMARY.test(item.text)) await this.deps.store.upsertSession(this.developer, { handoff: item.text, handoffAt: this.deps.now() });
       });
     }
     if (reply.plan.length) {
@@ -775,6 +787,12 @@ export class DuetRunner {
     await attempt('report', () => this.report(ran));
     if (reply.seen.length) await attempt('seen', () => this.deps.bus.markRead(reply.seen, 0));
     await this.settleRead();
+  }
+
+  private async ownerMessage(id: string, asks: string[]): Promise<string | null> {
+    if (asks.includes(id)) return id;
+    const row = await this.deps.store.message(id).catch(() => null);
+    return row && row.developer === this.developer && row.role === 'user' ? row.id : null;
   }
 
   private undoFor(op: DuetOp, state: string, jobId: string | null, index: number): DuetSayAction | null {
@@ -1722,12 +1740,15 @@ export class DuetRunner {
     return (await this.deps.store.message(messageId)) ?? { ...message, resolved: resolvedText };
   }
 
-  async send(text: string): Promise<DuetMessageRow> {
+  async send(text: string, replyToId: string | null = null): Promise<DuetMessageRow> {
     const body = text.trim();
     if (!body || body.length > 4000) throw new OrchestratorInputError('A message needs between 1 and 4000 characters');
-    const message = await this.deps.store.addMessage({ developer: this.developer, role: 'user', text: body });
+    const target = replyToId ? await this.deps.store.message(replyToId) : null;
+    if (replyToId && (!target || target.developer !== this.developer)) throw new OrchestratorInputError('The message you reply to is not in this Duet chat');
+    const message = await this.deps.store.addMessage({ developer: this.developer, role: 'user', text: body, ...(target ? { replyToId: target.id } : {}) });
     if (REMIND_ASK.test(body)) this.remindAskedAt = this.deps.now().getTime();
-    await this.deps.bus.emit({ source: 'You', kind: 'you.message', summary: `Developer: ${body.length > MAX_HEARD ? `${body.slice(0, MAX_HEARD)}… (cut, the full message is in the Duet chat)` : body}`, dedupKey: `message:${message.id}` });
+    const quoted = target?.role === 'duet' ? ` (replying to your message: "${oneLine(target.text, MAX_QUOTED)}")` : '';
+    await this.deps.bus.emit({ source: 'You', kind: 'you.message', summary: `Developer: ${body.length > MAX_HEARD ? `${body.slice(0, MAX_HEARD)}… (cut, the full message is in the Duet chat)` : body}${quoted}`, dedupKey: `message:${message.id}` });
     if (UAT_READY_ASK.test(body)) void this.proposeUatReady(true, false).catch(() => false);
     return message;
   }

@@ -2173,6 +2173,7 @@ export const GET_DUET_MESSAGES = gql`
       id role level text at resolved unseen
       table { columns rows }
       actions { id label primary href done }
+      replyTo { id role text at }
     }
   }
 `;
