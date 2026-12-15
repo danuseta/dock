@@ -42,6 +42,7 @@ export function hasCanonicalTicketReference(pr: any, ticketKey: string): boolean
 
 const SIGNAL_PULL_REQUESTS = 5;
 const REVIEW_PULL_REQUESTS = 40;
+const UNKNOWN_PULL_REQUESTS = 150;
 const REVIEWS_KEEP_SECONDS = 86_400;
 const NEEDS_ATTENTION_TTL_SECONDS = 300;
 const MERGEABILITY_PENDING_TTL_SECONDS = 15;
@@ -480,9 +481,11 @@ export class GitHubService {
     const entry = cached && typeof cached === 'object' && cached.pulls ? cached : null;
     const known = entry?.pulls || {};
     const all = [...new Map(pullRequests.map((pr) => [pr.url, pr])).values()];
-    const unknownFirst = (pr: { url: string; number: number }) => (known[pr.url] ? 1 : 0);
-    const wanted = all.filter((pr) => known[pr.url]?.state !== 'merged' && known[pr.url]?.state !== 'closed')
-      .sort((a, b) => unknownFirst(a) - unknownFirst(b) || b.number - a.number).slice(0, REVIEW_PULL_REQUESTS);
+    const newestFirst = (a: { number: number }, b: { number: number }) => b.number - a.number;
+    const wanted = [
+      ...all.filter((pr) => !known[pr.url]).sort(newestFirst).slice(0, UNKNOWN_PULL_REQUESTS),
+      ...all.filter((pr) => known[pr.url]?.state === 'open').sort(newestFirst).slice(0, REVIEW_PULL_REQUESTS),
+    ];
     if (wanted.length > 0 && (!entry || this.now() - (entry.at || 0) > SIGNAL_REFRESH_MS) && !this.signalsInFlight.has(cacheKey)) {
       const kept = Object.fromEntries(all.filter((pr) => known[pr.url]).map((pr) => [pr.url, known[pr.url]]));
       const refresh = this.refreshPullReviews(pat, wanted, cacheKey, kept)
