@@ -34,7 +34,9 @@ function cleanProjectKeys(projectKeys: string[] = []): string[] {
 }
 
 const RATE_LIMIT_PAUSE_MS = 60_000;
+const RATE_LIMIT_MAX_PAUSE_MS = 15 * 60_000;
 let pausedUntil = 0;
+let limitStreak = 0;
 
 export class JiraRateLimitError extends Error {
   readonly response = { status: 429 };
@@ -51,11 +53,23 @@ export function jiraPausedUntil(): number {
 export function pauseOnRateLimit(status: number | undefined, retryAfter: unknown, now = Date.now()): void {
   if (status !== 429) return;
   const seconds = Number(retryAfter);
-  pausedUntil = Math.max(pausedUntil, now + (Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : RATE_LIMIT_PAUSE_MS));
+  const asked = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0;
+  if (now < pausedUntil) {
+    pausedUntil = Math.max(pausedUntil, now + asked);
+    return;
+  }
+  const backoff = Math.min(RATE_LIMIT_PAUSE_MS * 2 ** limitStreak, RATE_LIMIT_MAX_PAUSE_MS);
+  limitStreak += 1;
+  pausedUntil = now + Math.max(asked, backoff);
+}
+
+export function jiraAnswered(): void {
+  limitStreak = 0;
 }
 
 export function resetJiraPause(): void {
   pausedUntil = 0;
+  limitStreak = 0;
 }
 
 export class JiraClient {
@@ -70,7 +84,10 @@ export class JiraClient {
       if (Date.now() < pausedUntil) throw new JiraRateLimitError(pausedUntil);
       return config;
     });
-    client.interceptors.response.use(undefined, (error) => {
+    client.interceptors.response.use((response) => {
+      jiraAnswered();
+      return response;
+    }, (error) => {
       pauseOnRateLimit(error?.response?.status, error?.response?.headers?.['retry-after']);
       throw error;
     });
