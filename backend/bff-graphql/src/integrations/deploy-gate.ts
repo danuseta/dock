@@ -3,9 +3,11 @@
 // failed that passed on the next run. A deploy is cumulative, so a merge counts as deployed once any successful run of the
 // repo's deploy workflow, on the branch the pull request merged into, ran on a commit that contains the merge commit.
 
+import { isDocsSyncPull } from './merge-state';
+
 export type DeployState = 'deployed' | 'deploying' | 'failed' | 'not-merged' | 'unknown';
 
-export interface GatePull { owner: string; repo: string; number: number; status: string }
+export interface GatePull { owner: string; repo: string; number: number; status: string; title?: string; headBranch?: string }
 export interface MergedPull { merged: boolean; mergeSha: string | null; mergedAt: string | null; base: string }
 export interface WorkflowRun { headSha: string; status: string; conclusion: string | null; createdAt: string; updatedAt: string; url: string }
 
@@ -24,7 +26,7 @@ export interface DeployGate { key: string; ready: boolean; repos: RepoDeploy[]; 
 export interface DeployGateDeps {
   pulls(key: string): Promise<GatePull[] | null>;
   pull(owner: string, repo: string, number: number): Promise<MergedPull>;
-  /** The deploy workflow file of `owner/repo` (Settings `deployWorkflows`), or null when none is set. */
+  /** The deploy workflow file of `owner/repo` (Settings `deployWorkflows`), `file@branch` when it deploys another branch, or null when none is set. */
   workflow(fullName: string): Promise<string | null>;
   runs(owner: string, repo: string, workflow: string, branch: string): Promise<WorkflowRun[]>;
   contains(owner: string, repo: string, base: string, head: string): Promise<boolean>;
@@ -40,10 +42,11 @@ async function repoDeploy(p: GatePull, deps: DeployGateDeps): Promise<RepoDeploy
   if (p.status === 'closed') return { ...base, state: 'not-merged', detail: 'closed without merge; it does not count' };
   const pull = await deps.pull(p.owner, p.repo, p.number);
   if (!pull.merged || !pull.mergeSha) return { ...base, state: 'not-merged', detail: 'not merged yet' };
-  const deployBranch = deps.branch ?? 'develop';
+  const spec = await deps.workflow(fullName);
+  const [workflow, specBranch] = spec ? spec.split('@') : [null, null];
+  const deployBranch = specBranch || deps.branch || 'develop';
   if (pull.base !== deployBranch) return { ...base, state: 'not-merged', mergeSha: pull.mergeSha, detail: `merged into ${pull.base}; it reaches UAT through that branch's own pull request` };
   const merged = { ...base, mergeSha: pull.mergeSha };
-  const workflow = await deps.workflow(fullName);
   if (!workflow) return { ...merged, detail: `no deploy workflow set for ${fullName} (Settings deployWorkflows)` };
   const since = pull.mergedAt ? Date.parse(pull.mergedAt) : 0;
   const runs = (await deps.runs(p.owner, p.repo, workflow, pull.base)).filter((r) => Date.parse(r.createdAt) >= since - 60_000);
@@ -65,7 +68,7 @@ async function repoDeploy(p: GatePull, deps: DeployGateDeps): Promise<RepoDeploy
 
 /** Ready only when the ticket has at least one merged pull request and every one of them is deployed. */
 export async function deployGate(key: string, deps: DeployGateDeps): Promise<DeployGate> {
-  const pulls = await deps.pulls(key);
+  const pulls = (await deps.pulls(key))?.filter((pull) => !isDocsSyncPull(pull)) ?? null;
   if (!pulls || !pulls.length) return { key, ready: false, repos: [], summary: 'no pull request found for this ticket' };
   const repos = await Promise.all(pulls.map((p) => repoDeploy(p, deps).catch((error) => ({
     repo: `${p.owner}/${p.repo}`, pull: p.number, state: 'unknown' as const, mergeSha: null, runUrl: null, finishedAt: null,

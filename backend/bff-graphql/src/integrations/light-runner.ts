@@ -6,6 +6,7 @@ export const LIGHT_SWITCHES = {
   lightForRetro: false,
   lightBrowserCheck: true,
   lightBlastCheck: true,
+  lightForConflicts: true,
 } as const;
 /** The light runner numbers, with their defaults and the range Settings accepts. */
 export const LIGHT_NUMBERS = {
@@ -20,7 +21,7 @@ export const LIGHT_CHOICES = {
 export const LIGHT_KEYS = [...Object.keys(LIGHT_SWITCHES), ...Object.keys(LIGHT_NUMBERS), ...Object.keys(LIGHT_CHOICES)];
 
 export interface LightSettings {
-  lightRunnerOn: boolean; lightForFindings: boolean; lightForParty: boolean; lightForRetro: boolean; lightBrowserCheck: boolean; lightBlastCheck: boolean;
+  lightRunnerOn: boolean; lightForFindings: boolean; lightForParty: boolean; lightForRetro: boolean; lightBrowserCheck: boolean; lightBlastCheck: boolean; lightForConflicts: boolean;
   lightMaxLines: number; lightMaxFiles: number; lightBlastLoops: number; lightWorkerModel: string; lightPublish: string;
 }
 

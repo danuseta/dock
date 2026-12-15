@@ -1,6 +1,6 @@
 import assert from 'node:assert';
 import test from 'node:test';
-import { DEAD_RUN, MAX_FIX_ROUNDS, QaAuto, preparingRun, isRunVideo, newestRun, parseProgress, parseQaFix, parseResults, qaFixText, qaLocalRows, qaNotRunRows, qaPrompt, readTrigger, revisionPrompt, runPullRequests, type QaAutoDeps, type QaRun, type QaTrigger } from '../integrations/qa-local';
+import { DEAD_RUN, MAX_FIX_ROUNDS, QaAuto, preparingRun, isRunVideo, newestRun, parseProgress, parseQaFix, parseResults, parseTestedHeads, procReaderFrom, runnerPid, qaFixText, qaLocalRows, qaNotRunRows, qaPrompt, readTrigger, revisionPrompt, runPullRequests, type QaAutoDeps, type QaRun, type QaTrigger } from '../integrations/qa-local';
 import type { RunPullRequest } from '../integrations/orchestrator';
 
 const NOW = new Date('2026-11-04T08:00:00.000Z');
@@ -111,9 +111,31 @@ test('the QA prompt names the ticket, the command and what it must not touch', (
   assert.match(prompt, /UAT CHECK setelah QA lokal lolos DAN deploy-gate menjawab ready/);
 });
 
+test('with a QA sandbox the run commands carry QA_SANDBOX_SLOT; without one they stay as they were', () => {
+  const prompt = qaPrompt('QRD-1286', [BE], null, false, null, 2);
+  assert.match(prompt, /2\. Jalankan: QA_SANDBOX_SLOT=2 qonflo-qa-local QRD-1286 /);
+  assert.match(prompt, /QA_SANDBOX_SLOT=2 setsid nohup qonflo-qa-local QRD-1286/);
+  assert.match(prompt, /QA_SANDBOX_SLOT=2 qonflo-qa-local QRD-1286 --smoke/);
+  assert.strictEqual(qaPrompt('QRD-1286', [BE], null, false, null, null), qaPrompt('QRD-1286', [BE]));
+  assert.doesNotMatch(qaPrompt('QRD-1286', [BE]), /QA_SANDBOX_SLOT/);
+});
+
+test('a QA session opens with the sandbox the Conductor gives the ticket', async () => {
+  const opened: string[] = [];
+  const auto = new QaAuto({
+    available: () => true, enabled: async () => true, machine: async () => 'workspace', last: async () => null, save: async () => undefined,
+    open: async (_key, prompt) => { opened.push(prompt); return 's-1'; },
+    now: () => NOW, latest: () => null, runDir: (key, runId) => `/r/${key}/${runId}`, head: async () => null,
+    message: async () => undefined, tickets: async () => [], openPrs: async () => [],
+    sandbox: async () => 2,
+  });
+  assert.strictEqual(await auto.start('QRD-1286', [BE]), true);
+  assert.match(opened[0], /QA_SANDBOX_SLOT=2 qonflo-qa-local QRD-1286/);
+});
+
 const trig = (extra: Partial<QaTrigger> = {}): QaTrigger => ({ prs: [BE, FE], sessionId: 'old', at: '2026-11-04T07:00:00.000Z', error: null, round: 0, fixFor: null, heads: {}, ...extra });
 
-function world(options: { available?: boolean; enabled?: boolean; machine?: string; last?: QaTrigger | null; failOpen?: boolean; run?: QaRun | null; heads?: Record<string, string | null>; failMessage?: boolean; open?: string[]; github?: Record<string, boolean | null> } = {}) {
+function world(options: { available?: boolean; enabled?: boolean; machine?: string; last?: QaTrigger | null; failOpen?: boolean; run?: QaRun | null; heads?: Record<string, string | null>; failMessage?: boolean; open?: string[]; github?: Record<string, boolean | null>; extra?: Partial<QaAutoDeps> } = {}) {
   const saved: Array<{ key: string; trigger: QaTrigger }> = [];
   const opened: Array<{ key: string; prompt: string }> = [];
   const messages: Array<{ key: string; prompt: string }> = [];
@@ -139,6 +161,7 @@ function world(options: { available?: boolean; enabled?: boolean; machine?: stri
     tickets: async () => ['QRD-1286'],
     openPrs: async () => options.open ?? [BE, FE],
     ...(options.github ? { prOpen: async (url: string) => { const state = options.github![url]; if (state === undefined) throw new Error("GitHub down"); return state; } } : {}),
+    ...options.extra,
   };
   return { auto: new QaAuto(deps), saved, opened, messages };
 }
@@ -555,4 +578,126 @@ test('one QA session at a time: a start while another QA session runs is queued,
   assert.strictEqual(store.get('QRD-1286')!.queued, undefined, 'the trigger is a normal one again');
   await auto.tick();
   assert.strictEqual(opened.length, 1, 'opened once');
+});
+
+test('the tested BE and FE commits come from results.json, else from the Stack line of summary.md', () => {
+  const results = JSON.stringify({ stack: { be: { branch: 'HEAD', commit: 'ee76c9678' }, fe: { branch: 'develop', commit: '304e0b5d6' } } });
+  assert.deepStrictEqual(parseTestedHeads(results, null), { be: 'ee76c9678', fe: '304e0b5d6' });
+  const summary = '# Run summary\n- Stack: be /home/coder/projects/ms-admin-worker-backend HEAD@ee76c9678 http://localhost:3200; fe /home/coder/projects/ms-client-dashboard-frontend develop@304e0b5d6 http://localhost:5300. Stopped: fe: stopped.\n';
+  assert.deepStrictEqual(parseTestedHeads(null, summary), { be: 'ee76c9678', fe: '304e0b5d6' });
+  assert.deepStrictEqual(parseTestedHeads('{not json', summary), { be: 'ee76c9678', fe: '304e0b5d6' });
+  assert.deepStrictEqual(parseTestedHeads(JSON.stringify({ stack: { mode: 'external', be: { dir: null }, fe: { dir: null } } }), '- Stack: be  @ ; fe  @ . Stopped: nothing.'), { be: null, fe: null });
+});
+
+test('E4/L11: with Duet on every QA start goes to the Conductor qa job; the qa job opens it with direct', async () => {
+  const opened: string[] = [];
+  const routed: Array<{ key: string; round: number; rerun: boolean }> = [];
+  let duet = true;
+  let refuse = false;
+  const auto = new QaAuto({
+    available: () => true, enabled: async () => true, machine: async () => 'workspace', last: async () => null, save: async () => undefined,
+    open: async (key) => { opened.push(key); return `qa-${key}`; },
+    now: () => NOW, latest: () => null, runDir: () => '', head: async () => null, message: async () => undefined, tickets: async () => [], openPrs: async () => [],
+    viaConductor: async (key, run) => { if (!duet) return null; routed.push({ key, round: run.round, rerun: run.rerun }); return !refuse; },
+  });
+  assert.strictEqual(await auto.start('QRD-1', [BE], 1), true);
+  assert.strictEqual(await auto.runAgain('QRD-2', [FE]), null);
+  assert.deepStrictEqual([routed, opened], [[{ key: 'QRD-1', round: 1, rerun: false }, { key: 'QRD-2', round: 0, rerun: true }], []], 'nothing opens outside the queue');
+  refuse = true;
+  assert.strictEqual(await auto.start('QRD-1', [BE]), false, 'a duplicate the Conductor dropped');
+  assert.strictEqual(await auto.start('QRD-1', [BE], 1, false, null, false, true), true, 'the qa job itself opens the session');
+  assert.strictEqual(await auto.runAgain('QRD-3', [BE], true), null);
+  duet = false;
+  assert.strictEqual(await auto.start('QRD-4', [BE]), true, 'Duet off: opened here as before');
+  assert.deepStrictEqual(opened, ['QRD-1', 'QRD-3', 'QRD-4']);
+});
+
+test('E2: the QA prompt fetches origin/develop in both worktrees and reports the tested heads', () => {
+  assert.match(qaPrompt('QRD-1582', [BE]), /^0\. Sebelum run: .*git fetch origin develop.*QA-HEADS be=<sha> fe=<sha>/m);
+});
+
+test('E5/B1: with Duet on a REVISION goes to the Task session only after Duet triaged it as a code bug', async () => {
+  const asked: Array<[string, string | null]> = [];
+  let allowed = false;
+  const held = world({ last: trig(), run: finished('REVISION'), heads: HEADS, extra: { fixAllowed: (key, runId) => { asked.push([key, runId]); return allowed; } } });
+  assert.strictEqual(await held.auto.revision('QRD-1286'), false);
+  assert.deepStrictEqual([held.messages.length, held.saved.length], [0, 0], 'no fix order, no trigger change');
+  assert.strictEqual(asked[0][1], finished('REVISION').runId);
+  const owner = world({ last: trig(), run: finished('REVISION'), heads: HEADS, extra: { fixAllowed: () => false } });
+  assert.strictEqual(await owner.auto.sendFix('QRD-1286'), null, 'the owner Send fix bypasses the triage gate');
+  assert.strictEqual(owner.messages.length, 1);
+  allowed = true;
+  assert.strictEqual(await held.auto.revision('QRD-1286'), true);
+  assert.strictEqual(held.messages.length, 1);
+  const off = world({ last: trig(), run: finished('REVISION'), heads: HEADS });
+  assert.strictEqual(await off.auto.revision('QRD-1286'), true, 'without the dep (Duet off) as before');
+});
+
+test('a queued QA trigger the Conductor refuses stays queued', async () => {
+  const queued = trig({ sessionId: null, queued: { rerun: false, prior: null } });
+  const w = world({ last: queued, extra: { qaBusy: async () => false, queuedKeys: async () => ['QRD-1286'], viaConductor: async () => false } });
+  assert.strictEqual(await w.auto.startQueued(), false);
+  assert.deepStrictEqual([w.saved.length, w.opened.length], [0, 0]);
+  const taken = world({ last: queued, extra: { qaBusy: async () => false, queuedKeys: async () => ['QRD-1286'], viaConductor: async () => true } });
+  assert.strictEqual(await taken.auto.startQueued(), true);
+  assert.strictEqual(taken.saved[0].trigger.queued, undefined, 'handed to the Conductor: the queued mark goes');
+});
+
+test('G0-3: a conductor-routed queued QA keeps the trigger the qa job wrote (sessionId, queued) instead of overwriting it', async () => {
+  const queued = trig({ sessionId: null, queued: { rerun: false, prior: null } });
+  let current: QaTrigger = queued;
+  const w = world({ last: queued, extra: {
+    qaBusy: async () => false,
+    queuedKeys: async () => ['QRD-1286'],
+    last: async () => current,
+    viaConductor: async () => { current = { ...queued, at: '2026-11-04T08:05:00.000Z', sessionId: 'session-9', queued: undefined }; return true; },
+  } });
+  assert.strictEqual(await w.auto.startQueued(), true);
+  assert.strictEqual(w.saved.length, 0, 'nothing written over what the job saved');
+  current = { ...queued, at: '2026-11-04T08:05:00.000Z', sessionId: null, queued: { rerun: true, prior: null } };
+  assert.strictEqual(await w.auto.startQueued(), true);
+  assert.strictEqual(w.saved.length, 0, 'queued again by the job: the flag stays');
+});
+
+test('G0-3: runnerPid gives the pid only for a running run of the same ticket', () => {
+  const text = (extra: Record<string, unknown> = {}) => JSON.stringify({ key: 'QRD-1286', runId: '20261104T080000Z', state: 'running', pid: 4242, ...extra });
+  assert.strictEqual(runnerPid(text(), 'QRD-1286'), 4242);
+  assert.strictEqual(runnerPid(text(), 'QRD-9'), null, 'another ticket');
+  assert.strictEqual(runnerPid(text({ state: 'done' }), 'QRD-1286'), null);
+  assert.strictEqual(runnerPid(text({ state: 'failed' }), 'QRD-1286'), null);
+  assert.strictEqual(runnerPid(text({ pid: 1 }), 'QRD-1286'), null);
+  assert.strictEqual(runnerPid(text({ pid: 'x' }), 'QRD-1286'), null);
+  assert.strictEqual(runnerPid(text({ pid: undefined }), 'QRD-1286'), null);
+  assert.strictEqual(runnerPid('{broken', 'QRD-1286'), null);
+  assert.strictEqual(runnerPid(null, 'QRD-1286'), null);
+});
+
+test('B2: a pid is the runner only when its cmdline is this ticket\'s qa-local and the process is not newer than the run', () => {
+  const startedAt = '2026-11-04T08:00:00.000Z';
+  const text = JSON.stringify({ key: 'QRD-1286', runId: '20261104T080000Z', state: 'running', pid: 4242, startedAt });
+  const bootSec = Date.parse(startedAt) / 1000 - 1000;
+  const proc = (cmdline: string | null, startSec: number) => procReaderFrom((file) => {
+    if (file === '/proc/4242/cmdline') return cmdline;
+    if (file === '/proc/4242/stat') return `4242 (qa local) S ${Array.from({ length: 18 }, () => '0').join(' ')} ${Math.round((startSec - bootSec) * 100)} 0`;
+    if (file === '/proc/stat') return `cpu 1 2 3\nbtime ${bootSec}\n`;
+    return null;
+  });
+  const runnerLine = 'node\0/home/u/.claude/kit/qa-local/bin/qonflo-qa-local\0QRD-1286\0';
+  const at = Date.parse(startedAt) / 1000;
+  assert.strictEqual(runnerPid(text, 'QRD-1286', proc(runnerLine, at + 1)), 4242, 'genuine');
+  assert.strictEqual(runnerPid(text, 'QRD-1286', proc('/usr/bin/vim\0notes.txt\0', at - 100)), null, 'reused pid with another cmdline');
+  assert.strictEqual(runnerPid(text, 'QRD-1286', proc('node\0qonflo-qa-local\0QRD-9\0', at - 100)), null, 'another ticket\'s runner');
+  assert.strictEqual(runnerPid(text, 'QRD-1286', proc(runnerLine, at + 600)), null, 'a process newer than the run');
+  assert.strictEqual(runnerPid(text, 'QRD-1286', procReaderFrom(() => null)), null, 'no /proc: not ours');
+  assert.strictEqual(runnerPid(text, 'QRD-1286', proc(runnerLine, at), new Date(at * 1000 + 60_000)), null, 'the run began before the job');
+});
+
+test('B2: the QA prompt tells the session to report a preflight refusal and leave the worktree alone', () => {
+  assert.match(qaPrompt('QRD-1286', [BE]), /Preflight refused.*jangan stash, commit, rebase/);
+});
+
+test('the QA prompt sets QA_AUTO_HEAL=0 only when auto-heal is off', () => {
+  assert.ok(!qaPrompt('QRD-1001', [], null, false, null, 2).includes('QA_AUTO_HEAL'));
+  assert.match(qaPrompt('QRD-1001', [], null, false, null, 2, false), /QA_SANDBOX_SLOT=2 QA_AUTO_HEAL=0 qonflo-qa-local QRD-1001/);
+  assert.match(qaPrompt('QRD-1001', [], null, false, null, null, false), /QA_AUTO_HEAL=0 qonflo-qa-local QRD-1001/);
 });

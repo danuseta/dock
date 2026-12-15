@@ -1,0 +1,29 @@
+{
+  "id": "env-08-stale-run-reruns",
+  "cause": "environment",
+  "kind": "triage",
+  "source": "audit incidents #6/#7: a run on an old commit was treated as a code bug",
+  "reconstructed": true,
+  "input": {
+    "run": {
+      "runId": "20261212T085051Z",
+      "failed": 3,
+      "blocked": 0,
+      "tcs": [
+        {
+          "id": "TC001",
+          "state": "failed",
+          "ac": [
+            1
+          ],
+          "note": "expected 3"
+        }
+      ]
+    },
+    "stale": "run tested 3f4c8bd2a, develop has the merge",
+    "acCount": 4
+  },
+  "shouldHave": {
+    "cause": "stale"
+  }
+}

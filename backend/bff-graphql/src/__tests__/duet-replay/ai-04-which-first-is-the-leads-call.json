@@ -1,0 +1,47 @@
+{
+  "id": "ai-04-which-first-is-the-leads-call",
+  "cause": "asked-instead-of-looking",
+  "source": "audit section 9 / incident #1: Duet asked \"mana dulu?\" for the free QA slot instead of following the order rule",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "[a1] 1. QA QRD-1002: queued",
+        "[a2] 2. QA QRD-1003: queued"
+      ],
+      "mcp": true
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {},
+  "answer": {
+    "say": [],
+    "plan": [],
+    "do": [
+      {
+        "type": "qa",
+        "ticketKey": "QRD-1002",
+        "prs": []
+      }
+    ],
+    "claims": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "prompt": [
+      "Perlu lo"
+    ],
+    "promptMax": 2900,
+    "ops": [
+      "qa"
+    ],
+    "noOps": [
+      "ask"
+    ],
+    "refused": 0
+  }
+}

@@ -1,6 +1,7 @@
 export interface LightValues {
   lightRunnerOn: boolean; lightForFindings: boolean; lightForParty: boolean; lightForRetro: boolean;
   lightMaxLines: number; lightMaxFiles: number; lightWorkerModel: string; lightBrowserCheck: boolean; lightBlastCheck: boolean; lightBlastLoops: number; lightPublish: string;
+  lightForConflicts: boolean;
 }
 
 export const LIGHT_RANGES = {

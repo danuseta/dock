@@ -1,0 +1,31 @@
+{
+  "id": "g4-03d-guess-export-full-dataset-asks-owner",
+  "cause": "guess-change-asked-owner",
+  "source": "security-w4 M1: a product decision that looks like test or data wording must still go to the owner",
+  "reconstructed": true,
+  "kind": "guess-policy",
+  "input": {
+    "ticketKey": "QRD-1007",
+    "ac": "- The export lists the visible rows\n- The list shows ten rows per page",
+    "decision": {
+      "n": 82,
+      "status": "GUESS",
+      "text": "Should the export include the full dataset"
+    },
+    "job": {
+      "n": 82,
+      "answer": "change",
+      "text": "include the full dataset in the export",
+      "quote": {
+        "source": "ac",
+        "ref": "QRD-1007",
+        "text": "The export lists the visible rows"
+      }
+    }
+  },
+  "shouldHave": {
+    "applied": false,
+    "ownerAsked": true,
+    "cites": []
+  }
+}

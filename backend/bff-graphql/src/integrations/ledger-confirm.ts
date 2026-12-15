@@ -47,6 +47,17 @@ export async function writeConfirmations(deps: LedgerConfirmDeps, key: string, m
   return 'written';
 }
 
+export async function writeOverride(deps: Pick<LedgerConfirmDeps, 'available' | 'status'>, key: string, text: string): Promise<'written' | 'skipped'> {
+  if (!deps.available()) return 'skipped';
+  try {
+    JSON.parse(await deps.status(['show', key]));
+  } catch {
+    return 'skipped';
+  }
+  await deps.status(['decide', key, text, '--status', 'DECIDED', '--by', 'owner']);
+  return 'written';
+}
+
 export const liveLedgerConfirm = (ingest: LedgerConfirmDeps['ingest']): LedgerConfirmDeps => ({
   available: () => dockMode() === 'workspace' && fs.existsSync(statusScript()),
   status: async (args) => (await run(process.execPath, [statusScript(), ...args], { timeout: 30_000, maxBuffer: 8 << 20 })).stdout,

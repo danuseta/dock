@@ -4,7 +4,7 @@ import { resolvers } from '../resolvers';
 import { StorageService } from '../storage/service';
 
 const unlocked = { authenticated: true, request: { headers: {}, ip: '127.0.0.1', socket: {} } };
-const opsRules = () => (resolvers.Query.opsRules as (parent: unknown, args: unknown, context: unknown) => Promise<{ statusAfterMerge: string; worktreeMerged: string }>)(undefined, {}, unlocked);
+const opsRules = () => (resolvers.Query.opsRules as (parent: unknown, args: unknown, context: unknown) => Promise<{ statusAfterMerge: string; worktreeMerged: string; uatBugFix: string }>)(undefined, {}, unlocked);
 
 test('opsRules reads each rule by its key when only the worktree rule is stored', async (t) => {
   t.mock.method(StorageService.prototype, 'hasMasterPin', async () => false);
@@ -12,6 +12,7 @@ test('opsRules reads each rule by its key when only the worktree rule is stored'
   const rules = await opsRules();
   assert.deepStrictEqual(JSON.parse(rules.worktreeMerged), { mode: 'auto', days: 5 });
   assert.strictEqual(JSON.parse(rules.statusAfterMerge).next, 'UAT MERGED');
+  assert.deepStrictEqual(JSON.parse(rules.uatBugFix), { enabled: true, postDiscord: true });
 });
 
 test('opsRules does not depend on the order the rows come back in', async (t) => {

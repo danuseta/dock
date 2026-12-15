@@ -9,7 +9,13 @@ import { StorageService } from '../storage/service';
 import { orchestratorService } from './orchestrator';
 import { orchestratorCron } from './orchestrator-cron-live';
 import { chatService } from './chat';
-import { QA_FIX, QaAuto, RUN_ID, isRunVideo, isTicketKey, parseProgress, parseResults, qaLocalRows, qaNotRunRows, readTrigger, runPullRequests, type QaLocalRow, type QaNotRunRow, type QaRun } from './qa-local';
+import { QA_PASS } from './conductor-gates';
+import { partialMissing } from './qa-run-extras';
+import { DUET_SETTINGS_KEY, readDuetSettings } from './duet-settings';
+import { conductor, conductorActive, useQaRuns } from './conductor-live';
+import { RETENTION_DEFAULTS, retentionPlan } from './qa-video-retention';
+import { workspaceResources } from './workspace-resources-live';
+import { QA_FIX, QaAuto, RUN_ID, procReaderFrom, runnerPid, isRunVideo, isTicketKey, parseProgress, parseResults, parseTestedHeads, qaLocalRows, qaNotRunRows, readTrigger, runPullRequests, type ProcReader, type QaLocalRow, type QaNotRunRow, type QaRun, type QaTestedHeads } from './qa-local';
 
 const storage = new StorageService();
 const github = new GitHubAPI();
@@ -49,6 +55,93 @@ const readRun = (dir: string, runId: string): QaRun | null => {
   return results === null ? null : parseResults(results);
 };
 
+const newestProgress = (key: string): string | null => {
+  if (!isTicketKey(key)) return null;
+  const dir = path.join(qaDir(), 'runs', key);
+  try {
+    const runId = fs.readdirSync(dir).filter((name) => RUN_ID.test(name)).sort().pop();
+    return runId ? read(path.join(dir, runId, 'progress.json')) : null;
+  } catch {
+    return null;
+  }
+};
+
+const signalable = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const procReader = procReaderFrom(read);
+
+const livePid = (key: string, proc: ProcReader, since?: Date): number | null => {
+  const pid = runnerPid(newestProgress(key), key, proc, since);
+  return pid !== null && signalable(pid) ? pid : null;
+};
+
+export function stopQaRunner(key: string, since?: Date, proc: ProcReader = procReader): boolean {
+  const pid = livePid(key, proc, since);
+  if (pid === null) return false;
+  try {
+    process.kill(pid, 'SIGTERM');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function finishedQaRuns(key: string, count: number): Array<{ run: QaRun; commit: string | null }> {
+  if (!qaAvailable() || !isTicketKey(key)) return [];
+  const dir = path.join(qaDir(), 'runs', key);
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir).filter((name) => RUN_ID.test(name)).sort().reverse();
+  } catch {
+    return [];
+  }
+  const out: Array<{ run: QaRun; commit: string | null }> = [];
+  for (const runId of names) {
+    const run = readRun(dir, runId);
+    if (!run || run.state !== 'done' || run.smoke || partialMissing(key, runId) > 0) continue;
+    const heads = qaTestedHeads(key, runId);
+    out.push({ run, commit: heads.be || heads.fe ? `${heads.be ?? '-'}:${heads.fe ?? '-'}` : null });
+    if (out.length >= count) break;
+  }
+  return out;
+}
+
+const lockedKeys = (proc: ProcReader): string[] => {
+  try {
+    return fs.readdirSync(qaDir()).filter((name) => name.startsWith('.run.lock')).flatMap((name) => {
+      try {
+        const text = read(path.join(qaDir(), name));
+        if (text === null) return [];
+        const lock = JSON.parse(text) as { key?: unknown; at?: unknown };
+        if (typeof lock.key !== 'string' || !isTicketKey(lock.key)) return [];
+        const pid = runnerPid(JSON.stringify({ ...lock, state: 'running', startedAt: lock.at }), lock.key, proc);
+        return pid !== null && signalable(pid) ? [lock.key] : [];
+      } catch {
+        return [];
+      }
+    });
+  } catch {
+    return [];
+  }
+};
+
+export function liveQaRunnerKeys(proc: ProcReader = procReader): string[] {
+  if (!qaAvailable()) return [];
+  try {
+    const running = fs.readdirSync(path.join(qaDir(), 'runs'), { withFileTypes: true }).filter((entry) => entry.isDirectory() && isTicketKey(entry.name) && livePid(entry.name, proc) !== null).map((entry) => entry.name);
+    return [...new Set([...running, ...lockedKeys(proc)])];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * The newest QA run of a ticket, from its `progress.json`, or its `results.json` for a run made before progress existed.
  * A finished smoke run is skipped (it carries no verdict), and a video removed after its sprint is no longer linked.
@@ -69,6 +162,13 @@ export function latestQaRun(key: string): QaRun | null {
     return { ...run, tcs: run.tcs.map((tc) => (tc.video && !fs.existsSync(path.join(dir, runId, tc.video)) ? { ...tc, video: null } : tc)) };
   }
   return null;
+}
+
+/** The BE and FE commits a run tested, from its results.json or summary.md. */
+export function qaTestedHeads(key: string, runId: string): QaTestedHeads {
+  if (!isTicketKey(key) || !RUN_ID.test(runId)) return { be: null, fe: null };
+  const dir = path.join(qaDir(), 'runs', key, runId);
+  return parseTestedHeads(read(path.join(dir, 'results.json')), read(path.join(dir, 'summary.md')));
 }
 
 /**
@@ -151,11 +251,38 @@ export async function qaPruneVideos(): Promise<number> {
     const ticket = await jira.getTicket(key).catch(() => null);
     return { key, sprintStates: Array.isArray(ticket?.sprintStates) ? ticket.sprintStates.map(String) : null };
   }));
-  return pruneSprintVideos(tickets);
+  return pruneSprintVideos(tickets) + await pruneOldRunVideos(keys);
+}
+
+/** With Duet on: the videos and pw-output of all but each ticket's newest runs (fewer when the disk is nearly full) and of week-old runs. */
+async function pruneOldRunVideos(keys: string[]): Promise<number> {
+  if (!(await conductorActive())) return 0;
+  const disk = (await workspaceResources.view().catch(() => null))?.disk ?? null;
+  const runs = keys.flatMap((key) => {
+    const dir = path.join(qaDir(), 'runs', key);
+    try {
+      return fs.readdirSync(dir).filter((name) => RUN_ID.test(name)).map((runId) => {
+        const run = readRun(dir, runId);
+        return { key, runId, pass: !!run && run.state === 'done' && !run.smoke && run.verdict === QA_PASS && partialMissing(key, runId) === 0 };
+      });
+    } catch { return []; }
+  });
+  let removed = 0;
+  for (const { key, runId } of retentionPlan(runs, { keepNewest: RETENTION_DEFAULTS.keepNewest, maxAgeDays: RETENTION_DEFAULTS.maxAgeDays, diskUsedPct: disk && disk.total > 0 ? (disk.used / disk.total) * 100 : null, now: new Date() })) {
+    const dir = path.join(qaDir(), 'runs', key, runId);
+    fs.rmSync(path.join(dir, 'pw-output'), { recursive: true, force: true });
+    const videos = path.join(dir, 'videos');
+    if (!fs.existsSync(videos)) continue;
+    removed += fs.readdirSync(videos).filter((file) => file.endsWith('.webm')).length;
+    fs.rmSync(videos, { recursive: true, force: true });
+  }
+  return removed;
 }
 
 export const qaEnabled = async () => (await storage.getSettingValues([QA_SETTING])).some((row) => row.key === QA_SETTING && row.value === 'true');
 export const qaTrigger = async (key: string) => readTrigger(await storage.getCache(CACHE, key));
+/** Tickets local QA runs on its own: cron build runs that have pull requests. */
+export const qaTickets = async () => (await orchestratorService.list()).filter((run) => run.kind === 'build' && runPullRequests(run).length > 0).map((run) => run.key);
 
 export const qaAuto = new QaAuto({
   available: qaAvailable,
@@ -173,7 +300,7 @@ export const qaAuto = new QaAuto({
     return match && client ? ((await client.getPRStatus(match[1], match[2], Number(match[3])))?.head?.sha ?? null) : null;
   },
   message: (key, prompt) => orchestratorCron.taskMessage(key, prompt),
-  tickets: async () => (await orchestratorService.list()).filter((run) => run.kind === 'build' && runPullRequests(run).length > 0).map((run) => run.key),
+  tickets: qaTickets,
   openPrs: async (key) => {
     const run = (await orchestratorService.list()).find((item) => item.kind === 'build' && item.key === key);
     return run ? runPullRequests(run, true) : [];
@@ -186,13 +313,49 @@ export const qaAuto = new QaAuto({
     return typeof pr?.state === 'string' ? pr.state === 'open' && !pr.merged : null;
   },
   lessonsFile: (key) => lessonsFileFor(key),
-  qaBusy: async (exceptKey) => (await storage.getChatSessions('dock', 200)).some((session) => /^QA-/.test(session.title ?? '')
-    && (session.status === 'running' || session.status === 'queued') && session.ticketKey !== exceptKey),
+  qaBusy: (exceptKey) => conductor.qaFull(exceptKey),
+  sandbox: async (key) => {
+    const slot = await conductor.qaSlotFor(key);
+    if (slot !== null && slot > 1) void qaPruneVideos().catch(() => 0);
+    return slot;
+  },
+  autoHeal: async () => readDuetSettings((await storage.getSettingValues([DUET_SETTINGS_KEY])).find((row) => row.key === DUET_SETTINGS_KEY)?.value ?? null).qaAutoHeal,
   queuedKeys: async () => (await storage.listCache(CACHE).catch(() => []))
     .map((entry) => ({ key: entry.key, trigger: readTrigger(entry.value) }))
     .filter((item) => isTicketKey(item.key) && item.trigger?.queued && !item.trigger.sessionId)
     .sort((a, b) => Date.parse(a.trigger!.at) - Date.parse(b.trigger!.at))
     .map((item) => item.key),
+  fixAllowed: async (key, runId) => {
+    if (!(await conductorActive())) return true;
+    const { duetRunner } = await import('./duet-live');
+    return duetRunner.fixAllowed(key, runId);
+  },
+  viaConductor: async (key, run) => {
+    if (!(await conductorActive())) return null;
+    const result = await conductor.enqueue({ kind: 'qa', ticketKey: key, payload: { ...run }, reason: `QA ${key}` });
+    return result.state !== 'dropped' && result.state !== 'failed';
+  },
+});
+
+useQaRuns(latestQaRun, qaTestedHeads, { stop: stopQaRunner, live: liveQaRunnerKeys });
+conductor.register('qa', async (job) => {
+  if (!job.ticketKey) return { ok: false, result: 'a QA run needs a ticket' };
+  let payload: Record<string, unknown> = {};
+  try {
+    const value = JSON.parse(job.payload || '{}');
+    if (value && typeof value === 'object') payload = value as Record<string, unknown>;
+  } catch { /* no pull requests named: the ones of the last trigger */ }
+  const prs = Array.isArray(payload.prs) ? payload.prs.filter((url: unknown): url is string => typeof url === 'string') : [];
+  let refused: string | null;
+  if (typeof payload.round === 'number') {
+    const started = await qaAuto.start(job.ticketKey, prs, payload.round, payload.rerun === true, readTrigger({ fixResult: payload.prior })?.fixResult ?? null, payload.resumed === true, true);
+    refused = started ? null : (await qaTrigger(job.ticketKey))?.error ?? 'A QA session for this ticket is already starting';
+  } else {
+    refused = await qaAuto.runAgain(job.ticketKey, prs, true);
+  }
+  if (refused) return { ok: false, result: refused };
+  const trigger = await qaTrigger(job.ticketKey);
+  return { ok: true, result: trigger?.queued ? 'QA queued behind another QA session' : 'QA session started', sessionId: trigger?.sessionId ?? null, ...(trigger?.sessionId && !trigger.queued ? { pending: true } : {}) };
 });
 
 const previous = orchestratorService.onLedger;

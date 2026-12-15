@@ -898,6 +898,10 @@ export class StorageService {
     return this.db.autoReview.findMany({ orderBy: { startedAt: 'desc' }, take });
   }
 
+  getTicketAutoReviews(ticketKey: string) {
+    return this.db.autoReview.findMany({ where: { ticketKey }, orderBy: { startedAt: 'asc' } });
+  }
+
   getLatestAutoReview(prUrl: string) {
     return this.db.autoReview.findFirst({ where: { prUrl }, orderBy: { startedAt: 'desc' } });
   }
@@ -909,6 +913,11 @@ export class StorageService {
   /** Auto reviews still running that started before the cutoff, oldest first. */
   getRunningAutoReviewsBefore(before: Date) {
     return this.db.autoReview.findMany({ where: { status: 'running', startedAt: { lt: before } }, orderBy: { startedAt: 'asc' } });
+  }
+
+  /** Auto reviews that started since the cutoff and ran in a session, newest first. */
+  getAutoReviewsWithSessionSince(since: Date) {
+    return this.db.autoReview.findMany({ where: { startedAt: { gte: since }, sessionId: { not: null } }, orderBy: { startedAt: 'desc' }, take: 200 });
   }
 
   getAutoReview(id: string) {
@@ -1316,8 +1325,8 @@ export class StorageService {
     return newest.reverse();
   }
 
-  countChatMessagesInState(sessionId: string, states: string[]) {
-    return this.db.chatMessage.count({ where: { sessionId, state: { in: states } } });
+  countChatMessagesInState(sessionId: string, states: string[], since?: Date) {
+    return this.db.chatMessage.count({ where: { sessionId, state: { in: states }, ...(since ? { at: { gte: since } } : {}) } });
   }
 
   async getQueuedChatMessages(machine: string, take: number) {
@@ -1542,8 +1551,8 @@ export class StorageService {
     return this.db.chatMessage.updateMany({ where: { sessionId, state: from }, data: { state: to } });
   }
 
-  getNewestChatMessage(sessionId: string, role: string, contains?: string) {
-    return this.db.chatMessage.findFirst({ where: { sessionId, role, ...(contains ? { text: { contains } } : {}) }, orderBy: { id: 'desc' } });
+  getNewestChatMessage(sessionId: string, role: string, contains?: string, since?: Date) {
+    return this.db.chatMessage.findFirst({ where: { sessionId, role, ...(contains ? { text: { contains } } : {}), ...(since ? { at: { gte: since } } : {}) }, orderBy: { id: 'desc' } });
   }
 
   /** Case-insensitive for ASCII. Prisma's `contains` leaves % and _ as wildcards on sqlite, so the pattern is escaped here. */

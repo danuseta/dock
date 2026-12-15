@@ -31,7 +31,7 @@ test('the QA queue page refreshes every 60 seconds, sits in the Team group next 
   assert.match(page, /pollInterval: QA_QUEUE_REFRESH_MS/);
   assert.match(page, />Mine<\/label>/);
   assert.match(read('App.tsx'), /case '\/qa-queue': return <QaQueuePage/);
-  assert.match(read('components/AppLayout.tsx'), /label: 'Planning'[^\n]*\n\s*\{ path: '\/qa-queue', label: 'QA queue'[^\n]*group: 'Team'/);
+  assert.match(read('components/AppLayout.tsx'), /label: 'Planning'[^\n]*\n(?:[^\n]*label: 'PR Review'[^\n]*\n)?\s*\{ path: '\/qa-queue', label: 'QA queue'[^\n]*group: 'Team'/);
   assert.equal(hasPage('laptop', '/qa-queue'), true);
   assert.match(read('pages/TicketDetailPage.tsx'), /QA queue: #\{qaData\.qaQueuePosition\}/);
 });

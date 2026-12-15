@@ -16,6 +16,9 @@ import { kitConflictNotice, kitMergeReports } from './kit-merge';
 import { ticketFlowLines } from './sous-flow-live';
 import { lessonsFileFor, ownerChanged } from './lessons-hook';
 import { ticketReadinessLine } from './ticket-readiness-live';
+import { ticketGrader } from './ticket-grade-live';
+import { START_DECISIONS_KEY, readStartDecisions } from './duet-start';
+import { DUET_SETTINGS_KEY, readDuetSettings } from './duet-settings';
 
 const storage = new StorageService();
 const jira = new JiraAPI();
@@ -23,6 +26,12 @@ const github = new GitHubAPI();
 const SESSIONS_LOOKED_AT = 200;
 const activeSprintName = async () => activeSprint(await jira.getTickets())?.sprint ?? null;
 const DEAD_START_LOOKBACK_MS = 2 * 24 * 3600 * 1000;
+
+async function startsAnyway(key: string): Promise<boolean> {
+  const value = (await storage.getSettings()).find((setting) => setting.key === DUET_SETTINGS_KEY)?.value ?? null;
+  if (!readDuetSettings(value).autoStartAnyway) return false;
+  return Boolean(activeSprint(await jira.getTickets())?.tickets.some((ticket) => ticket.key === key));
+}
 
 /** The cron wired to the real storage, Jira, chat and orchestrator services. */
 export const orchestratorCron = new OrchestratorCron({
@@ -67,6 +76,13 @@ export const orchestratorCron = new OrchestratorCron({
   lessonsFile: (key) => lessonsFileFor(key),
   ownerChanged: (key, changes) => ownerChanged(key, changes),
   readinessLine: (key) => ticketReadinessLine(key),
+  gradeHeld: async (key) => {
+    if (!(await ticketGrader.held(key))) return false;
+    if (!(await startsAnyway(key).catch(() => false))) return true;
+    await ticketGrader.startAnyway(key);
+    return false;
+  },
+  startDecisions: async () => readStartDecisions(await storage.getCache('duet-sources', START_DECISIONS_KEY)),
   park: async (key, waiting) => {
     const row = await storage.getOrchestratorRunWithLedger(key);
     if (!row) return;

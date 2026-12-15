@@ -1,8 +1,25 @@
 export type ReviewDecision = 'changes_requested' | 'approved' | 'none';
 export type ChecksState = 'failing' | 'pending' | 'passing' | 'none';
-export interface PullRequestSignal { reviewDecision: ReviewDecision; checks: ChecksState }
+export interface PullRequestSignal { reviewDecision: ReviewDecision; checks: ChecksState; approvals?: string[] }
 
 interface ReviewLike { state?: string; user?: { login?: string } | null }
+
+export function approversOf(reviews: ReviewLike[]): string[] {
+  const votes = new Map<string, { login: string; state: string }>();
+  for (const review of reviews) {
+    const login = review.user?.login?.trim();
+    if (!login) continue;
+    const state = String(review.state || '').toUpperCase();
+    if (state === 'APPROVED' || state === 'CHANGES_REQUESTED') votes.set(login.toLowerCase(), { login, state });
+    else if (state === 'DISMISSED') votes.delete(login.toLowerCase());
+  }
+  return [...votes.values()].filter((vote) => vote.state === 'APPROVED').map((vote) => vote.login);
+}
+
+export function approvalCount(signal: Pick<PullRequestSignal, 'reviewDecision' | 'approvals'>, needed: number): { have: number; needed: number; complete: boolean } {
+  const have = signal.approvals ? signal.approvals.length : signal.reviewDecision === 'approved' ? needed : 0;
+  return { have, needed, complete: signal.reviewDecision === 'approved' && have >= needed };
+}
 
 /** The latest approving or requesting review of each reviewer decides; comments change nothing and a dismissal withdraws that reviewer's vote. */
 export function reviewDecisionOf(reviews: ReviewLike[]): ReviewDecision {
@@ -31,13 +48,16 @@ export function reviewerVote(reviews: ReviewLike[], login: string): 'APPROVED' |
   return vote;
 }
 
-interface CheckRunLike { status?: string; conclusion?: string | null }
+interface CheckRunLike { status?: string; conclusion?: string | null; name?: string | null }
+
+/** An AI review check (Claude Code Review): advice, not CI, so it never fails or holds the state. */
+const AI_REVIEW = /^claude\b/i;
 
 const RANK: Record<ChecksState, number> = { none: 0, passing: 1, pending: 2, failing: 3 };
 const worst = (...states: ChecksState[]): ChecksState => states.reduce((a, b) => (RANK[b] > RANK[a] ? b : a), 'none' as ChecksState);
 
 export function checkRunsState(runs: CheckRunLike[]): ChecksState {
-  return worst(...runs.map((run): ChecksState => {
+  return worst(...runs.filter((run) => !AI_REVIEW.test(String(run.name ?? ''))).map((run): ChecksState => {
     if (run.status !== 'completed') return 'pending';
     const conclusion = String(run.conclusion || '').toLowerCase();
     if (['failure', 'cancelled', 'timed_out'].includes(conclusion)) return 'failing';

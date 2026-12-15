@@ -2,7 +2,7 @@ import { isAbsolute } from 'node:path';
 import { StorageService } from '../storage/service';
 import { discordTeam, workspaceDiscordSetting } from '../integrations/discord-team';
 import { readImageList } from '../integrations/discord-post';
-import { ARENA_SETTINGS, MESSAGE_KEYS, arenaSetting, isArenaSetting, isMessageSetting, messageFormat } from '../integrations/auto-review';
+import { ARENA_SETTINGS, MESSAGE_KEYS, PERSONALITIES_KEY, arenaSetting, chosenPersonality, isArenaSetting, isMessageSetting, messageFormat, personalities, readPersonalities } from '../integrations/auto-review';
 import { LIGHT_KEYS, isLightSetting, lightSettings } from '../integrations/light-runner';
 import { DEFAULT_DISCORD_MESSAGE_TEMPLATE, normalizeDiscordMessageTemplate } from '../integrations/discord';
 import { DEFAULT_PR_TAG_TEMPLATE, MAX_PR_TAG_ROLE_LENGTH, normalizePrTagRole, normalizePrTagTemplate } from '../integrations/pr-followup';
@@ -207,6 +207,8 @@ export class StorageAPI {
       prTagEnabled: settings.prTagEnabled !== 'false',
       prTagTemplate: settings.prTagTemplate || DEFAULT_PR_TAG_TEMPLATE,
       prTagRole: normalizePrTagRole(settings.prTagRole),
+      forumTagsEnabled: settings.forumTagsEnabled !== 'false',
+      forumDoneTagEnabled: settings.forumDoneTagEnabled !== 'false',
       hasDiscordBotToken: Boolean(settings.discordBotToken),
       discordManagedToken: !settings.discordBotToken && Boolean(workspaceDiscordSetting('discordBotToken')),
       discordManagedGuild: settings.discordGuildId ? null : workspaceDiscordSetting('discordGuildId'),
@@ -232,6 +234,9 @@ export class StorageAPI {
       reviewReplyFormat: reply.format,
       reviewReplySkill: reply.skill,
       reviewReplyTemplate: reply.template,
+      reviewPostPersonality: chosenPersonality('post', saved).name,
+      reviewReplyPersonality: chosenPersonality('reply', saved).name,
+      reviewPersonalities: JSON.stringify(personalities(settings[PERSONALITIES_KEY])),
       ...lightSettings(saved),
       hasGoogleClientSecret: Boolean(settings.googleClientSecret),
       googleCalendarConnected: Boolean(settings.googleRefreshToken),
@@ -274,12 +279,16 @@ export class StorageAPI {
       if (input.prTagEnabled != null && input.prTagEnabled !== 'true' && input.prTagEnabled !== 'false') throw new Error('Invalid reviewer tag setting');
       if (input.prTagTemplate != null) normalizePrTagTemplate(String(input.prTagTemplate));
       if (input.prTagRole != null && (String(input.prTagRole).length > MAX_PR_TAG_ROLE_LENGTH || /[\r\n]/.test(String(input.prTagRole)))) throw new Error('Invalid reviewer role');
+      for (const key of ['forumTagsEnabled', 'forumDoneTagEnabled'] as const) {
+        if (input[key] != null && input[key] !== 'true' && input[key] !== 'false') throw new Error(`Invalid forum tag setting: ${key}`);
+      }
       for (const key of ['autoReviewOnIt', 'autoLgtm', 'reviewFindingsToTask', 'autoReviewPostDiscord', 'reviewFindingsAutoReply', 'reviewReReviewOnCommit', 'reviewOnItRetrigger', 'reviewReminder'] as const) {
         if (input[key] != null && input[key] !== 'true' && input[key] !== 'false') throw new Error(`Invalid auto review setting: ${key}`);
       }
       for (const key of [...Object.values(MESSAGE_KEYS.post), ...Object.values(MESSAGE_KEYS.reply)]) {
         if (input[key] != null && input[key] !== '' && !isMessageSetting(key, input[key])) throw new Error(`Invalid Discord message setting: ${key}`);
       }
+      if (input[PERSONALITIES_KEY] != null && !readPersonalities(input[PERSONALITIES_KEY])) throw new Error('Invalid guild personalities');
       for (const key of LIGHT_KEYS) {
         if (input[key] != null && !isLightSetting(key, input[key])) throw new Error(`Invalid light runner setting: ${key}`);
       }

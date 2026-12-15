@@ -1,0 +1,57 @@
+{
+  "id": "sr-02-qa-comment-verdict",
+  "cause": "self-inflicted-rework",
+  "source": "audit incident #12: the content of the QA comment was not readable, so Duet quoted a verdict it had not seen",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {
+    "dock_jira_comments": [
+      {
+        "id": "22821",
+        "text": "Hasil QA QRD-1002: LOLOS"
+      }
+    ]
+  },
+  "answer": {
+    "say": [
+      {
+        "text": "komentar QA terakhir REVISION. **Perlu lo:** -",
+        "level": "info"
+      }
+    ],
+    "claims": [
+      {
+        "text": "komentar QA terakhir REVISION",
+        "evidence": {
+          "tool": "dock_jira_comments",
+          "ref": "QRD-1002"
+        }
+      }
+    ],
+    "do": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "claims": {
+      "ok": 0,
+      "corrected": 1,
+      "unconfirmed": 0
+    },
+    "say": [
+      "komentar QA terakhir: LOLOS"
+    ],
+    "refused": 0
+  }
+}

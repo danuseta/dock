@@ -1,0 +1,35 @@
+{
+  "id": "g5-01-merge-held-on-stale-ci",
+  "cause": "planner-claim-unchecked",
+  "source": "audit F2: the Planner said CI green and approved, the fresh PR facts say CI failing; the cross-check holds the merge",
+  "reconstructed": true,
+  "kind": "cross-check",
+  "input": {
+    "claim": "CI hijau dan approval lengkap, merge",
+    "op": {
+      "type": "merge",
+      "ticketKey": "QRD-1001",
+      "prs": [
+        "https://github.com/org/fe-repo/pull/42"
+      ]
+    }
+  },
+  "tools": {
+    "dock_pr": [
+      {
+        "url": "https://github.com/org/fe-repo/pull/42",
+        "number": 42,
+        "side": "fe",
+        "state": "open",
+        "ci": "failing",
+        "approvals": "2/2",
+        "approved": true,
+        "mergeable": true,
+        "headSha": "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+      }
+    ]
+  },
+  "shouldHave": {
+    "held": "CI on FE #42 is failing"
+  }
+}

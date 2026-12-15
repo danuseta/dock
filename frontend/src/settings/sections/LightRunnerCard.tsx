@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client';
 import { ArrowRight, Lock } from 'lucide-react';
-import { GET_SETTINGS } from '../../graphql/queries';
+import { GET_LIGHT_RUN_STATS, GET_SETTINGS } from '../../graphql/queries';
 import { UPDATE_SETTINGS } from '../../graphql/mutations';
 import { Checkbox, Input } from '../../components/ui';
 import { cn } from '../../lib/cn';
 import { LIGHT_RANGES, lightSteps, type LightValues } from '../../lib/lightRunner';
+import { averageText } from '../../lib/mergeGate';
 import { SettingRow, SettingsCard } from '../SettingsParts';
 import { saveErrorText } from '../../lib/saveError';
 
@@ -32,6 +33,7 @@ const NumberInput = ({ name, label, value, disabled, onSave, className }: { name
 /** Settings › Sous flow › Light runner: the rows sous-light-runner reads at job start. A locked row is a rule, not a setting. Saves on each change. */
 export const LightRunnerCard = () => {
   const { data } = useQuery<{ settings: LightValues }>(GET_SETTINGS, { fetchPolicy: 'cache-first' });
+  const { data: statsData } = useQuery<{ lightRunStats: { runs: number; averageSeconds: number | null } }>(GET_LIGHT_RUN_STATS, { fetchPolicy: 'cache-and-network' });
   const [update, { loading }] = useMutation(UPDATE_SETTINGS, { refetchQueries: [GET_SETTINGS], awaitRefetchQueries: true });
   const [error, setError] = useState<string | null>(null);
   const light = data?.settings;
@@ -56,11 +58,13 @@ export const LightRunnerCard = () => {
       <p className={cn(sectionLabel, 'mt-4 mb-0')}>Used for</p>
       {toggle('lightForFindings', 'Review findings after on it', 'The findings of a round go light when they pass the gate.', light.lightForFindings, !light.lightRunnerOn)}
       {toggle('lightForParty', 'Tickets whose Party says mode: light', undefined, light.lightForParty, !light.lightRunnerOn)}
+      {toggle('lightForConflicts', 'Merge conflicts with develop', 'Over the file or line limit goes to you.', light.lightForConflicts !== false, !light.lightRunnerOn)}
       {toggle('lightForRetro', 'Retro apply that changes code', undefined, light.lightForRetro, !light.lightRunnerOn)}
       <p className={cn(sectionLabel, 'mt-4 mb-0')}>Entry gate</p>
       <SettingRow label="Scout (step 1)" help="Read only. It measures repos, files and lines before the gate decides."><LockedValue>always on</LockedValue></SettingRow>
       <SettingRow label="Max production lines" help="Tests are not counted."><NumberInput name="lightMaxLines" label="Max production lines" value={light.lightMaxLines} disabled={loading} onSave={save} /></SettingRow>
       <SettingRow label="Max production files"><NumberInput name="lightMaxFiles" label="Max production files" value={light.lightMaxFiles} disabled={loading} onSave={save} /></SettingRow>
+      <SettingRow label="Average time, last 7 days" help="From stage times in the ledger."><span className="font-mono text-sm">{averageText(statsData?.lightRunStats)}</span></SettingRow>
       <SettingRow label="One repo per job" help="A BE and FE fix becomes two jobs."><LockedValue>fixed</LockedValue></SettingRow>
       <SettingRow label="No AC, scope or contract change, no open issue to the owner" help="These need a person, so they always go to the full runner."><LockedValue>fixed</LockedValue></SettingRow>
       <p className={cn(sectionLabel, 'mt-4 mb-0')}>Steps</p>

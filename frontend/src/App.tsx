@@ -18,7 +18,10 @@ import DockerServicesPage from './pages/DockerServicesPage';
 import DemoVideosPage from './pages/DemoVideosPage';
 import SessionsPage from './pages/SessionsPage';
 import WorkspacePage from './pages/WorkspacePage';
+import LogsPage from './pages/LogsPage';
 import QaQueuePage from './pages/QaQueuePage';
+import PrReviewPage from './pages/PrReviewPage';
+import DuetPage from './pages/DuetPage';
 import { PageBoundary } from './components/PageBoundary';
 import { PinLockModal } from './components/PinLockModal';
 import { SetPinScreen } from './components/SetPinScreen';
@@ -27,6 +30,7 @@ import { LoadingSkeleton } from './components/LoadingSkeleton';
 import { Button, Page } from './components/ui';
 import { DockModeContext, hasPage, type DockMode } from './lib/dockMode';
 import { AgentLooksLoader } from './agents/library/AgentLooksLoader';
+import { DuetHeartbeat } from './duet/DuetHeartbeat';
 import { planningRedirect } from './agents/plan';
 import { changesRedirect } from './changes/href';
 import { movedPageRedirect } from './lib/movedPages';
@@ -68,7 +72,7 @@ function App() {
       const key = decodeURIComponent(path.split('/').pop() || '');
       return { path: '/ticket', key: key || null };
     }
-    if (path === '/dashboard' || path === '/agents' || path === '/blackboard' || path === '/guide' || path === '/sessions' || path === '/calendar' || path === '/monitoring' || path === '/docker' || path === '/demo-videos' || path === '/decisions' || path === '/discord' || path === '/workspace' || path === '/settings' || path === '/planning' || path === '/qa-queue') {
+    if (path === '/dashboard' || path === '/agents' || path === '/blackboard' || path === '/guide' || path === '/sessions' || path === '/calendar' || path === '/monitoring' || path === '/docker' || path === '/demo-videos' || path === '/decisions' || path === '/discord' || path === '/workspace' || path === '/settings' || path === '/planning' || path === '/qa-queue' || path === '/pr-review' || path === '/duet' || path === '/logs') {
       return { path, key: null };
     }
     return { path: '/', key: null };
@@ -148,7 +152,10 @@ function App() {
       case '/discord': return <DiscordPage onTicketClick={navigateToTicket} onNavigate={handleNavigate} />;
       case '/changes': return <Suspense fallback={<Page width="full"><LoadingSkeleton /></Page>}><ChangesPage onNavigate={handleNavigate} onTicketClick={navigateToTicket} /></Suspense>;
       case '/workspace': return <WorkspacePage />;
+      case '/logs': return <LogsPage />;
+      case '/duet': return <DuetPage onNavigate={handleNavigate} />;
       case '/qa-queue': return <QaQueuePage onTicketClick={navigateToTicket} />;
+      case '/pr-review': return <PrReviewPage onTicketClick={navigateToTicket} />;
       case '/settings': return <SettingsPage />;
       case '/planning': return <Suspense fallback={<Page width="full"><LoadingSkeleton /></Page>}><PlanningPage onNavigate={handleNavigate} /></Suspense>;
       case '/ticket': return selectedTicketKey ? <TicketDetailPage ticketKey={selectedTicketKey} onBack={() => handleNavigate('/dashboard')} onNavigate={handleNavigate} /> : <DashboardPage onTicketClick={navigateToTicket} />;
@@ -189,6 +196,7 @@ function App() {
     <DockModeContext.Provider value={mode}>
       <AppLayout currentPath={path === '/ticket' ? '/dashboard' : path} onNavigate={handleNavigate} unreachable={unreachable} onRetry={() => void refetch()} locked={isLocked}>
         {!isLocked && <AgentLooksLoader />}
+        {!isLocked && mode === 'workspace' && <DuetHeartbeat />}
         {!isLocked && <PageBoundary key={path}>{renderPage()}</PageBoundary>}
         <PinLockModal
           isOpen={isLocked}

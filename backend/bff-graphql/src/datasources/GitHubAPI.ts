@@ -4,6 +4,7 @@ import type { GitHubQuotaState } from '../integrations/github-budget';
 import type { PullRequestProblem } from '../integrations/attention';
 import { reviewerVote } from '../integrations/pr-signals';
 import { dockIssueError, issuesRepo, toDockIssue } from '../integrations/dock-issues';
+import { isDocsSyncPull } from '../integrations/merge-state';
 
 const PROBLEM_LABEL: Record<PullRequestProblem, string> = { CONFLICT: 'Merge conflict', PR_CHANGES_REQUESTED: 'Changes requested', PR_CHECKS_FAILING: 'Checks failing' };
 
@@ -78,11 +79,11 @@ export class GitHubAPI {
   }
 
   /** The cached pull requests of a ticket, without any GitHub call; null on a cache miss. */
-  async cachedPullRequestsForTicket(ticketKey: string): Promise<Array<{ url: string; status: string; owner: string; repo: string; number: number; title: string; headBranch: string }> | null> {
+  async cachedPullRequestsForTicket(ticketKey: string): Promise<Array<{ url: string; status: string; owner: string; repo: string; number: number; title: string; headBranch: string; headSha: string }> | null> {
     const auth = await this.getAuth();
     if (!auth.hasToken || !auth.repos) return null;
     const items = await this.githubService.cachedPRs(auth.headers.Authorization.replace('Bearer ', ''), auth.repos.split(',').map((repo: string) => repo.trim()).filter(Boolean), ticketKey);
-    return items && items.map((pr: any) => ({ url: pr.url || pr.html_url || '', status: pr.status || 'open', owner: pr.owner, repo: pr.repo, number: pr.number || pr.pullNumber, title: pr.title || '', headBranch: pr.headBranch || pr.head?.ref || '' }));
+    return items && items.map((pr: any) => ({ url: pr.url || pr.html_url || '', status: pr.status || 'open', owner: pr.owner, repo: pr.repo, number: pr.number || pr.pullNumber, title: pr.title || '', headBranch: pr.headBranch || pr.head?.ref || '', headSha: pr.headSha || '' }));
   }
 
   /** A fresh search; `complete` is false when a pull request was dropped because it could not be enriched. */
@@ -91,6 +92,13 @@ export class GitHubAPI {
     const auth = await this.getAuth();
     const complete = auth.hasToken && this.githubService.lastFetchComplete(auth.headers.Authorization.replace('Bearer ', ''), auth.repos.split(',').map((repo: string) => repo.trim()).filter(Boolean), ticketKey);
     return { prs, complete };
+  }
+
+  /** The owners of the repositories set in Settings (`owner/repo,owner/repo`). */
+  async repoOwners(): Promise<string[]> {
+    const auth = await this.getAuth();
+    const owners: string[] = String(auth.repos).split(',').filter((repo) => repo.includes('/')).map((repo) => repo.trim().split('/')[0].trim()).filter(Boolean);
+    return [...new Set(owners)];
   }
 
   /** The state of one pull request, read live; throws when there is no token or GitHub refuses. */
@@ -109,6 +117,17 @@ export class GitHubAPI {
       return await this.githubService.getPRSignals(auth.headers.Authorization.replace('Bearer ', ''), ticketKey, pullRequests);
     } catch {
       return {};
+    }
+  }
+
+  /** Cache read only for the PR Review page; a stale entry is refreshed in the background. */
+  async pullReviews(pullRequests: Array<{ url: string; owner: string; repo: string; number: number }>) {
+    try {
+      const auth = await this.getAuth();
+      if (!auth.hasToken) return { at: null, pulls: {} };
+      return await this.githubService.getPullReviews(auth.headers.Authorization.replace('Bearer ', ''), pullRequests);
+    } catch {
+      return { at: null, pulls: {} };
     }
   }
 
@@ -146,11 +165,11 @@ export class GitHubAPI {
   }
 
   /** Whether a pull request is still open, and its head commit; throws when there is no token or GitHub refuses. */
-  async pullState(owner: string, repo: string, pullNumber: number): Promise<{ open: boolean; headSha: string }> {
+  async pullState(owner: string, repo: string, pullNumber: number): Promise<{ open: boolean; headSha: string; base: string }> {
     const auth = await this.getAuth();
     if (!auth.hasToken) throw new Error('GitHub token is not configured in Settings');
     const pull = await new GitHubClient(auth.headers.Authorization.replace('Bearer ', ''), { priority: true }).getPRStatus(owner, repo, pullNumber);
-    return { open: pull?.state === 'open' && !pull?.merged_at, headSha: String(pull?.head?.sha ?? '') };
+    return { open: pull?.state === 'open' && !pull?.merged_at, headSha: String(pull?.head?.sha ?? ''), base: String(pull?.base?.ref ?? '') };
   }
 
   /** When a commit was made; null when GitHub does not say. Throws when there is no token. */
@@ -173,6 +192,25 @@ export class GitHubAPI {
     }).filter((item: { owner: string; repo: string; number: number }) => item.owner && item.repo && item.number > 0);
   }
 
+  /** The GitHub login of the token's account; throws when there is no token or GitHub does not name it. */
+  async viewerLogin(): Promise<string> {
+    const auth = await this.getAuth();
+    if (!auth.hasToken) throw new Error('GitHub token is not configured in Settings');
+    if (!this.login) this.login = String((await new GitHubClient(auth.headers.Authorization.replace('Bearer ', '')).validateCredentials())?.login ?? '');
+    if (!this.login) throw new Error('GitHub did not name the token account');
+    return this.login;
+  }
+
+  /** Links of the open docs-sync pull requests that ask the developer's review, in the configured repos; throws without a token. */
+  async docsSyncForMe(): Promise<string[]> {
+    const auth = await this.getAuth();
+    if (!auth.hasToken) throw new Error('GitHub token is not configured in Settings');
+    const repos = auth.repos.split(',').map((repo: string) => repo.trim()).filter(Boolean);
+    if (!repos.length) return [];
+    const items = await new GitHubClient(auth.headers.Authorization.replace('Bearer ', '')).searchDocsSyncForMe(repos);
+    return items.filter((item: any) => isDocsSyncPull({ title: String(item.title || '') }) && item.html_url).map((item: any) => String(item.html_url));
+  }
+
   /** The owner's standing vote on a pull request; null when none. Throws when there is no token or GitHub refuses. */
   async myVote(owner: string, repo: string, pullNumber: number): Promise<'APPROVED' | 'CHANGES_REQUESTED' | null> {
     const auth = await this.getAuth();
@@ -188,6 +226,21 @@ export class GitHubAPI {
     const auth = await this.getAuth();
     if (!auth.hasToken) throw new Error('GitHub token is not configured in Settings');
     await new GitHubClient(auth.headers.Authorization.replace('Bearer ', ''), { priority: true }).approvePullRequest(owner, repo, pullNumber);
+  }
+
+  /** Merges a pull request at `sha`; GitHub's refusal is the message. Throws when there is no token. */
+  async mergePullRequest(owner: string, repo: string, pullNumber: number, method: 'merge' | 'squash' | 'rebase', sha: string): Promise<{ merged: boolean; message: string }> {
+    const auth = await this.getAuth();
+    if (!auth.hasToken) throw new Error('GitHub token is not configured in Settings');
+    return new GitHubClient(auth.headers.Authorization.replace('Bearer ', ''), { priority: true }).mergePullRequest(owner, repo, pullNumber, method, sha);
+  }
+
+  /** When a pull request merged; null when it has not. Throws when there is no token or GitHub refuses. */
+  async mergedAt(owner: string, repo: string, pullNumber: number): Promise<Date | null> {
+    const auth = await this.getAuth();
+    if (!auth.hasToken) throw new Error('GitHub token is not configured in Settings');
+    const pull = await new GitHubClient(auth.headers.Authorization.replace('Bearer ', '')).getPRStatus(owner, repo, pullNumber);
+    return pull?.merged_at ? new Date(pull.merged_at) : null;
   }
 
   /** Marks a draft pull request ready for review; false when it was not a draft. Throws when there is no token or GitHub refuses. */

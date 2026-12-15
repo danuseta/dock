@@ -1,10 +1,12 @@
 import { useState } from 'react';
-import { useMutation } from '@apollo/client';
-import { Building2, Zap } from 'lucide-react';
+import { useMutation, useQuery } from '@apollo/client';
+import { AlertTriangle, Building2, Zap } from 'lucide-react';
 import { TEST_DISCORD_READER, VALIDATE_DISCORD } from '../../graphql/mutations';
-import { Button, Input } from '../../components/ui';
+import { GET_FORUM_TAG_STATUS } from '../../graphql/queries';
+import { Badge, Button, Checkbox, Input } from '../../components/ui';
+import { CACHED_QUERY_OPTIONS } from '../../lib/queryPolicy';
 import type { SavedSettings, SectionValues, TestResult } from '../sections';
-import { ConnectionStatus, Field, SecretInput, SettingsCard, TestResultText } from '../SettingsParts';
+import { ConnectionStatus, Field, SecretInput, SettingRow, SettingsCard, TestResultText } from '../SettingsParts';
 
 /** A value the workspace brings: shown, not edited here. */
 const Managed = ({ label, value }: { label: string; value: string }) => (
@@ -12,6 +14,43 @@ const Managed = ({ label, value }: { label: string; value: string }) => (
     <Building2 size={14} aria-hidden="true" /><span className="font-medium text-secondary-foreground">{label}</span><span className="min-w-0 truncate font-mono">{value}</span><span className="ml-auto whitespace-nowrap">set by the workspace</span>
   </p>
 );
+
+const PRIORITY_TAGS: Array<[string, string]> = [['Highest', 'urgent'], ['High', 'high'], ['Medium', 'medium'], ['Low, Lowest', 'low']];
+
+interface ForumTagStatus { name: string; nameTag: string | null; read: boolean; doneRefusedAt: string | null }
+
+const ForumTagsCard = ({ values, set }: { values: SectionValues; set: (key: string, value: string) => void }) => {
+  const { data } = useQuery<{ forumTagStatus: ForumTagStatus }>(GET_FORUM_TAG_STATUS, CACHED_QUERY_OPTIONS);
+  const status = data?.forumTagStatus;
+  const on = values.forumTagsEnabled === 'true';
+  const done = values.forumDoneTagEnabled === 'true';
+  return (
+    <SettingsCard title="Forum tags" caption="Tags DOCK puts on the forum post when it opens it. After the merge the post gets done.">
+      <label className="mb-3 flex items-start gap-3 text-sm">
+        <Checkbox checked={on} onChange={(event) => set('forumTagsEnabled', String(event.target.checked))} />
+        <span><b className="font-semibold text-foreground">Tag the forum post</b><span className="block text-xs text-muted-foreground">Reviewer count: Bug, [UAT Fix] and [HOTFIX] get -1, everything else -2. A tag the forum does not have is left out.</span></span>
+      </label>
+      <div className={on ? '' : 'opacity-50'}>
+        <SettingRow label="Your name tag" help={status?.nameTag ? 'Matched to your name, any case.' : status?.read === false ? 'The bot could not read the forum tags. Check the webhook and the bot token.' : `"${status?.name ?? ''}" is not a tag in the forum yet. Ask a server admin to add it; until then it is left out.`}>
+          {status?.nameTag ? <Badge variant="success">{status.nameTag}</Badge> : <Badge variant="warn">missing</Badge>}
+        </SettingRow>
+        <SettingRow label="Jira priority" help="The tag each Jira priority gets.">
+          <table className="w-full text-left text-xs">
+            <thead><tr className="text-muted-foreground"><th className="pb-1 font-medium">Jira priority</th><th className="pb-1 font-medium">Tag</th></tr></thead>
+            <tbody>{PRIORITY_TAGS.map(([priority, tag]) => <tr key={tag}><td className="py-0.5 text-secondary-foreground">{priority}</td><td className="py-0.5 font-mono text-foreground">{tag}</td></tr>)}</tbody>
+          </table>
+        </SettingRow>
+      </div>
+      <label className="mt-3 flex items-start gap-3 border-t border-border pt-3 text-sm">
+        <Checkbox checked={done} onChange={(event) => set('forumDoneTagEnabled', String(event.target.checked))} />
+        <span><b className="font-semibold text-foreground">Add done after the merge</b><span className="block text-xs text-muted-foreground">Needs the bot to have Manage Threads in the forum.</span></span>
+      </label>
+      {status?.doneRefusedAt && (
+        <p className="mt-2 flex items-start gap-2 text-pretty text-xs text-status-warn" role="alert"><AlertTriangle size={14} aria-hidden="true" className="mt-0.5 flex-none" />Discord refused the done tag on {new Date(status.doneRefusedAt).toLocaleString()}. Ask a server admin to give the bot Manage Threads.</p>
+      )}
+    </SettingsCard>
+  );
+};
 
 export const DiscordSection = ({ values, set, settings, test, onTested }: {
   values: SectionValues;
@@ -68,6 +107,8 @@ export const DiscordSection = ({ values, set, settings, test, onTested }: {
           <div className="flex flex-wrap items-center gap-3"><Button onClick={handleReaderTest} disabled={testingReader || !(settings.hasDiscordBotToken || settings.discordManagedToken)}><Zap size={16} aria-hidden="true" />Test saved reader</Button><TestResultText busy={testingReader} result={readerTest} /></div>
         </div>
       </SettingsCard>
+
+      <ForumTagsCard values={values} set={set} />
     </div>
   );
 };

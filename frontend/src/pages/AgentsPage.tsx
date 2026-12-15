@@ -2,7 +2,7 @@ import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery } from '@apollo/client';
 import { ArrowDown, ArrowUp, Building2, ChevronLeft, ChevronRight, ClipboardList, Clock, ExternalLink, EyeOff, FileDiff, GitPullRequest, GraduationCap, Hand, Library, MessagesSquare, Moon, Octagon, Play, Route, Square, Table2, X } from 'lucide-react';
 import { GET_AUTO_REVIEWS, GET_CHAT_BALLOONS, GET_ORCHESTRATION, GET_ORCHESTRATIONS, GET_TICKET_REVIEW_ROUNDS } from '../graphql/queries';
-import { APPROVE_REVIEW, CONFIRM_ORCHESTRATION, DISMISS_ORCHESTRATION, STOP_ALL_AGENTS } from '../graphql/mutations';
+import { ACCEPT_AUTO_REVIEW_ARGUMENT, APPROVE_REVIEW, CONFIRM_ORCHESTRATION, DISMISS_ORCHESTRATION, KEEP_AUTO_REVIEW_BLOCKER, STOP_ALL_AGENTS } from '../graphql/mutations';
 import { LoadingSkeleton } from '../components/LoadingSkeleton';
 import { EmptyState } from '../components/EmptyState';
 import { DeskScene } from '../components/empty/scenes/DeskScene';
@@ -147,6 +147,14 @@ const OfficeTab: React.FC<AgentsPageProps & { tabs: React.ReactNode; library: bo
   const [briefOpen, setBriefOpen] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [approveReview, { loading: approving }] = useMutation(APPROVE_REVIEW, { refetchQueries: ['GetOrchestrations', 'GetOrchestration'] });
+  const [keepBlocker, { loading: keeping }] = useMutation(KEEP_AUTO_REVIEW_BLOCKER, { refetchQueries: [GET_AUTO_REVIEWS], awaitRefetchQueries: true });
+  const [acceptArgument, { loading: accepting }] = useMutation(ACCEPT_AUTO_REVIEW_ARGUMENT, { refetchQueries: [GET_AUTO_REVIEWS], awaitRefetchQueries: true });
+  const decideArgued = (call: typeof keepBlocker, id: string, done: string) => {
+    call({ variables: { id } }).then(
+      () => setToast({ message: done, type: 'success' }),
+      (failure: unknown) => setToast({ message: failure instanceof Error ? failure.message : 'The choice was not saved', type: 'error' }),
+    );
+  };
   const [lgtmTarget, setLgtmTarget] = useState<AgentRun | null>(null);
   const [sampleStartedAt, setSampleStartedAt] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now() / 1000);
@@ -357,7 +365,7 @@ const OfficeTab: React.FC<AgentsPageProps & { tabs: React.ReactNode; library: bo
       {tabs}
       <PhoneTabs current={tableTab === 'archive' ? 'archive' : 'runs'} library={library} counts={{ runs: active.length, archive: archived.length }} onPick={pickPhoneTab} />
 
-      <AutoReviewList rows={autoReviews} now={now * 1000} onTicket={pickRun} onNavigate={onNavigate} className={cn('max-[760px]:order-5', tableTab === 'archive' && 'max-[760px]:hidden')} />
+      <AutoReviewList rows={autoReviews} now={now * 1000} onTicket={pickRun} onNavigate={onNavigate} busy={keeping || accepting} onKeep={(id) => decideArgued(keepBlocker, id, 'The blocker post goes out now.')} onAccept={(id) => decideArgued(acceptArgument, id, 'The review session resolves the blocker; its new message goes out after the post delay.')} className={cn('max-[760px]:order-5', tableTab === 'archive' && 'max-[760px]:hidden')} />
       {error && !data && <Card className="mb-4 border-status-conflict text-status-conflict" role="alert">Agent runs failed to load: {error.message}</Card>}
       {cronError && <Card className="mb-4 border-status-conflict text-status-conflict" role="alert">{cronError}</Card>}
       {chat && <CronSettingsDialog open={showCron} onClose={() => setShowCron(false)} />}

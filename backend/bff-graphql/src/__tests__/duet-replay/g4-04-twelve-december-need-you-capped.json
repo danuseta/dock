@@ -1,0 +1,100 @@
+{
+  "id": "g4-04-twelve-december-need-you-capped",
+  "cause": "too-many-need-you",
+  "source": "audit B4: 12 Dec, a dozen need-you cards in one day; system asks, ask ops and model says all count, a reason keeps one only up to twice the quota",
+  "reconstructed": true,
+  "kind": "escalation",
+  "input": {
+    "quota": 5,
+    "events": [
+      {
+        "kind": "system",
+        "text": "QRD-1000 needs a look",
+        "reason": null
+      },
+      {
+        "kind": "ask",
+        "text": "QRD-1001 needs a look",
+        "reason": null
+      },
+      {
+        "kind": "say",
+        "text": "QRD-1002 needs a look",
+        "reason": null
+      },
+      {
+        "kind": "ask",
+        "text": "QRD-1003 needs a look",
+        "reason": null
+      },
+      {
+        "kind": "system",
+        "text": "QRD-1004 needs a look",
+        "reason": null
+      },
+      {
+        "kind": "say",
+        "text": "QRD-1005 needs a look",
+        "reason": null
+      },
+      {
+        "kind": "ask",
+        "text": "QRD-1006 needs a look",
+        "reason": null
+      },
+      {
+        "kind": "say",
+        "text": "QRD-1007 needs a look",
+        "reason": "the deploy waits on you"
+      },
+      {
+        "kind": "ask",
+        "text": "QRD-1008 needs a look",
+        "reason": "the deploy waits on you"
+      },
+      {
+        "kind": "say",
+        "text": "QRD-1009 needs a look",
+        "reason": "the deploy waits on you"
+      },
+      {
+        "kind": "ask",
+        "text": "QRD-1010 needs a look",
+        "reason": "the deploy waits on you"
+      },
+      {
+        "kind": "say",
+        "text": "QRD-1011 needs a look",
+        "reason": "the deploy waits on you"
+      },
+      {
+        "kind": "say",
+        "text": "QRD-1012 needs a look",
+        "reason": "the deploy waits on you"
+      },
+      {
+        "kind": "system",
+        "text": "QRD-1013 needs a look",
+        "reason": null
+      }
+    ]
+  },
+  "shouldHave": {
+    "levels": [
+      "need-you",
+      "need-you",
+      "need-you",
+      "need-you",
+      "need-you",
+      "important",
+      "important",
+      "need-you",
+      "need-you",
+      "need-you",
+      "need-you",
+      "need-you",
+      "important",
+      "need-you"
+    ]
+  }
+}

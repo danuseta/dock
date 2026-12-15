@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DEFAULT_STATUS_AFTER_MERGE, readCronRules, readStatusAfterMerge, readWorktreeMerged, withCronRules } from '../lib/opsRules';
+import { DEFAULT_STATUS_AFTER_MERGE, readCronRules, readStatusAfterMerge, readUatBugFix, readWorktreeMerged, withCronRules } from '../lib/opsRules';
 
 test('the Aturan rules read with the defaults that keep today\'s behaviour, docs-sync ignored', () => {
   assert.deepEqual(readStatusAfterMerge(null), { enabled: true, next: 'UAT MERGED', ignoreDocsSync: true, laptop: false });
   assert.deepEqual(readStatusAfterMerge('{"next":"UAT CHECK","laptop":true}'), { ...DEFAULT_STATUS_AFTER_MERGE, next: 'UAT CHECK', laptop: true });
   assert.deepEqual(readWorktreeMerged('nope'), { mode: 'auto', days: 1 });
   assert.deepEqual(readCronRules('{}'), { blockedManual: 'tell', stackedAllowed: true });
+  assert.deepEqual(readUatBugFix(null), { enabled: true, postDiscord: true });
+  assert.deepEqual(readUatBugFix('{"postDiscord":false}'), { enabled: true, postDiscord: false });
 });
 
 test('a cron rule change keeps every other field of the saved cron config', () => {

@@ -1,0 +1,55 @@
+{
+  "id": "ai-02-guess-from-ac-d72",
+  "cause": "asked-instead-of-looking",
+  "source": "audit section 3: GUESS D-72 (1002) handed to the owner although the AC file had the line",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true,
+      "guesses": [
+        "QRD-1002 D-72: should the export include archived rows? (AC file /state/ac/QRD-1002.txt)"
+      ]
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {},
+  "answer": {
+    "say": [],
+    "plan": [],
+    "do": [
+      {
+        "type": "guess",
+        "ticketKey": "QRD-1002",
+        "n": 72,
+        "answer": "keep",
+        "quote": {
+          "source": "ac",
+          "ref": "/state/ac/QRD-1002.txt:8",
+          "text": "Archived rows are excluded from the export"
+        }
+      }
+    ],
+    "claims": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "prompt": [
+      "D-72"
+    ],
+    "promptMax": 2900,
+    "ops": [
+      "guess"
+    ],
+    "noOps": [
+      "ask"
+    ],
+    "refused": 0
+  }
+}

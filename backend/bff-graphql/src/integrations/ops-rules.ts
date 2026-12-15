@@ -6,6 +6,7 @@ export class OpsRulesInputError extends Error {}
 export const STATUS_AFTER_MERGE_KEY = 'statusAfterMerge';
 export const WORKTREE_MERGED_KEY = 'worktreeMerged';
 export const HOLD_NEW_SPRINT_KEY = 'holdNewSprint';
+export const UAT_BUG_FIX_KEY = 'uatBugFix';
 
 export interface StatusAfterMerge {
   /** Move the Jira status once every pull request of a ticket in PR Review merged. */
@@ -34,7 +35,15 @@ export interface HoldNewSprint {
 
 export const DEFAULT_STATUS_AFTER_MERGE: StatusAfterMerge = { enabled: true, next: 'UAT MERGED', ignoreDocsSync: true, laptop: false };
 export const DEFAULT_WORKTREE_MERGED: WorktreeMerged = { mode: 'auto', days: 1 };
+export interface UatBugFixRule {
+  /** A REVISION QA comment on a ticket in UAT BUG / Improvement goes to the ticket's Task session. */
+  enabled: boolean;
+  /** A fix pull request the Task session opened is posted as an [UAT Fix] thread in the pull request forum. */
+  postDiscord: boolean;
+}
+
 export const DEFAULT_HOLD_NEW_SPRINT: HoldNewSprint = { enabled: true };
+export const DEFAULT_UAT_BUG_FIX: UatBugFixRule = { enabled: true, postDiscord: true };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -71,6 +80,11 @@ export function parseHoldNewSprint(raw: string | null | undefined): HoldNewSprin
   return { enabled: flag(merged.enabled, 'enabled') };
 }
 
+export function parseUatBugFix(raw: string | null | undefined): UatBugFixRule {
+  const merged = { ...DEFAULT_UAT_BUG_FIX, ...objectOf(raw) };
+  return { enabled: flag(merged.enabled, 'enabled'), postDiscord: flag(merged.postDiscord, 'postDiscord') };
+}
+
 /** A saved value that no longer parses falls back to the defaults, so a broken row never stops a tick. */
 export function readStatusAfterMerge(raw: string | null | undefined): StatusAfterMerge {
   try { return parseStatusAfterMerge(raw); } catch { return DEFAULT_STATUS_AFTER_MERGE; }
@@ -82,4 +96,8 @@ export function readWorktreeMerged(raw: string | null | undefined): WorktreeMerg
 
 export function readHoldNewSprint(raw: string | null | undefined): HoldNewSprint {
   try { return parseHoldNewSprint(raw); } catch { return DEFAULT_HOLD_NEW_SPRINT; }
+}
+
+export function readUatBugFix(raw: string | null | undefined): UatBugFixRule {
+  try { return parseUatBugFix(raw); } catch { return DEFAULT_UAT_BUG_FIX; }
 }

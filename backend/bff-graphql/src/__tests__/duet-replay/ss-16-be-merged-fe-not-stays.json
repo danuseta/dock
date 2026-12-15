@@ -1,0 +1,76 @@
+{
+  "id": "ss-16-be-merged-fe-not-stays",
+  "cause": "skipped-step",
+  "source": "control: a clause scoped claim: BE is merged, FE is not, and both are said so",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {
+    "dock_pr": [
+      {
+        "url": "https://github.com/org/be-repo/pull/41",
+        "number": 41,
+        "side": "be",
+        "state": "merged",
+        "ci": "passing",
+        "approvals": "2/2",
+        "approved": false,
+        "mergeable": true
+      },
+      {
+        "url": "https://github.com/org/fe-repo/pull/42",
+        "number": 42,
+        "side": "fe",
+        "state": "open",
+        "ci": "passing",
+        "approvals": "1/2",
+        "approved": false,
+        "mergeable": true
+      }
+    ]
+  },
+  "answer": {
+    "say": [
+      {
+        "text": "BE sudah merge, FE belum. **Perlu lo:** -",
+        "level": "info"
+      }
+    ],
+    "claims": [
+      {
+        "text": "BE sudah merge, FE belum",
+        "evidence": {
+          "tool": "dock_pr",
+          "ref": "QRD-1001"
+        }
+      }
+    ],
+    "do": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "claims": {
+      "ok": 1,
+      "corrected": 0,
+      "unconfirmed": 0
+    },
+    "say": [
+      "BE sudah merge, FE belum"
+    ],
+    "notSay": [
+      "~~"
+    ],
+    "refused": 0
+  }
+}

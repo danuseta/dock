@@ -1,0 +1,66 @@
+{
+  "id": "ss-17-ci-not-green-stays",
+  "cause": "skipped-step",
+  "source": "control: CI is failing and the answer says CI is not green yet",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {
+    "dock_pr": [
+      {
+        "url": "https://github.com/org/be-repo/pull/41",
+        "number": 41,
+        "side": "be",
+        "state": "open",
+        "ci": "failing",
+        "approvals": "1/2",
+        "approved": false,
+        "mergeable": true
+      }
+    ]
+  },
+  "answer": {
+    "say": [
+      {
+        "text": "CI belum hijau. **Perlu lo:** -",
+        "level": "info"
+      }
+    ],
+    "claims": [
+      {
+        "text": "CI belum hijau",
+        "evidence": {
+          "tool": "dock_pr",
+          "ref": "QRD-1001"
+        }
+      }
+    ],
+    "do": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "claims": {
+      "ok": 0,
+      "corrected": 0,
+      "unconfirmed": 0
+    },
+    "say": [
+      "CI belum hijau"
+    ],
+    "notSay": [
+      "~~"
+    ],
+    "refused": 0
+  }
+}

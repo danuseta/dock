@@ -155,6 +155,45 @@ export function parseProgress(text: string, alive: (pid: number) => boolean): Qa
   };
 }
 
+export interface ProcReader {
+  cmdline(pid: number): string | null;
+  startMs(pid: number): number | null;
+}
+
+const CLK_TCK = 100;
+const START_TOLERANCE_MS = 5000;
+
+export function procReaderFrom(read: (file: string) => string | null): ProcReader {
+  return {
+    cmdline: (pid) => read(`/proc/${pid}/cmdline`)?.replace(/\0/g, ' ') ?? null,
+    startMs: (pid) => {
+      const stat = read(`/proc/${pid}/stat`);
+      const btime = Number(/^btime (\d+)$/m.exec(read('/proc/stat') ?? '')?.[1]);
+      const ticks = Number(stat?.slice(stat.lastIndexOf(')') + 2).split(' ')[19]);
+      return Number.isFinite(btime) && Number.isFinite(ticks) ? btime * 1000 + (ticks / CLK_TCK) * 1000 : null;
+    },
+  };
+}
+
+export function runnerPid(text: string | null, key: string, proc?: ProcReader, since?: Date): number | null {
+  if (text === null) return null;
+  try {
+    const raw = record(JSON.parse(text));
+    const pid = num(raw.pid);
+    if (raw.key !== key || raw.state !== 'running' || pid === null || !Number.isInteger(pid) || pid <= 1) return null;
+    const started = Date.parse(str(raw.startedAt) ?? '');
+    if (since && !(started >= since.getTime())) return null;
+    if (!proc) return pid;
+    const cmd = proc.cmdline(pid);
+    if (cmd === null || !cmd.includes('qa-local') || !cmd.toLowerCase().includes(key.toLowerCase())) return null;
+    const born = proc.startMs(pid);
+    if (born === null || (Number.isFinite(started) && born > started + START_TOLERANCE_MS)) return null;
+    return pid;
+  } catch {
+    return null;
+  }
+}
+
 /** A run from before `progress.json` existed, read from its `results.json`. */
 export function parseResults(text: string): QaRun | null {
   let raw: Record<string, unknown>;
@@ -204,6 +243,32 @@ export function parseResults(text: string): QaRun | null {
 /** The note qonflo-qa-local gives a TC that ac.json declares but no spec carries. */
 export const NO_SPEC = /no Playwright test carries this id/;
 
+export interface QaTestedHeads { be: string | null; fe: string | null }
+const SHA = /^[0-9a-f]{7,40}$/i;
+
+/** The BE and FE commits a run tested: `stack.<side>.commit` in results.json, else the "Stack:" line of summary.md. */
+export function parseTestedHeads(results: string | null, summary: string | null): QaTestedHeads {
+  const heads: QaTestedHeads = { be: null, fe: null };
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(results ?? 'null');
+  } catch {
+    parsed = null;
+  }
+  const stack = record(record(parsed).stack);
+  for (const side of ['be', 'fe'] as const) {
+    const commit = str(record(stack[side]).commit);
+    if (commit && SHA.test(commit)) heads[side] = commit;
+  }
+  const line = /^- Stack: (.*)$/m.exec(summary ?? '')?.[1] ?? '';
+  for (const part of line.split('; ')) {
+    const match = /^(be|fe) .*?@([0-9a-f]{7,40})(?:\s|\.?$)/i.exec(part);
+    const side = match?.[1].toLowerCase() as keyof QaTestedHeads | undefined;
+    if (match && side && !heads[side]) heads[side] = match[2];
+  }
+  return heads;
+}
+
 /** The newest run folder name, or null. Run folders are UTC stamps, so the newest sorts last. */
 export function newestRun(names: string[]): string | null {
   const runs = names.filter((name) => RUN_ID.test(name)).sort();
@@ -229,17 +294,21 @@ function priorLines(key: string, prior: QaTrigger['fixResult'] | null): string[]
   ];
 }
 
+const sandboxEnv = (sandbox: number | null, autoHeal = true) => `${sandbox ? `QA_SANDBOX_SLOT=${sandbox} ` : ''}${autoHeal ? '' : 'QA_AUTO_HEAL=0 '}`;
+
 /** The prompt of a QA session: the agent step that writes the tests, then the command, all inside the rules of `~/qa-local`. */
-export const qaPrompt = (key: string, prs: string[], lessons: string | null = null, rerun = false, prior: QaTrigger['fixResult'] | null = null) => [
+export const qaPrompt = (key: string, prs: string[], lessons: string | null = null, rerun = false, prior: QaTrigger['fixResult'] | null = null, sandbox: number | null = null, autoHeal = true) => [
   `QA lokal ${key}${prs.length ? ` setelah PR ${prs.join(' ')}` : ''}${rerun ? ' (Run again dari owner)' : ''}.`,
   ...lessonsLines(lessons),
   ...priorLines(key, prior),
+  '0. Sebelum run: di worktree BE dan FE yang dites jalankan git fetch origin develop, cek git merge-base --is-ancestor origin/develop HEAD, dan catat git rev-parse HEAD keduanya. Laporkan baris persis: QA-HEADS be=<sha> fe=<sha> develop-be=<ya|tidak> develop-fe=<ya|tidak>.',
   `1. Kalau ~/qa-local/tests/${key}/ belum ada atau ac.json-nya lebih tua dari tiket, jalankan "Agent step" v2 di ~/.claude/kit/qa-local/README.md: baca tiket lewat Atlassian MCP (hanya baca), tulis ac.json, TC.md dan *.spec.ts di folder itu saja.`,
   `1b. Test yang sudah ada mungkin ditulis untuk UI lama (develop bisa memindah halaman atau mengganti tombol). Bandingkan head worktree FE dan BE sekarang (git -C <worktree> rev-parse HEAD) dengan ~/qa-local/tests/${key}/written.json. ${rerun ? 'Karena ini Run again, cek setup selalu dijalankan.' : 'Kalau file itu tidak ada atau head-nya berbeda, cek setup dijalankan.'} Cek setup: naikkan stack, jalankan satu TC saja; kalau gagal sebelum assertion bagian Then (navigasi, tombol, form persiapan), lihat UI di head ini lalu perbarui helper dan langkah persiapan di spec dan cara_membuat di plan/plan.json, tanpa mengubah assertion Then, sampai TC itu lewat persiapan. Setelah itu tulis written.json berisi {"fe": "<sha>", "be": "<sha>", "at": "<waktu ISO>"}.`,
-  `2. Jalankan: qonflo-qa-local ${key} (worktree wt-<nomor>-be dan -fe dipilih otomatis; pakai --be dan --fe kalau ada lebih dari satu).`,
-  `2b. Run ini lama dan ikut mati kalau giliranmu selesai. Jalankan terlepas dari sesi: setsid nohup qonflo-qa-local ${key} ... > /tmp/qa-${key}.log 2>&1 &, lalu tunggu di foreground: ulangi Bash (timeout paling lama 600000 ms) yang membaca state di progress.json run terbaru (~/qa-local/runs/${key}/) sampai bukan running. Jangan memakai run_in_background atau Monitor lalu mengakhiri giliran sebelum run selesai.`,
+  `2. Jalankan: ${sandboxEnv(sandbox, autoHeal)}qonflo-qa-local ${key} (worktree wt-<nomor>-be dan -fe dipilih otomatis; pakai --be dan --fe kalau ada lebih dari satu).`,
+  `2b. Run ini lama dan ikut mati kalau giliranmu selesai. Jalankan terlepas dari sesi: ${sandboxEnv(sandbox, autoHeal)}setsid nohup qonflo-qa-local ${key} ... > /tmp/qa-${key}.log 2>&1 &, lalu tunggu di foreground: ulangi Bash (timeout paling lama 600000 ms) yang membaca state di progress.json run terbaru (~/qa-local/runs/${key}/) sampai bukan running. Jangan memakai run_in_background atau Monitor lalu mengakhiri giliran sebelum run selesai.`,
   `2c. Catat waktu sebelum menjalankan perintah, lalu pastikan folder run yang kamu baca dibuat setelah waktu itu; folder yang lebih tua adalah run lama, jangan laporkan hasilnya. Kalau perintah keluar dengan exit 5 (log /tmp/qa-${key}.log berisi "runs are active", "already active" atau "same worktree"), run tidak dimulai: tunggu 60 detik lalu jalankan lagi, sampai run benar-benar mulai.`,
-  `2d. Run percobaan saat spec masih ditulis (smoke, sebagian TC) wajib memakai qonflo-qa-local ${key} --smoke; hasilnya tidak dihitung sebagai verdict. Run tanpa --smoke hanya setelah semua TC di ac.json punya spec.`,
+  `2d. Run percobaan saat spec masih ditulis (smoke, sebagian TC) wajib memakai ${sandboxEnv(sandbox, autoHeal)}qonflo-qa-local ${key} --smoke; hasilnya tidak dihitung sebagai verdict. Run tanpa --smoke hanya setelah semua TC di ac.json punya spec.`,
+  '2e. Kalau runner keluar dengan "Preflight refused", laporkan alasannya lalu berhenti; jangan stash, commit, rebase atau menyentuh worktree dengan cara apa pun.',
   '3. Setelah run, hapus data tes buatan spec dari MongoDB lokal (hanya dokumen yang dibuat run ini).',
   '4. Laporkan per TC: id, AC, PASS/FAIL/BLOCKED, path video, path summary.md, dan prediksi verdict beserta aturan judge.md yang dipakai.',
   `5. Jalankan: node ~/.claude/kit/deploy-gate.cjs ${key} dan laporkan hasilnya. Tiket baru boleh dipindah ke UAT CHECK setelah QA lokal lolos DAN deploy-gate menjawab ready (semua PR yang merge sudah ter-deploy ke UAT).`,
@@ -280,7 +349,19 @@ export interface QaAutoDeps {
   qaBusy?(exceptKey: string | null): Promise<boolean>;
   /** The tickets whose QA waits for the session slot, oldest trigger first. */
   queuedKeys?(): Promise<string[]>;
+  /** The QA sandbox the ticket's run uses (QA_SANDBOX_SLOT); null leaves the command as it was. */
+  sandbox?(key: string): Promise<number | null>;
+  autoHeal?(): Promise<boolean>;
+  /**
+   * Hands the QA start to the Conductor's qa job while Duet is on: true when queued, false when it refused a duplicate,
+   * null when it does not take it (Duet off) and the session opens here. The qa job starts it again with `direct`.
+   */
+  viaConductor?(key: string, run: QaStartInput): Promise<boolean | null>;
+  /** Whether a REVISION run's failed test cases may go to the Task session as a fix order; left out, they always may. With Duet on, Duet triages first. */
+  fixAllowed?(key: string, runId: string | null): boolean | Promise<boolean>;
 }
+
+export interface QaStartInput { prs: string[]; round: number; rerun: boolean; prior: QaTrigger['fixResult'] | null; resumed: boolean }
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 
@@ -338,6 +419,14 @@ export class QaAuto {
 
   constructor(private readonly deps: QaAutoDeps) {}
 
+  private sandboxOf(key: string): Promise<number | null> {
+    return this.deps.sandbox ? this.deps.sandbox(key).catch(() => null) : Promise.resolve(null);
+  }
+
+  private healOf(): Promise<boolean> {
+    return this.deps.autoHeal ? this.deps.autoHeal().catch(() => true) : Promise.resolve(true);
+  }
+
   private lessonsOf(key: string): Promise<string | null> {
     return this.deps.lessonsFile ? this.deps.lessonsFile(key).catch(() => null) : Promise.resolve(null);
   }
@@ -390,14 +479,15 @@ export class QaAuto {
 
   /** Sends the failed test cases of a finished REVISION run to the Task session, once per run and while fix rounds are left. */
   async revision(key: string): Promise<boolean> {
-    return (await this.sendFix(key)) === null;
+    return (await this.sendFix(key, false, true)) === null;
   }
 
   /**
    * The fix message of the newest REVISION run, to the ticket's Task session; null when it went out, else why not. `force`
-   * is the owner's confirmation to send one past the fix-round limit.
+   * is the owner's confirmation to send one past the fix-round limit. Only an automatic send (`auto`) waits for fixAllowed;
+   * the owner's own Send fix is a human decision.
    */
-  async sendFix(key: string, force = false): Promise<string | null> {
+  async sendFix(key: string, force = false, auto = false): Promise<string | null> {
     if (!isTicketKey(key)) return 'Not a ticket key';
     if (!this.deps.available()) return 'qonflo-qa-local is not installed on this DOCK';
     if (this.sending.has(key) || this.opening.has(key)) return 'A QA message for this ticket is already going out';
@@ -410,6 +500,7 @@ export class QaAuto {
     // A run made before the trigger belongs to an earlier set of pull requests.
     if (Date.parse(run.startedAt ?? '') < Date.parse(last.at)) return 'The newest run is older than the current pull requests';
     if (last.round >= MAX_FIX_ROUNDS && !force) return `The ${MAX_FIX_ROUNDS} fix rounds are used; confirm to send one more`;
+    if (auto && this.deps.fixAllowed && !(await this.deps.fixAllowed(key, run.runId))) return 'Duet has not triaged this REVISION as a code bug yet';
     this.sending.add(key);
     try {
       const heads: Record<string, string> = {};
@@ -447,11 +538,11 @@ export class QaAuto {
   }
 
   /** QA from the start in a new QA session on the pull requests known now; the fix rounds already used stay counted. */
-  async runAgain(key: string, prs: string[]): Promise<string | null> {
+  async runAgain(key: string, prs: string[], direct = false): Promise<string | null> {
     if (!isTicketKey(key)) return 'Not a ticket key';
     if (this.deps.latest(key)?.state === 'running') return 'A QA run is still going for this ticket';
     const last = readTrigger(await this.deps.last(key));
-    const started = await this.start(key, prs.length ? prs : last?.prs ?? [], last?.round ?? 0, true, last?.fixResult ?? null);
+    const started = await this.start(key, prs.length ? prs : last?.prs ?? [], last?.round ?? 0, true, last?.fixResult ?? null, false, direct);
     if (started) return null;
     return readTrigger(await this.deps.last(key))?.error ?? 'A QA session for this ticket is already starting';
   }
@@ -482,11 +573,20 @@ export class QaAuto {
       if (!last?.queued) continue;
       const { queued, ...rest } = last;
       if (this.opening.has(key)) return false;
+      if (this.deps.viaConductor) {
+        const routed = await this.deps.viaConductor(key, { prs: rest.prs, round: rest.round, rerun: queued.rerun, prior: queued.prior, resumed: rest.resumed === true });
+        if (routed === false) continue;
+        if (routed === true) {
+          const after = readTrigger(await this.deps.last(key));
+          if (!after || (after.queued && after.at === last.at)) await this.deps.save(key, rest);
+          return true;
+        }
+      }
       this.opening.add(key);
       try {
         const at = this.deps.now().toISOString();
         try {
-          const sessionId = await this.deps.open(key, qaPrompt(key, rest.prs, await this.lessonsOf(key), queued.rerun, queued.prior));
+          const sessionId = await this.deps.open(key, qaPrompt(key, rest.prs, await this.lessonsOf(key), queued.rerun, queued.prior, await this.sandboxOf(key), await this.healOf()));
           await this.deps.save(key, { ...rest, at, sessionId, error: null });
         } catch (error) {
           await this.deps.save(key, { ...rest, at, sessionId: null, error: error instanceof Error ? error.message.slice(0, 300) : 'the session did not start' });
@@ -511,7 +611,11 @@ export class QaAuto {
   }
 
   /** A QA session for a ticket now, from the panel's button; the pull requests it records are the ones known now. */
-  async start(key: string, prs: string[], round = 0, rerun = false, prior: QaTrigger['fixResult'] | null = null, resumed = false): Promise<boolean> {
+  async start(key: string, prs: string[], round = 0, rerun = false, prior: QaTrigger['fixResult'] | null = null, resumed = false, direct = false): Promise<boolean> {
+    if (!direct && this.deps.viaConductor) {
+      const routed = await this.deps.viaConductor(key, { prs, round, rerun, prior, resumed });
+      if (routed !== null) return routed;
+    }
     if (this.opening.has(key)) return false;
     this.opening.add(key);
     try {
@@ -522,7 +626,7 @@ export class QaAuto {
         return true;
       }
       try {
-        const sessionId = await this.deps.open(key, qaPrompt(key, prs, await this.lessonsOf(key), rerun, prior));
+        const sessionId = await this.deps.open(key, qaPrompt(key, prs, await this.lessonsOf(key), rerun, prior, await this.sandboxOf(key), await this.healOf()));
         await this.deps.save(key, { ...fresh, sessionId, error: null });
         return true;
       } catch (error) {

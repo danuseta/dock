@@ -236,6 +236,10 @@ export const typeDefs = gql`
     prTagTemplate: String!
     "The Discord role the reviewer tag pings."
     prTagRole: String!
+    "Whether DOCK puts the reviewer count, priority and name tags on the forum post it opens."
+    forumTagsEnabled: Boolean!
+    "Whether DOCK adds the done tag to the forum post after it merges the pull request."
+    forumDoneTagEnabled: Boolean!
     hasDiscordBotToken: Boolean!
     "True when the bot token comes from the workspace template, not from these settings."
     discordManagedToken: Boolean!
@@ -268,14 +272,18 @@ export const typeDefs = gql`
     reviewFindingsToTask: Boolean!
     "Post the DOCK-FIX reply to the thread after a round is fixed or every finding was not valid."
     reviewFindingsAutoReply: Boolean!
-    "skill or template: how the review post is written."
+    "skill, template or personality: how the review post is written."
     reviewPostFormat: String!
     reviewPostSkill: String!
     reviewPostTemplate: String!
-    "builtin, skill or template: how the reply after a fix is written."
+    "builtin, skill, template or personality: how the reply after a fix is written."
     reviewReplyFormat: String!
     reviewReplySkill: String!
     reviewReplyTemplate: String!
+    reviewPostPersonality: String!
+    reviewReplyPersonality: String!
+    "JSON list of the guild personalities, name and description; only the Guild Master changes it."
+    reviewPersonalities: String!
     "Small fixes go through sous-light-runner instead of the full pipeline."
     lightRunnerOn: Boolean!
     lightForFindings: Boolean!
@@ -292,6 +300,8 @@ export const typeDefs = gql`
     lightBlastLoops: Int!
     "push (to the pull request branch) or draft (a draft pull request)."
     lightPublish: String!
+    "A merge conflict with the base branch goes to the light runner."
+    lightForConflicts: Boolean!
     hasGoogleClientSecret: Boolean!
     googleCalendarConnected: Boolean!
     googleCalendarError: String
@@ -494,6 +504,39 @@ export const typeDefs = gql`
     error: String
     channels: [DiscordChannel!]!
     rows: [DiscordThread!]!
+  }
+
+  """One pull request thread on the PR Review page, in one plain sentence."""
+  type PrReviewRow {
+    id: ID!
+    ticket: String
+    title: String!
+    author: String
+    initials: String!
+    sentence: String!
+    waitingSince: String!
+    """Waiting more than a day."""
+    overdue: Boolean!
+    """Distinct GitHub reviewers who approved every open pull request of the thread."""
+    approvals: Int!
+    """The -1 or -2 the thread asked; one for a [UAT Fix], [HOTFIX] or Bug, else two."""
+    required: Int!
+    link: String!
+    """Open PR or Thread."""
+    linkLabel: String!
+  }
+
+  """The #pull-request threads with the GitHub reviews DOCK keeps, each section longest wait first."""
+  type PrReview {
+    configured: Boolean!
+    syncedAt: String
+    """When the GitHub reviews were read; null before the first read."""
+    githubAt: String
+    githubLogin: String
+    error: String
+    waitingOnYou: [PrReviewRow!]!
+    yoursWaiting: [PrReviewRow!]!
+    yoursComments: [PrReviewRow!]!
   }
 
   type ValidationResult {
@@ -1096,6 +1139,39 @@ export const typeDefs = gql`
   type TicketReadinessFacts {
     tickets: [TicketReadinessTicket!]!
     statuses: [TicketStatus!]!
+  }
+
+  type TicketGradeItem {
+    """title, story, ac, ux or reference."""
+    id: String!
+    ok: Boolean!
+    text: String!
+  }
+
+  type TicketGradeLine {
+    n: Int!
+    text: String!
+    fits: Boolean!
+    reason: String
+  }
+
+  type TicketGradeRelevance {
+    """False when Claude could not be asked: the AC lines were not checked and nothing is held for them."""
+    checked: Boolean!
+    lines: [TicketGradeLine!]!
+  }
+
+  type TicketGrade {
+    key: String!
+    """Ready, else Needs fixes."""
+    ready: Boolean!
+    items: [TicketGradeItem!]!
+    relevance: TicketGradeRelevance!
+    gradedAt: String!
+    """The owner lifted the cron hold for this ticket."""
+    startAnyway: Boolean!
+    """The cron does not start the ticket: Needs fixes without Start anyway."""
+    held: Boolean!
   }
 
   """The outcome of Publish for one ticket: updated, refused or failed."""
@@ -1755,6 +1831,21 @@ export const typeDefs = gql`
     hasHooks: Boolean!
     dispatchable: Boolean!
     locked: LibraryAgentLock!
+    kind: String
+  }
+
+  "One line of the Logs page, from what DOCK already records: the ledger and the session stream."
+  type TicketLogEntry {
+    at: String!
+    stage: String!
+    text: String!
+    source: String!
+  }
+
+  type TicketLog {
+    key: String!
+    stage: String!
+    entries: [TicketLogEntry!]!
   }
 
   type GuildMasterProposal {
@@ -2045,6 +2136,8 @@ export const typeDefs = gql`
     worktreeMerged: String!
     "{ enabled }: the cron takes no ticket of a new sprint until the owner starts its work."
     holdNewSprint: String!
+    "{ enabled, postDiscord }: a REVISION QA comment in UAT BUG / Improvement goes to the Task session, and its fix PR to Discord."
+    uatBugFix: String!
   }
 
   "A ticket in the Start sprint work preview. orderSource is owner, jira or null (the ticket number decides)."
@@ -2145,6 +2238,690 @@ export const typeDefs = gql`
     tickets: [ResourceGroup!]!
     base: ResourceGroup!
     leftovers: [ResourceLeftover!]!
+    conductor: Conductor
+  }
+
+  type ConductorSlot {
+    name: String!
+    holder: String
+    sessionId: String
+    ticketKey: String
+    state: String!
+  }
+
+  type Conductor {
+    holding: Boolean!
+    reason: String!
+    slots: [ConductorSlot!]!
+    queue: Int!
+    limits: String!
+    gates: String
+  }
+
+  type ConductorLimits {
+    heavy: Int!
+    qaSandboxes: Int!
+    maxLoad: Float!
+    minFreeRamGb: Float!
+    askBeforeMerge: Boolean!
+    mergeMethod: String!
+    totalSlots: Int!
+    workspaceOffHour: Int!
+    qaMaxMinutes: Int!
+  }
+
+  input ConductorLimitsInput {
+    heavy: Int!
+    qaSandboxes: Int!
+    maxLoad: Float!
+    minFreeRamGb: Float!
+    askBeforeMerge: Boolean!
+    mergeMethod: String
+    totalSlots: Int
+    workspaceOffHour: Int
+    qaMaxMinutes: Int
+  }
+
+  type ConductorJob {
+    id: ID!
+    kind: String!
+    ticketKey: String
+    state: String!
+    slot: String
+    holdReason: String
+    sessionId: String
+    attempts: Int!
+    result: String
+    createdAt: String!
+    startedAt: String
+    finishedAt: String
+  }
+
+  type ConductorStatus {
+    conductor: Conductor!
+    limits: ConductorLimits!
+    load1: Float
+    freeRamGb: Float
+    mongoUp: Boolean
+    redisUp: Boolean
+    jobs: [ConductorJob!]!
+  }
+
+  type DuetPlanItem {
+    id: ID!
+    date: String!
+    position: Int!
+    kind: String!
+    ticketKey: String
+    title: String!
+    why: String!
+    after: String
+    weight: String!
+    state: String!
+    locked: Boolean!
+    session: String
+    sessionId: String
+    gate: String
+    mergeOrder: Int
+    mergeText: String
+    updatedBy: String!
+    updatedAt: String!
+  }
+
+  type DuetPlan {
+    date: String!
+    items: [DuetPlanItem!]!
+    workable: Int!
+    held: [String!]!
+    changes: [String!]!
+    updatedAt: String
+  }
+
+  type DuetMessageAction {
+    id: String!
+    label: String!
+    primary: Boolean!
+    href: String
+    done: String
+  }
+
+  "A plain-text table under a Duet message: 2 to 5 columns, at most 20 rows."
+  type DuetTable {
+    columns: [String!]!
+    rows: [[String!]!]!
+  }
+
+  type DuetMessageQuote {
+    id: ID!
+    role: String!
+    text: String!
+    at: String!
+  }
+
+  type DuetMessage {
+    id: ID!
+    role: String!
+    level: String!
+    text: String!
+    at: String!
+    actions: [DuetMessageAction!]!
+    resolved: String
+    unseen: Boolean!
+    table: DuetTable
+    replyTo: DuetMessageQuote
+  }
+
+  type DuetHealth {
+    ok: Boolean!
+    problems: [String!]!
+  }
+
+  "One sprint ticket of the developer: bucket is done (UAT CHECK or later), running, todo or waiting."
+  type DuetProgressTicket {
+    key: String!
+    title: String!
+    status: String
+    bucket: String!
+    next: String!
+    waitsOn: [String!]!
+  }
+
+  type DuetScoreLead {
+    state: String!
+    hours: Float!
+    count: Int!
+  }
+
+  type DuetScoreDay {
+    date: String!
+    "Worst Judge grade of the day's judged sessions."
+    judgeGrade: String
+    needYou: Int!
+    claimsCorrected: Int
+    laptopInterventions: Int
+    "Busy QA minutes over the work window 08:00-22:45 WIB, 0 to 1."
+    qaUtilisation: Float!
+    leadTimes: [DuetScoreLead!]!
+    quotaUsed: Int
+  }
+
+  type DuetQaActive {
+    key: String!
+    runId: String!
+    done: Int!
+    total: Int!
+    startedAt: String
+  }
+
+  type DuetQaQueued {
+    jobId: String!
+    key: String!
+    state: String!
+    position: Int!
+    first: Boolean!
+    holdReason: String
+  }
+
+  type DuetQaCheck {
+    id: String!
+    state: String!
+    detail: String!
+  }
+
+  type DuetQaPreflight {
+    key: String!
+    runId: String!
+    ok: Boolean!
+    at: String
+    checks: [DuetQaCheck!]!
+  }
+
+  type DuetQaHeal {
+    key: String!
+    tc: String!
+    service: String!
+    at: String
+    ok: Boolean!
+  }
+
+  type DuetQaQuarantine {
+    key: String!
+    tcs: [String!]!
+  }
+
+  type DuetQaControl {
+    active: DuetQaActive
+    queue: [DuetQaQueued!]!
+    preflight: DuetQaPreflight
+    heals: [DuetQaHeal!]!
+    quarantined: [DuetQaQuarantine!]!
+    flakyQuarantine: Boolean!
+  }
+
+  type DuetQaResult {
+    ok: Boolean!
+    reason: String!
+  }
+
+  type DuetPolicy {
+    id: ID!
+    scope: String!
+    text: String!
+    priority: Int!
+    expiresAt: String
+    source: String!
+    enabled: Boolean!
+    seeded: Boolean!
+    informational: Boolean!
+  }
+
+  input DuetPolicyInput {
+    text: String!
+    scope: String
+    priority: Int
+    expiresAt: String
+  }
+
+  type DuetDigestItem {
+    id: ID!
+    at: String!
+    text: String!
+    ticketKey: String
+  }
+
+  type DuetDigestBucket {
+    from: String!
+    to: String!
+    items: [DuetDigestItem!]!
+  }
+
+  type DuetOverridePreview {
+    headSha: String!
+    title: String!
+  }
+
+  type DuetOverrideResult {
+    ok: Boolean!
+    reason: String!
+  }
+
+  type DuetPipelineDeploy {
+    deployed: Boolean!
+    sha: String
+    summary: String!
+  }
+
+  type DuetPipelineTicket {
+    key: String!
+    title: String
+    state: String!
+    since: String!
+    reason: String!
+    deploy: DuetPipelineDeploy
+  }
+
+  type DuetCapacitySlot {
+    key: String!
+    startAt: String!
+    endAt: String!
+    running: Boolean!
+  }
+
+  type DuetCapacityRow {
+    key: String!
+    state: String!
+    etaAt: String
+    minutes: Int
+    position: Int
+    warnings: [String!]!
+  }
+
+  type DuetCapacity {
+    enabled: Boolean!
+    offAt: String!
+    now: String!
+    slots: [DuetCapacitySlot!]!
+    rows: [DuetCapacityRow!]!
+  }
+
+  type DuetRiskStatus {
+    status: String!
+    count: Int!
+  }
+
+  type DuetRiskTicket {
+    key: String!
+    level: String!
+    reasons: [String!]!
+  }
+
+  type DuetRisk {
+    enabled: Boolean!
+    total: Int!
+    done: Int!
+    byStatus: [DuetRiskStatus!]!
+    atRisk: [DuetRiskTicket!]!
+  }
+
+  type DuetDraft {
+    id: ID!
+    kind: String!
+    ticketKey: String!
+    channel: String!
+    text: String!
+    evidence: String
+    context: String!
+    at: String!
+    state: String!
+    result: String
+  }
+
+  type DuetDossierTriage {
+    cause: String!
+    evidence: String!
+    at: String!
+  }
+
+  type DuetDossierDecision {
+    text: String!
+    at: String!
+  }
+
+  type DuetDossierAttempt {
+    what: String!
+    at: String!
+    result: String!
+  }
+
+  type DuetDossier {
+    ticketKey: String!
+    triage: DuetDossierTriage
+    decisions: [DuetDossierDecision!]!
+    attempts: [DuetDossierAttempt!]!
+    qaRunId: String
+    qaVerdict: String
+    testedHeadBe: String
+    testedHeadFe: String
+  }
+
+  type DuetClaim {
+    id: ID!
+    ticketKey: String
+    text: String!
+    evidenceRef: String
+    verified: Boolean!
+    critic: String
+    at: String!
+  }
+
+  type DuetRetroWeek {
+    from: String!
+    to: String!
+    needYou: Int!
+    claimsCorrected: Int!
+    ownerMessages: Int!
+    qaUtilisation: Float
+    judgeGrade: String
+    turns: Int!
+    held: Int!
+    failed: Int!
+    undone: Int!
+  }
+
+  type DuetRetroReason {
+    reason: String!
+    count: Int!
+  }
+
+  type DuetRetro {
+    weekStart: String!
+    current: DuetRetroWeek!
+    previous: DuetRetroWeek!
+    holdReasons: [DuetRetroReason!]!
+    changes: [String!]!
+  }
+
+  type DuetFeedItem {
+    id: ID!
+    kind: String!
+    ticketKey: String
+    result: String!
+    at: String!
+    undoable: Boolean!
+  }
+
+  type DuetProgress {
+    date: String!
+    sprint: String
+    "ISO end date of the active sprint, or null."
+    deadline: String
+    total: Int!
+    done: Int!
+    running: Int!
+    todo: Int!
+    waiting: Int!
+    percent: Int!
+    tickets: [DuetProgressTicket!]!
+  }
+
+  type DuetAction {
+    id: ID!
+    at: String!
+    source: String!
+    saw: String!
+    did: String!
+    result: String!
+    ticketKey: String
+  }
+
+  type DuetEvent {
+    id: ID!
+    at: String!
+    source: String!
+    kind: String!
+    ticketKey: String
+    summary: String!
+    readAt: String
+  }
+
+  type DuetStatus {
+    developer: String!
+    state: String!
+    sessionId: String
+    paused: Boolean!
+    since: String
+    unseen: Int!
+    needsYou: Int!
+    promptVersion: String!
+    actionsToday: Int!
+  }
+
+  type DuetSettings {
+    model: String!
+    effort: String!
+    pushNotify: Boolean!
+    discordDm: Boolean!
+    discordUserId: String
+    "Duet merges the docs-sync PRs that ask the developer's review without asking."
+    mergeDocsSync: Boolean!
+    "After a LOLOS proof of a QA-ESCALATED ticket Duet moves it to Ready for Production."
+    autoRfpAfterProof: Boolean!
+    "An own ticket in the active sprint that grades Held: needs fixes starts anyway; the build records its assumptions as GUESS."
+    autoStartAnyway: Boolean!
+    "No QA rerun when the last two runs gave the same verdict and counts on the same commit."
+    retryBrake: Boolean!
+    "A failed TC that also passed on the same commit is quarantined as flaky: no code-bug triage, one proof rerun."
+    flakyQuarantine: Boolean!
+    "The local QA run restarts a dead service and reruns a TC that failed on infrastructure (QA_AUTO_HEAL)."
+    qaAutoHeal: Boolean!
+    "Duet reads worktree, PR and QA state through the read-only dock-duet MCP and a lean prompt."
+    duetMcp: Boolean!
+    "A critic checks every claim in a Duet reply against the same read-only tool and strikes or flags what does not match."
+    claimCritic: Boolean!
+    "When a Task session reports done, DOCK checks commit, CI and the QA run after merge and sends the session back with what is missing."
+    delegationCheck: Boolean!
+    schedule: Boolean!
+    riskRadar: Boolean!
+    workspaceOffAt: String!
+    teamNudge: Boolean!
+    uatLiaison: Boolean!
+    uatLiaisonReply: Boolean!
+    "Duet only records what it would do and changes nothing."
+    dryRun: Boolean!
+    undo: Boolean!
+    proposeFix: Boolean!
+    retro: Boolean!
+    "Routine events (job finished, slot free, reconcile diff) are handled by DOCK and do not wake the Duet model."
+    roleSplit: Boolean!
+    "default keeps the model setting; otherwise the model of the Duet planner session."
+    plannerModel: String!
+    "off, or rules: merge, Ready for Production and the owner override are re-checked against fresh tool facts right before they run."
+    crossCheck: String!
+    "Only none: the deterministic critic."
+    criticModel: String!
+    "DOCK records one state per ticket (blocked, todo, build, review, UAT MERGED, QA, UAT CHECK, UAT BUG, RFP, held) for the pipeline. The state is a record: the runner and the reconciler act."
+    fsm: Boolean!
+    "Every five minutes in work hours DOCK runs the normal flow (builds, RFP, proofs, merge-ready, follow-ups), fills an empty QA slot and lets a finished Conductor job wake Duet."
+    reconcile: Boolean!
+    "The reconciler also runs on Saturday and Sunday (WIB). Off by default."
+    reconcileWeekends: Boolean!
+    "Events stay unread until the reply is applied, and stale draft or held messages no longer block a wake."
+    reliableEvents: Boolean!
+    "Duet turns allowed per day."
+    turnCap: Int!
+    "Duet may stop a running QA job or Task session of your own ticket (never a hands-off or a teammate ticket)."
+    stopOps: Boolean!
+    "Duet may remove the QA-* labels of one of your tickets that is in UAT CHECK, passes the status gate and is deployed, so UAT QA tests it again."
+    clearQaLabels: Boolean!
+    "A QA job Duet marks as first jumps ahead of the other queued jobs."
+    qaPriority: Boolean!
+    "Duet may run the fixed shell allowlist (git fetch and ff-only merge in your worktrees, read-only DOCK database SELECT, gh pr view, stop your own QA runner). Off by default until the security review passes."
+    shellOps: Boolean!
+    "A session that stopped on the Claude usage limit is continued after the reset time in the limit message, at most 3 times."
+    limitResume: Boolean!
+    "When under 20% of the weekly Claude quota is left, Duet skips wakes that carry only routine events."
+    quotaPlanner: Boolean!
+    autoGuess: Boolean!
+    escalation: Boolean!
+    needYouQuota: Int!
+    digestHours: Int!
+    ownerOverride: Boolean!
+    "Minutes without DOCK activity after which the work session ends and Duet writes the recap."
+    idleMinutes: Int!
+    "Ticket keys Duet never acts on: no op, no session, no GUESS."
+    handsOff: [String!]!
+  }
+
+  "Every work day at the start hour Duet closes the previous session and opens a new one with the agenda."
+  type DuetDaily {
+    enabled: Boolean!
+    "Workspace hour (WIB) the new session opens."
+    startHour: Int!
+    "ISO weekdays, 1 = Monday."
+    workDays: [Int!]!
+    showOnHome: Boolean!
+    template: String!
+  }
+
+  "Duet's name, voice and extra style rules; the gates and the protocol stay as they are."
+  type DuetPersona {
+    name: String!
+    voice: String!
+    rules: [String!]!
+  }
+
+  input DuetPersonaInput {
+    name: String!
+    voice: String
+    rules: [String!]
+  }
+
+  input DuetDailyInput {
+    enabled: Boolean!
+    startHour: Int!
+    workDays: [Int!]!
+    showOnHome: Boolean!
+    template: String!
+  }
+
+  type DuetAgendaItem {
+    label: String!
+    href: String
+  }
+
+  type DuetAgendaLine {
+    text: String!
+    items: [DuetAgendaItem!]!
+  }
+
+  type DuetAgenda {
+    date: String!
+    text: String!
+    lines: [DuetAgendaLine!]!
+    empty: Boolean!
+    showOnHome: Boolean!
+  }
+
+  "Duet's answer to whether a To Do ticket can start: yes, stacked or hold. Cron and a manual start read it; null answer means Duet has not decided."
+  type DuetStartDecision {
+    ticketKey: String!
+    answer: String
+    reason: String
+    dependsOn: String
+    dependsOnStatus: String
+    by: String
+    at: String
+  }
+
+  input DuetSettingsInput {
+    model: String!
+    effort: String!
+    pushNotify: Boolean!
+    discordDm: Boolean!
+    discordUserId: String
+    mergeDocsSync: Boolean
+    autoRfpAfterProof: Boolean
+    autoStartAnyway: Boolean
+    retryBrake: Boolean
+    flakyQuarantine: Boolean
+    qaAutoHeal: Boolean
+    duetMcp: Boolean
+    claimCritic: Boolean
+    delegationCheck: Boolean
+    schedule: Boolean
+    riskRadar: Boolean
+    workspaceOffAt: String
+    teamNudge: Boolean
+    uatLiaison: Boolean
+    uatLiaisonReply: Boolean
+    dryRun: Boolean
+    undo: Boolean
+    proposeFix: Boolean
+    retro: Boolean
+    roleSplit: Boolean
+    plannerModel: String
+    crossCheck: String
+    criticModel: String
+    fsm: Boolean
+    reconcile: Boolean
+    reconcileWeekends: Boolean
+    reliableEvents: Boolean
+    turnCap: Int
+    stopOps: Boolean
+    clearQaLabels: Boolean
+    qaPriority: Boolean
+    shellOps: Boolean
+    limitResume: Boolean
+    quotaPlanner: Boolean
+    autoGuess: Boolean
+    escalation: Boolean
+    needYouQuota: Int
+    digestHours: Int
+    ownerOverride: Boolean
+    idleMinutes: Int
+    handsOff: [String!]
+  }
+
+  type DuetGate {
+    name: String!
+    detail: String!
+  }
+
+  type DuetAuthorityRow {
+    may: String!
+    gate: String!
+  }
+
+  type DuetInstance {
+    developer: String!
+    state: String!
+    detail: String!
+  }
+
+  type DuetAgentInfo {
+    slug: String!
+    model: String!
+    effort: String!
+    guardProfile: String!
+    promptVersion: String!
+    prompt: String!
+    events: [String!]!
+    gates: [DuetGate!]!
+    authority: [DuetAuthorityRow!]!
+    instances: [DuetInstance!]!
+    settings: DuetSettings!
+    limits: ConductorLimits!
+    paused: Boolean!
+    health: DuetHealth!
+  }
+
+  input DuetPlanItemInput {
+    kind: String!
+    ticketKey: String
+    title: String!
+    why: String
+    weight: String
+    after: String
   }
 
   type QaQueueRow {
@@ -2220,6 +2997,56 @@ export const typeDefs = gql`
     rows: [WorktreeRow!]!
     history: [WorktreeCleanResult!]!
     error: String
+  }
+
+  type LightStage {
+    name: String!
+    seconds: Int!
+  }
+
+  type LightRun {
+    id: ID!
+    pr: String!
+    "gate or owner."
+    by: String!
+    "running or done."
+    state: String!
+    startedAt: String!
+    endedAt: String
+    stages: [LightStage!]!
+    files: [String!]!
+    "pushed, tests-failed, over-limit or failed; null while running."
+    result: String
+  }
+
+  type MergeGatePr {
+    url: String!
+    number: Int!
+    side: String
+    status: String!
+    checks: String
+    "Approvals from distinct GitHub reviewers."
+    approvals: Int!
+    reviewers: [String!]!
+    conflict: Boolean
+  }
+
+  type MergeGate {
+    key: String!
+    "Approvals each pull request needs: 1 for a Bug, a UAT fix or [HOTFIX], 2 otherwise."
+    needed: Int!
+    prs: [MergeGatePr!]!
+    light: LightRun
+  }
+
+  type LightRunStats {
+    runs: Int!
+    averageSeconds: Int
+  }
+
+  type LightRunStart {
+    started: Boolean!
+    reason: String
   }
 
   type QaGuideResult {
@@ -2575,6 +3402,8 @@ export const typeDefs = gql`
     prTagEnabled: String
     prTagTemplate: String
     prTagRole: String
+    forumTagsEnabled: String
+    forumDoneTagEnabled: String
     discordBotToken: String
     discordGuildId: String
     discordUserId: String
@@ -2597,6 +3426,8 @@ export const typeDefs = gql`
     reviewReplyFormat: String
     reviewReplySkill: String
     reviewReplyTemplate: String
+    reviewPostPersonality: String
+    reviewReplyPersonality: String
     lightRunnerOn: String
     lightForFindings: String
     lightForParty: String
@@ -2608,6 +3439,7 @@ export const typeDefs = gql`
     lightBlastCheck: String
     lightBlastLoops: Int
     lightPublish: String
+    lightForConflicts: String
     googleClientId: String
     googleClientSecret: String
     googleCalendarId: String
@@ -2948,21 +3780,37 @@ export const typeDefs = gql`
     text: String
   }
 
+  type ForumTagStatus {
+    "The owner name DOCK looks for among the forum tags."
+    name: String!
+    "The forum tag that matches the owner's name; null when the forum has none."
+    nameTag: String
+    "False when the bot could not read the forum's tags."
+    read: Boolean!
+    "When Discord last refused the done tag; null when it was not refused."
+    doneRefusedAt: String
+  }
+
   type Query {
     kamus: Kamus!
     authStatus: AuthStatus!
     dockMode: String!
     ownerName: String!
+    "The forum tags of the pull request forum DOCK posts to, read with the bot."
+    forumTagStatus: ForumTagStatus!
     dashboard: [TicketGroup!]!
     ticketDetail(key: String!): Ticket
     """The planning agent's summary of the ticket; null when none was written."""
     ticketSummary(key: String!): TicketSummary
     """What the readiness of each ticket needs beyond Jira (summary, test case approval, AC decisions), and the Jira status of refs."""
     ticketReadiness(keys: [String!]!, refs: [String!]): TicketReadinessFacts!
+    """The ticket's grade before it starts; AC relevance is asked again only when the title, user story or AC changed."""
+    ticketGrade(key: String!): TicketGrade
     ticketRelationGroup(ticketKey: String!): TicketRelationGroup!
     needsAttention: [NeedsAttentionItem!]!
     githubQuota: GitHubQuota!
     discordThreads: DiscordThreads!
+    prReview: PrReview!
     """The ticket's pull requests with the files of the one in tab (the first when not given) and its review findings."""
     ticketChanges(ticketKey: String!, tab: String): TicketChanges!
     """One file with its patch, for a file the size guard sent without one."""
@@ -2993,6 +3841,7 @@ export const typeDefs = gql`
     dockerContainerLogs(id: ID!, tail: Int = 100): String!
     orchestrations: [Orchestration!]!
     orchestration(key: String!): Orchestration
+    ticketLog(key: String!): TicketLog
     ingestTokens: [IngestToken!]!
     doctorReports: [DoctorReport!]!
     claudeUsage(from: String!, to: String!): ClaudeUsage!
@@ -3075,6 +3924,10 @@ export const typeDefs = gql`
     sousFlow: String!
     "The Sous flow profile the ticket was given; null when it follows the person's own profile."
     ticketSousFlow(key: String!): String
+    "CI, approvals, conflict and the light run of the ticket's pull requests."
+    mergeGate(key: String!): MergeGate!
+    "Light runs of the last 7 days and their average time from stage times."
+    lightRunStats: LightRunStats!
     "What a profile adds to the sous prompt; key names the ticket in the preview."
     sousFlowPrompt(profile: String!, key: String): SousFlowPrompt!
     opsRules: OpsRules!
@@ -3100,6 +3953,45 @@ export const typeDefs = gql`
     workspaceDir(path: String): WorkspaceDir!
     """The text of a file under the home of the workspace."""
     workspaceFile(path: String!): WorkspaceFile!
+    duetStatus: DuetStatus!
+    duetPlan(date: String): DuetPlan!
+    duetMessages(limit: Int): [DuetMessage!]!
+    duetActions(limit: Int): [DuetAction!]!
+    duetEvents(limit: Int): [DuetEvent!]!
+    duetAgent: DuetAgentInfo!
+    duetProgress: DuetProgress!
+    "The Duet scorecard of the last days (newest first); a metric the data cannot tell is null."
+    duetScore(days: Int): [DuetScoreDay!]!
+    "One entry per own ticket with its state machine state."
+    duetPipeline: [DuetPipelineTicket!]!
+    "The QA slot timeline and each own ticket's ETA with its warnings (past the Coder off-time, merge order, blockers)."
+    duetCapacity: DuetCapacity!
+    "The sprint burndown and the own tickets at risk."
+    duetRisk: DuetRisk!
+    "Drafted team nudges and UAT replies, sent with one click."
+    duetDrafts: [DuetDraft!]!
+    "The stored Duet policies: owner rules, seeded and added."
+    duetPolicies: [DuetPolicy!]!
+    "Level 2 items of the last day, grouped in windows of digestHours."
+    duetDigest: [DuetDigestBucket!]!
+    "The head SHA and title of an open pull request of an own ticket; the override binds to that SHA."
+    duetOverridePreview(key: String!, prNumber: Int!): DuetOverridePreview!
+    "The dossier of an own ticket; any other ticket is refused."
+    duetDossier(key: String!): DuetDossier!
+    "The local QA run, queue, preflight, auto-heals and quarantined flaky TCs; reads files and the job table only."
+    duetQaControl: DuetQaControl!
+    duetClaims(key: String): [DuetClaim!]!
+    "What Duet did on its own, newest first."
+    duetFeed(limit: Int): [DuetFeedItem!]!
+    "The last 7 days against the 7 before, from real rows, with up to 3 rule-based changes. Workspace DOCK only."
+    duetRetro(weekStart: String): DuetRetro
+    duetHealth: DuetHealth!
+    conductorStatus: ConductorStatus!
+    duetDaily: DuetDaily!
+    duetPersona: DuetPersona!
+    duetAgenda: DuetAgenda
+    previewDuetAgenda(template: String!): DuetAgenda!
+    duetStartDecision(ticketKey: String!): DuetStartDecision
   }
 
   type Mutation {
@@ -3168,7 +4060,12 @@ export const typeDefs = gql`
     setTicketWorkOrder(ticketKey: String!, position: Int!): Boolean!
     clearTicketWorkOrder(ticketKey: String!): Boolean!
     setTicketManual(ticketKey: String!, manual: Boolean!): Boolean!
+    """Grades the ticket again, AC relevance included."""
+    gradeTicketAgain(key: String!): TicketGrade
+    """Lifts the cron hold of a ticket graded Needs fixes, for this ticket only."""
+    startTicketAnyway(key: String!): TicketGrade
     updateSettings(input: SettingsInput!): Boolean
+    updateReviewPersonalities(personalities: String!, pin: String!): Boolean!
     validateJira(url: String, email: String, token: String): ValidationResult
     validateGitHub(token: String): ValidationResult
     validateDiscord(webhookUrl: String): ValidationResult
@@ -3288,12 +4185,16 @@ export const typeDefs = gql`
     setTicketSousFlow(key: String!, profile: String): String
     "Writes the QA guide block in the ticket's Developer Context now, whatever the Sous flow switch says."
     writeQaGuide(key: String!): QaGuideResult!
+    "Sends the pull request's conflict with its base branch to the light runner."
+    resolveConflictWithLight(key: String!, pr: String!): LightRunStart!
     "Saves the status-after-merge rule JSON after validation and returns it normalized; an empty string resets it."
     setStatusAfterMerge(value: String!): String!
     "Saves the worktree-merged rule JSON after validation and returns it normalized; an empty string resets it."
     setWorktreeMerged(value: String!): String!
     "Saves the hold-new-sprint rule JSON after validation and returns it normalized; an empty string resets it."
     setHoldNewSprint(value: String!): String!
+    "Saves the UAT bug fix rule JSON after validation and returns it normalized; an empty string resets it."
+    setUatBugFix(value: String!): String!
     "Start sprint work: the cron may take the sprint's tickets from now on."
     startSprintWork(sprint: String!): SprintStart!
     "SIGTERM to the dev servers left running in the ticket's worktrees; refused while it is In Progress. Returns how many were told to stop."
@@ -3302,6 +4203,10 @@ export const typeDefs = gql`
     cancelAutoReviewPost(id: ID!): Boolean!
     "Replaces the text of an auto review post that has not gone out yet; the DOCK-REVIEW marker line stays."
     editAutoReviewPost(id: ID!, text: String!): Boolean!
+    "Sends an auto review post held on a blocker the author argued, with the blocker as written."
+    keepAutoReviewBlocker(id: ID!): Boolean!
+    "Drops an auto review post held on a blocker the author argued; the review session resolves it and writes the follow-up."
+    acceptAutoReviewArgument(id: ID!): Boolean!
     "Stops the DOCK-FIX reply of a review round that has not gone out yet."
     cancelReviewReplyPost(id: ID!): Boolean!
     "Replaces the text of a DOCK-FIX reply that has not gone out yet; the DOCK-FIX marker line stays."
@@ -3315,5 +4220,37 @@ export const typeDefs = gql`
     unsubscribePush(endpoint: String!): Boolean!
     sendTestPush: Int!
     reportDockIssue(title: String!, happened: String!, steps: String, expected: String, imageLinks: [String!], page: String!): PostedDockIssue!
+    startDuet: DuetStatus!
+    setDuetPaused(paused: Boolean!): DuetStatus!
+    setDuetSettings(input: DuetSettingsInput!, pin: String): DuetSettings!
+    sendDuetMessage(text: String!, replyToId: ID): DuetMessage!
+    answerDuet(messageId: ID!, actionId: String!): DuetMessage!
+    markDuetSeen: Boolean!
+    "The developer's DOCK activity: active (heartbeat) or end (Done for today)."
+    duetActivity(kind: String!): Boolean!
+    movePlanItem(id: ID!, toIndex: Int!): DuetPlan!
+    lockPlanItem(id: ID!, locked: Boolean!): DuetPlanItem!
+    addPlanItem(input: DuetPlanItemInput!): DuetPlan!
+    removePlanItem(id: ID!): DuetPlan!
+    setPlanItemState(id: ID!, state: String!): DuetPlanItem!
+    setConductorLimits(input: ConductorLimitsInput!): ConductorLimits!
+    setDuetDaily(input: DuetDailyInput!): DuetDaily!
+    setDuetPersona(input: DuetPersonaInput!): DuetPersona!
+    holdDuetStart(ticketKey: String!): DuetStartDecision
+    askDuetStartAgain(ticketKey: String!): DuetStartDecision
+    "Stops the QA run and queued QA jobs of an own ticket."
+    duetQaStop(key: String!): DuetQaResult!
+    "Runs the inverse of a reversible Duet action younger than 24 hours, once."
+    duetUndoAction(id: ID!): DuetQaResult!
+    duetAddPolicy(input: DuetPolicyInput!): DuetPolicy!
+    duetSetPolicy(id: ID!, enabled: Boolean!): DuetPolicy!
+    "Owner button: merges a ticket's pull request without the approval count. Needs the master PIN and the ownerOverride setting."
+    duetOverrideApprovals(key: String!, prNumber: Int!, reason: String!, expectedSha: String!, pin: String!): DuetOverrideResult!
+    "Moves the queued QA job of an own ticket to the front of the QA queue."
+    duetQaPrioritize(key: String!): DuetQaResult!
+    "Sends a drafted nudge or UAT reply. Needs the master PIN; only drafts of own tickets."
+    duetSendDraft(id: ID!, pin: String!): DuetDraft!
+    "Removes a failed draft of an own ticket from the list for good."
+    duetDismissDraft(id: ID!): Boolean!
   }
 `;

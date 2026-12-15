@@ -2,9 +2,11 @@ import assert from 'node:assert';
 import test from 'node:test';
 import { TICKET_TITLE, isTaskTitle, nextSessionTitle, ticketSessionTitle, ticketTitleFromText } from '../integrations/session-titles';
 import {
-  CronInputError, DEFAULT_CRON_SETTINGS, FLOW_RULES_LEFT_OUT_LINE, MAX_RESUMES, START_PROMPT_MAX, fitStartPrompt, OrchestratorCron, PARKED_TEXT, RESUME_GAVE_UP_TEXT, START_FAILED_TEXT, candidates, hasAcceptanceCriteria, labelOrder, ticketHasAcceptanceCriteria, outsideWindow, parseCronSettings,
+  CronInputError, DEFAULT_CRON_SETTINGS, DUET_QUEUE_TEXT, FLOW_RULES_LEFT_OUT_LINE, MAX_RESUMES, START_PROMPT_MAX, fitStartPrompt, OrchestratorCron, PARKED_TEXT, RESUME_GAVE_UP_TEXT, START_FAILED_TEXT, candidates, hasAcceptanceCriteria, labelOrder, ticketHasAcceptanceCriteria, outsideWindow, parseCronSettings,
   OWNER_BUSY_TEXT, allMergedToDevelop, confirmedPrompt, dependencyState, isStackable, manualRefusal, stackLine, ownerReplyPrompt, resumePrompt, sousConfirmedPrompt, sousStartPrompt, startPrompt, wib, type CronDeps, type CronRun, type CronSettings, type CronTicket,
 } from '../integrations/orchestrator-cron';
+import { GRADE_HELD_TEXT, TicketGrader, type GradeInput } from '../integrations/ticket-grade';
+import { decideStart, holdDecision, type StartDecision } from '../integrations/duet-start';
 
 const AC = 'Context.\n\nAcceptance criteria\n\nReloading the page still shows Disconnected.\n\nA manually disabled channel keeps its status.';
 const ticket = (key: string, overrides: Partial<CronTicket> = {}): CronTicket => ({ key, title: `Title ${key}`, description: AC, status: 'To Do', sprintState: 'ACTIVE', labels: [], ...overrides });
@@ -106,6 +108,8 @@ interface Start {
   now?: Date;
   sousFlowLines?: (key: string) => Promise<string[]>;
   readinessLine?: (key: string) => Promise<string | null>;
+  gradeHeld?: (key: string) => Promise<boolean>;
+  startDecisions?: Map<string, StartDecision>;
 }
 
 type SessionState = 'queued' | 'running' | 'idle' | 'error';
@@ -194,6 +198,8 @@ function world(start: Start = {}) {
     push: async (message) => { state.pushes.push(message); },
     ...(start.sousFlowLines ? { sousFlowLines: start.sousFlowLines } : {}),
     ...(start.readinessLine ? { readinessLine: start.readinessLine } : {}),
+    ...(start.gradeHeld ? { gradeHeld: start.gradeHeld } : {}),
+    ...(start.startDecisions ? { startDecisions: async () => start.startDecisions! } : {}),
   };
   const cron = new OrchestratorCron(deps);
   const byKey = (key: string) => state.sessions.filter((session) => session.ticketKey === key).at(-1)!;
@@ -1001,4 +1007,99 @@ test('a dead start whose ticket is already past In Progress (merged, tested) is 
   await w.step();
   assert.deepStrictEqual((await w.cron.lastFill())!.released, [], 'a UAT MERGED ticket is not released');
   assert.deepStrictEqual(w.state.movedTo.filter(([key, to]) => key === 'QRD-1' && to === 'To Do'), []);
+});
+
+test('D1: with Duet on and duetQueueOnly (the default) the fill takes no ticket by itself', async () => {
+  assert.strictEqual(DEFAULT_CRON_SETTINGS.duetQueueOnly, true);
+  assert.throws(() => parseCronSettings('{"duetQueueOnly":"yes"}'), CronInputError);
+  const on = world({ tickets: [ticket('QRD-1'), ticket('QRD-2')] });
+  on.cron.duetActive = async () => true;
+  const log = await on.cron.runFill();
+  assert.deepStrictEqual([log.skipped, log.started, on.state.sessions.length, on.state.moved], [DUET_QUEUE_TEXT, [], 0, []]);
+  const off = world({ tickets: [ticket('QRD-1')] });
+  assert.deepStrictEqual((await off.cron.runFill()).started, ['QRD-1'], 'Duet off: the fill works as before');
+  const unset = world({ tickets: [ticket('QRD-1')], config: { duetQueueOnly: false } });
+  unset.cron.duetActive = async () => true;
+  assert.deepStrictEqual((await unset.cron.runFill()).started, ['QRD-1'], 'the owner turned the setting off');
+});
+
+test('D5: a build job from Duet starts the ticket Task session and moves it to In Progress, under the cron rules', async () => {
+  const tickets = [ticket('QRD-1'), ticket('QRD-2', { description: 'No criteria.' }), ticket('QRD-3'), ticket('QRD-4', { status: 'In Progress' }), ticket('QRD-5')];
+  const w = world({ tickets, dependencies: [{ ticketKey: 'QRD-3', dependsOnKey: 'QRD-9' }], manual: new Set(['QRD-5']) });
+  w.cron.duetActive = async () => true;
+  const started = await w.cron.startFromQueue('QRD-1');
+  assert.deepStrictEqual([started.state, started.sessionId], ['started', 's-1']);
+  assert.match(started.reason, /moved to In Progress/);
+  assert.deepStrictEqual(w.state.movedTo, [['QRD-1', 'In Progress']]);
+  assert.strictEqual(w.state.sessions[0].title, 'Task-QRD-1');
+  assert.strictEqual(w.state.sessions[0].origin, 'cron');
+  assert.match(w.state.sent[0].text, /Build ticket QRD-1/);
+  assert.strictEqual(w.state.runs.find((run) => run.key === 'QRD-1')?.waiting, null, 'the run is saved');
+  assert.deepStrictEqual(((w.state.cache.get('day:2026-10-14') as { started: string[] }).started), ['QRD-1'], 'counted in the daily cap');
+  assert.strictEqual((await w.cron.startFromQueue('QRD-1')).state, 'refused', 'a ticket is started once');
+  const parked = await w.cron.startFromQueue('QRD-2');
+  assert.deepStrictEqual([parked.state, w.state.runs.find((run) => run.key === 'QRD-2')?.waiting], ['parked', PARKED_TEXT]);
+  assert.deepStrictEqual(await w.cron.startFromQueue('QRD-3'), { state: 'held', reason: 'QRD-3 waits on QRD-9', sessionId: null });
+  assert.strictEqual((await w.cron.startFromQueue('QRD-4')).state, 'refused');
+  assert.strictEqual((await w.cron.startFromQueue('QRD-5')).state, 'refused', 'a ticket worked by hand');
+  assert.strictEqual((await w.cron.startFromQueue('QRD-77')).state, 'refused');
+  assert.strictEqual(w.state.sessions.length, 1, 'only QRD-1 opened a session');
+  const late = world({ tickets: [ticket('QRD-1')], now: new Date('2026-10-14T11:00:00.000Z') });
+  assert.match((await late.cron.startFromQueue('QRD-1')).reason, /outside work hours/);
+  const disabled = world({ tickets: [ticket('QRD-1')], config: { enabled: false } });
+  assert.deepStrictEqual(await disabled.cron.startFromQueue('QRD-1'), { state: 'held', reason: 'the cron is off in Settings', sessionId: null });
+});
+
+test('a ticket graded Needs fixes is held by the cron until Start anyway or a Ready grade; a grade that cannot be read holds nothing', async () => {
+  const held = new Set(['QRD-1']);
+  const w = world({ tickets: [ticket('QRD-1'), ticket('QRD-2'), ticket('QRD-3', { description: 'No criteria.' })], config: { parallel: 3 }, gradeHeld: async (key) => held.has(key) });
+  const log = await w.cron.runFill();
+  assert.deepStrictEqual(log.started, ['QRD-2']);
+  assert.deepStrictEqual(log.parked, ['QRD-3'], 'a ticket without AC is still parked, not held');
+  assert.deepStrictEqual(log.deferred, [{ key: 'QRD-1', reason: GRADE_HELD_TEXT }]);
+  assert.deepStrictEqual(await w.cron.startFromQueue('QRD-1'), { state: 'held', reason: GRADE_HELD_TEXT, sessionId: null }, 'a Duet build job follows the same hold');
+
+  held.delete('QRD-1');
+  assert.deepStrictEqual((await w.cron.runFill()).started, ['QRD-1'], 'lifted: the next fill starts it');
+
+  const broken = world({ tickets: [ticket('QRD-1')], gradeHeld: async () => { throw new Error('Jira is down'); } });
+  assert.deepStrictEqual((await broken.cron.runFill()).started, ['QRD-1']);
+});
+
+test('the cron with the real grader: Needs fixes is held, Start anyway lets the next fill start it', async () => {
+  const cache = new Map<string, unknown>();
+  const input: GradeInput = { key: 'QRD-1', title: '[FE] Contact list', userStory: 'As an agent, I filter contacts.', acceptanceCriteria: '- Filter by tag', figmaUrl: 'https://www.figma.com/design/x' };
+  const grader = new TicketGrader({
+    ticket: async () => input, judge: async () => [{ n: 1, fits: true, reason: null }],
+    cacheGet: async (key) => cache.get(key) ?? null, cacheSet: async (key, value) => { cache.set(key, value); }, now: () => WED_0905,
+  });
+  const w = world({ tickets: [ticket('QRD-1')], gradeHeld: (key) => grader.held(key) });
+  assert.deepStrictEqual((await w.cron.runFill()).deferred, [{ key: 'QRD-1', reason: GRADE_HELD_TEXT }], 'an FE ticket without a UX flow');
+  await grader.startAnyway('QRD-1');
+  assert.deepStrictEqual((await w.cron.runFill()).started, ['QRD-1']);
+});
+
+test('Can it start?: cron and a manual start read Duet\'s decision, and fall back to their own rule without one', async () => {
+  const at = '2026-10-14T01:00:00.000Z';
+  const tickets = [ticket('QRD-1'), ticket('QRD-2'), ticket('QRD-3'), ticket('QRD-9', { status: 'In Progress' }), ticket('QRD-8', { status: 'PR Review' })];
+  const dependencies = [{ ticketKey: 'QRD-2', dependsOnKey: 'QRD-9' }, { ticketKey: 'QRD-3', dependsOnKey: 'QRD-8' }];
+  const decisions = new Map<string, StartDecision>([
+    ['QRD-1', holdDecision('QRD-1', null, at)],
+    ['QRD-3', decideStart('QRD-3', { waitsOn: null, stackedOn: 'QRD-8', how: null }, at)],
+  ]);
+  const w = world({ tickets, dependencies, config: { engine: 'sous', blockedManual: 'tell' }, startDecisions: decisions });
+  assert.deepStrictEqual(await w.cron.startFromQueue('QRD-1'), { state: 'held', reason: 'QRD-1 waits on Duet', sessionId: null }, 'a hold stops a ticket the cron would start');
+  assert.deepStrictEqual(await w.cron.manualCheck('QRD-1'), { mode: 'tell', waitsOn: 'Duet', stackedOn: null });
+  assert.deepStrictEqual(await w.cron.startFromQueue('QRD-2'), { state: 'held', reason: 'QRD-2 waits on QRD-9', sessionId: null }, 'no decision: the cron rule as before');
+  assert.deepStrictEqual(await w.cron.manualCheck('QRD-2'), { mode: 'tell', waitsOn: 'QRD-9', stackedOn: null });
+  const stacked = await w.cron.startFromQueue('QRD-3');
+  assert.strictEqual(stacked.state, 'started');
+  assert.match(w.state.sent.at(-1)!.text, /Stack on QRD-8/);
+  assert.deepStrictEqual(await w.cron.manualCheck('QRD-3'), { mode: 'tell', waitsOn: null, stackedOn: 'QRD-8' });
+  const plain = world({ tickets, dependencies, config: { engine: 'sous' } });
+  assert.deepStrictEqual(await plain.cron.startChecks(['QRD-1', 'QRD-2', 'QRD-3']), new Map([
+    ['QRD-1', { waitsOn: null, stackedOn: null, how: null }],
+    ['QRD-2', { waitsOn: 'QRD-9', stackedOn: null, how: null }],
+    ['QRD-3', { waitsOn: null, stackedOn: 'QRD-8', how: null }],
+  ]), 'Duet decides from the rule the cron uses without decisions');
 });

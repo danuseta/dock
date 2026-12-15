@@ -33,14 +33,96 @@ function cleanProjectKeys(projectKeys: string[] = []): string[] {
     .filter((key) => /^[A-Z][A-Z0-9_]{0,19}$/.test(key)))];
 }
 
+const RATE_LIMIT_PAUSE_MS = 60_000;
+const RATE_LIMIT_MAX_PAUSE_MS = 15 * 60_000;
+let pausedUntil = 0;
+let limitStreak = 0;
+
+export class JiraRateLimitError extends Error {
+  readonly response = { status: 429 };
+  readonly paused = true;
+  constructor(until: number) {
+    super(`Jira rate limit: paused until ${new Date(until).toISOString()}`);
+  }
+}
+
+export function jiraPausedUntil(): number {
+  return pausedUntil;
+}
+
+export function pauseOnRateLimit(status: number | undefined, retryAfter: unknown, now = Date.now()): void {
+  if (status !== 429) return;
+  const seconds = Number(retryAfter);
+  const asked = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0;
+  if (now < pausedUntil) {
+    pausedUntil = Math.max(pausedUntil, now + asked);
+    return;
+  }
+  const backoff = Math.min(RATE_LIMIT_PAUSE_MS * 2 ** limitStreak, RATE_LIMIT_MAX_PAUSE_MS);
+  limitStreak += 1;
+  pausedUntil = now + Math.max(asked, backoff);
+}
+
+export function jiraAnswered(): void {
+  limitStreak = 0;
+}
+
+const MAX_IN_FLIGHT = 4;
+let inFlight = 0;
+const waiting: Array<() => void> = [];
+
+export async function takeJiraSlot(): Promise<void> {
+  if (inFlight < MAX_IN_FLIGHT) {
+    inFlight += 1;
+    return;
+  }
+  await new Promise<void>((resolve) => waiting.push(resolve));
+}
+
+export function releaseJiraSlot(): void {
+  const next = waiting.shift();
+  if (next) next();
+  else inFlight = Math.max(0, inFlight - 1);
+}
+
+export function jiraInFlight(): number {
+  return inFlight;
+}
+
+export function resetJiraPause(): void {
+  pausedUntil = 0;
+  limitStreak = 0;
+  inFlight = 0;
+  waiting.length = 0;
+}
+
 export class JiraClient {
   private getClient(credentials: JiraCredentials): AxiosInstance {
     const auth = Buffer.from(`${credentials.email.trim()}:${credentials.apiToken.trim()}`).toString('base64');
-    return axios.create({
+    const client = axios.create({
       baseURL: atlassianBaseUrl(credentials.domain),
       headers: { Authorization: `Basic ${auth}`, Accept: 'application/json' },
       timeout: 10000,
     });
+    client.interceptors.request.use(async (config) => {
+      if (Date.now() < pausedUntil) throw new JiraRateLimitError(pausedUntil);
+      await takeJiraSlot();
+      if (Date.now() < pausedUntil) {
+        releaseJiraSlot();
+        throw new JiraRateLimitError(pausedUntil);
+      }
+      return config;
+    });
+    client.interceptors.response.use((response) => {
+      releaseJiraSlot();
+      jiraAnswered();
+      return response;
+    }, (error) => {
+      if (!error?.paused) releaseJiraSlot();
+      pauseOnRateLimit(error?.response?.status, error?.response?.headers?.['retry-after']);
+      throw error;
+    });
+    return client;
   }
 
   async fetchAssignedTickets(credentials: JiraCredentials, projectKeys: string[] = []) {
@@ -64,8 +146,9 @@ export class JiraClient {
     const client = this.getClient(credentials);
     const path = `/rest/api/3/issue/${encodeURIComponent(ticketKey)}/transitions`;
     const response = await client.get(path);
-    const wanted = statusName.trim().toLowerCase();
-    const transition = (response.data?.transitions || []).find((item: any) => String(item?.to?.name || '').trim().toLowerCase() === wanted);
+    const letters = (name: string) => name.toLowerCase().replace(/[^a-z]/g, '');
+    const wanted = letters(statusName);
+    const transition = (response.data?.transitions || []).find((item: any) => letters(String(item?.to?.name || '')) === wanted);
     if (!transition) return false;
     await client.post(path, { transition: { id: transition.id } });
     return true;
@@ -73,6 +156,19 @@ export class JiraClient {
 
   async addLabel(credentials: JiraCredentials, ticketKey: string, label: string): Promise<void> {
     await this.getClient(credentials).put(`/rest/api/3/issue/${encodeURIComponent(ticketKey)}`, { update: { labels: [{ add: label }] } });
+  }
+
+  async removeLabels(credentials: JiraCredentials, ticketKey: string, labels: string[]): Promise<void> {
+    await this.getClient(credentials).put(`/rest/api/3/issue/${encodeURIComponent(ticketKey)}`, { update: { labels: labels.map((label) => ({ remove: label })) } });
+  }
+
+  async addComment(credentials: JiraCredentials, ticketKey: string, text: string): Promise<string | null> {
+    const content = text.split(/\n{2,}/).map((block) => block.trim()).filter(Boolean).map((block) => ({
+      type: 'paragraph',
+      content: block.split('\n').flatMap((line, index) => [...(index ? [{ type: 'hardBreak' }] : []), ...(line ? [{ type: 'text', text: line }] : [])]),
+    }));
+    const response = await this.getClient(credentials).post(`/rest/api/3/issue/${encodeURIComponent(ticketKey)}/comment`, { body: { type: 'doc', version: 1, content } });
+    return response.data?.id ? String(response.data.id) : null;
   }
 
   async listProjects(credentials: JiraCredentials): Promise<JiraProject[]> {
@@ -220,6 +316,8 @@ export class JiraService {
   transitionTo(credentials: JiraCredentials, ticketKey: string, statusName: string) { return this.client.transitionTo(credentials, ticketKey, statusName); }
   validateCredentials(credentials: JiraCredentials) { return this.client.validateCredentials(credentials); }
   addLabel(credentials: JiraCredentials, ticketKey: string, label: string) { return this.client.addLabel(credentials, ticketKey, label); }
+  removeLabels(credentials: JiraCredentials, ticketKey: string, labels: string[]) { return this.client.removeLabels(credentials, ticketKey, labels); }
+  addComment(credentials: JiraCredentials, ticketKey: string, text: string) { return this.client.addComment(credentials, ticketKey, text); }
 
   formatTicket(issue: any, domain: string) {
     if (!issue) return null;
@@ -244,18 +342,18 @@ export class JiraService {
         const value = issue.fields[fieldKey];
         if (!Array.isArray(value)) continue;
         for (const item of value) {
+          if (sprintState === 'ACTIVE') break;
           if (item && typeof item === 'object' && item.name && item.state
             && (item.startDate || item.endDate || fieldKey.includes('customfield'))) {
             sprintName = item.name;
             sprintState = String(item.state).toUpperCase();
-            break;
+            continue;
           }
           if (typeof item === 'string' && item.includes('com.atlassian.greenhopper.service.sprint.Sprint')) {
             const nameMatch = item.match(/name=([^,\]]+)/);
             const stateMatch = item.match(/state=([^,\]]+)/);
             if (nameMatch) sprintName = nameMatch[1];
             if (stateMatch) sprintState = stateMatch[1].toUpperCase();
-            break;
           }
         }
       }
@@ -313,6 +411,7 @@ export class JiraService {
       storyPoints: typeof storyPointValue === 'number' && !Number.isNaN(storyPointValue) ? storyPointValue : null,
       parentKey: typeof fields.parent?.key === 'string' ? fields.parent.key : null,
       issueType: typeof fields.issuetype?.name === 'string' ? fields.issuetype.name : null,
+      priority: typeof fields.priority?.name === 'string' ? fields.priority.name : null,
       links: blockLinks(fields.issuelinks),
       pairLinks: testLinks(fields.issuelinks),
       labels: Array.isArray(fields.labels)

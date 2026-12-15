@@ -1,7 +1,7 @@
 import { GitHubAPI } from '../datasources/GitHubAPI';
 import { decrypt } from '../storage/crypto';
 import { StorageService } from '../storage/service';
-import { AutoReview, MESSAGE_KEYS, WAITING_SKILL, arenaSetting, currentReviews, messageFormat, type AutoReviewOwner, type PullState } from './auto-review';
+import { AutoReview, MESSAGE_KEYS, PERSONALITIES_KEY, WAITING_SKILL, arenaSetting, currentReviews, messageFormat, type AutoReviewOwner, type PullState } from './auto-review';
 import { defaultBlackboardRoot, ticketScreenshots } from './blackboard';
 import { DISCORD_OPEN, DiscordPoster } from './discord-post';
 import { installedSkills } from './installed-skills';
@@ -40,7 +40,7 @@ function listedPull(owner: string, repo: string, number: number): Promise<PullSt
 /** The auto reviews the Agents page lists: the stored ones that still say something about the pull request as it is now. */
 export const listedAutoReviews = async <T extends { prUrl: string; headSha: string; status: string }>(rows: T[]) => currentReviews(rows, listedPull);
 
-export const AUTO_REVIEW_KEYS = ['autoReviewOnIt', 'autoLgtm', 'autoReviewPostDiscord', 'reviewPostDelayMinutes', 'reviewReReviewWaitMinutes', 'reviewReReviewOnCommit', 'reviewMaxRounds', 'reviewOnItRetrigger', 'reviewOnItRetriggerHours', ...Object.values(MESSAGE_KEYS.post)] as const;
+export const AUTO_REVIEW_KEYS = ['autoReviewOnIt', 'autoLgtm', 'autoReviewPostDiscord', 'reviewPostDelayMinutes', 'reviewReReviewWaitMinutes', 'reviewReReviewOnCommit', 'reviewMaxRounds', 'reviewOnItRetrigger', 'reviewOnItRetriggerHours', ...Object.values(MESSAGE_KEYS.post), PERSONALITIES_KEY] as const;
 
 /** Who posts to a thread: the owner's Discord user id, webhook and name. */
 export const reviewOwner = async (): Promise<AutoReviewOwner> => {
@@ -83,6 +83,7 @@ export const autoReview = new AutoReview({
     return date;
   },
   latest: (prUrl) => storage.getLatestAutoReview(prUrl),
+  ticketPulls: async (key) => (await github.getPullRequestsForTicket(key)).filter((pr) => pr.status === 'open' || pr.status === 'draft').map((pr) => pr.url),
   running: (ticketKey) => storage.getRunningAutoReview(ticketKey),
   staleRunning: (before) => storage.getRunningAutoReviewsBefore(before),
   sessionIdle: async (sessionId) => (await storage.countChatMessagesInState(sessionId, ['taken', 'queued'])) === 0,
@@ -107,7 +108,7 @@ export const autoReview = new AutoReview({
   push: (message) => eventPush.send('needsYou', message),
   owner: reviewOwner,
   postDiscord: (webhookUrl, content, options) => poster.post(webhookUrl, content, options),
-  newestReply: async (sessionId) => (await storage.getNewestChatMessage(sessionId, 'assistant', DISCORD_OPEN))?.text ?? null,
+  newestReply: async (sessionId, since) => (await storage.getNewestChatMessage(sessionId, 'assistant', DISCORD_OPEN, since))?.text ?? null,
   skills: () => installedSkills(),
   imageRoot: screenshotsOf,
   people: async () => (await sprintDashboardService.roster()).map((member) => member.full),
@@ -116,6 +117,8 @@ export const autoReview = new AutoReview({
     return typeof at === 'string' ? new Date(at) : null;
   },
   markRetriggered: (threadId, at) => storage.upsertCache(RETRIGGER_CACHE, threadId, at.toISOString(), RETRIGGER_TTL_SECONDS),
+  withSessionSince: (since) => storage.getAutoReviewsWithSessionSince(since),
+  review: (key) => orchestratorService.get(key),
   now: () => new Date(),
 });
 

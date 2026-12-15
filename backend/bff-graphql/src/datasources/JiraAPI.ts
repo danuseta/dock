@@ -1,5 +1,6 @@
 import { StorageAPI } from './StorageAPI';
 import { JiraCredentials, JiraService } from '../integrations/jira';
+import { createJiraHttp, JiraSprintClient, labelAdditions } from '../integrations/jira-sprint';
 
 export class JiraTicketLookupError extends Error {
   constructor(public readonly statusCode?: number) {
@@ -44,13 +45,14 @@ export class JiraAPI {
   }
 
   async getTicket(key: string) {
+    if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(String(key).trim().toUpperCase())) return null;
     try {
       const { credentials } = await this.getConfiguration();
       return await this.jiraService.getTicketDetails(credentials, key);
     } catch (error: any) {
       const statusCode = Number.isInteger(error?.response?.status) ? error.response.status : undefined;
       if (statusCode === 404) return null;
-      console.error(`[BFF JiraAPI] Error getting ticket ${key}:`, statusCode || error?.code || error?.message || 'unknown error');
+      if (!error?.paused) console.error(`[BFF JiraAPI] Error getting ticket ${key}:`, statusCode || error?.code || error?.message || 'unknown error');
       throw new JiraTicketLookupError(statusCode);
     }
   }
@@ -93,6 +95,33 @@ export class JiraAPI {
     const { credentials } = await this.getConfiguration();
     if (!credentials.domain || !credentials.email || !credentials.apiToken) throw new Error('Jira is not configured in Settings');
     await this.jiraService.addLabel(credentials, key, label);
+  }
+
+  /** The labels Jira holds now, not the cached ones; throws on a Jira error. */
+  async labelsNow(key: string): Promise<string[]> {
+    const { credentials } = await this.getConfiguration();
+    if (!credentials.domain || !credentials.email || !credentials.apiToken) throw new Error('Jira is not configured in Settings');
+    return (await this.jiraService.getTicketNow(credentials, key))?.labels ?? [];
+  }
+
+  async labelAddedTimes(key: string): Promise<Map<string, number>> {
+    const { credentials } = await this.getConfiguration();
+    if (!credentials.domain || !credentials.email || !credentials.apiToken) throw new Error('Jira is not configured in Settings');
+    return labelAdditions(await new JiraSprintClient(createJiraHttp(credentials)).changelog(key));
+  }
+
+  /** Throws with Jira's answer, so the caller can show why the labels stayed. */
+  async removeLabels(key: string, labels: string[]): Promise<void> {
+    const { credentials } = await this.getConfiguration();
+    if (!credentials.domain || !credentials.email || !credentials.apiToken) throw new Error('Jira is not configured in Settings');
+    await this.jiraService.removeLabels(credentials, key, labels);
+  }
+
+  /** Throws with Jira's answer; resolves to the comment id. */
+  async addComment(key: string, text: string): Promise<string | null> {
+    const { credentials } = await this.getConfiguration();
+    if (!credentials.domain || !credentials.email || !credentials.apiToken) throw new Error('Jira is not configured in Settings');
+    return this.jiraService.addComment(credentials, key, text);
   }
 
   /** The display name of the Jira account configured in Settings. */

@@ -10,11 +10,14 @@ const storage = new StorageService();
 const jira = new JiraAPI();
 const CACHE = 'workspace-resources';
 
+export const cgroupRoot = process.env.DOCK_CGROUP_ROOT || '/sys/fs/cgroup';
+export const procRoot = process.env.DOCK_PROC_ROOT || '/proc';
+
 /** The resources reader wired to the real cgroup and proc trees; DOCK_CGROUP_ROOT and DOCK_PROC_ROOT point it at a fixture. */
 export const workspaceResources = new WorkspaceResources({
   files: nodeFiles,
-  cgroupRoot: process.env.DOCK_CGROUP_ROOT || '/sys/fs/cgroup',
-  procRoot: process.env.DOCK_PROC_ROOT || '/proc',
+  cgroupRoot,
+  procRoot,
   home: os.homedir(),
   projectsDir: process.env.QONFLO_PROJECTS_DIR || path.join(os.homedir(), 'projects'),
   selfPid: process.pid,

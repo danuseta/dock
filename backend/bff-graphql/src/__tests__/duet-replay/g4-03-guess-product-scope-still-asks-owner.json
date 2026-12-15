@@ -1,0 +1,31 @@
+{
+  "id": "g4-03-guess-product-scope-still-asks-owner",
+  "cause": "guess-change-asked-owner",
+  "source": "audit question on #9: a product-scope change stays with the owner",
+  "reconstructed": true,
+  "kind": "guess-policy",
+  "input": {
+    "ticketKey": "QRD-1004",
+    "ac": "- Test data uses the shared QA account\n- The list shows ten rows per page",
+    "decision": {
+      "n": 73,
+      "status": "GUESS",
+      "text": "Should the page show ten rows or more?"
+    },
+    "job": {
+      "n": 73,
+      "answer": "change",
+      "text": "show ten rows",
+      "quote": {
+        "source": "ac",
+        "ref": "QRD-1004",
+        "text": "The list shows ten rows per page"
+      }
+    }
+  },
+  "shouldHave": {
+    "applied": false,
+    "ownerAsked": true,
+    "cites": []
+  }
+}

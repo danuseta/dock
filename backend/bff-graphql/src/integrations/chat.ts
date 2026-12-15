@@ -462,6 +462,8 @@ export class ChatService {
   private readonly openWaits = new Map<number, AbortController>();
   /** "Agents at once" of the orchestrator cron; wired by the cron so this file does not depend on it. null: no limit. */
   cronLimit: () => Promise<number | null> = async () => null;
+  /** The Conductor's word on a session's turn: a detail while it must wait, null when it may start. Wired by the Conductor like cronLimit. */
+  conductorGate: (session: { id: string; title: string; ticketKey: string | null; status: string; mode: string; origin: string; claudeSessionId: string | null }, message: { id: number }) => Promise<string | null> = async () => null;
   /** Told when a cron turn of a ticket starts, and when it ends cleanly: with the reason its run is stalled, or null. Wired by the cron like cronLimit. */
   cronTurn: (ticketKey: string, stalledDetail: string | null, ended: boolean) => Promise<unknown> = async () => undefined;
   /** Hears of every new request in a turn, for the phone notification. It must not throw. */
@@ -1492,6 +1494,11 @@ export class ChatService {
         if (session.statusDetail !== detail) await this.storage.updateChatSession(session.id, { statusDetail: detail });
         continue;
       }
+      const held = await this.conductorGate(session, message).catch(() => null);
+      if (held) {
+        if (session.statusDetail !== held) await this.storage.updateChatSession(session.id, { statusDetail: held });
+        continue;
+      }
       const takenAt = this.now();
       if (!await this.storage.moveChatMessage(message.id, message.sessionId, 'queued', 'taken', caps ? { takenAt } : {})) continue;
       await this.storage.updateChatSession(session.id, { status: 'running', statusDetail: null, lastDeltaAt: takenAt });
@@ -1504,7 +1511,7 @@ export class ChatService {
         forkFrom: session.forkFrom,
         // Every turn of the session runs on that Claude account instead of the machine's active one; a Judge turn is named.
         ...(session.account ? { account: session.account } : {}),
-        ...(session.title.startsWith('Judge-') ? { title: session.title } : {}),
+        ...(session.title.startsWith('Judge-') || session.title.startsWith('Duet-') ? { title: session.title } : {}),
         ...(session.ticketKey && !gm && !session.title.startsWith('Judge-') ? await this.lessonsFile(session.ticketKey).then((file) => (file ? { lessonsFile: file } : {}), () => ({})) : {}),
       };
       if (!caps) return taken;

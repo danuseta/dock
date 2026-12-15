@@ -1108,6 +1108,24 @@ test('a reviewer who asked for changes and went quiet after our fix reply is rem
   assert.strictEqual(reminderDue(row(messages, { state: 'CLOSED' }), WEBHOOK, new Date(FIX + 25 * 3600_000), 24), null);
 });
 
+test('no reminder while our last reply waits on the owner (DOCK-WAIT), even with reminders after it', () => {
+  const WAIT = T0 + 3 * 3600_000;
+  const messages = [
+    POST(),
+    message('562151672151801857', 'Shovian', ECHOPE_ON_IT, 'on it'),
+    message('562151672151801857', 'Shovian', ECHOPE_BLOCKERS, '1. ikon Code belum ada di judul editor'),
+    message(WEBHOOK, 'M Danu Seta W (DOCK)', WAIT, `mas Shovian, temuan 1 lagi aku konfirmasi ke owner
+DOCK-WAIT round 1 · owner`, { webhookId: WEBHOOK }),
+  ];
+  assert.strictEqual(reminderDue(row(messages), WEBHOOK, new Date(WAIT + 30 * 3600_000), 24), null, 'waiting on the owner');
+  const reminded = row([...messages, message(WEBHOOK, 'M Danu Seta W (DOCK)', WAIT + 25 * 3600_000, `<@562151672151801857> boleh dicek lagi?
+${REMIND_LINE}`, { webhookId: WEBHOOK })]);
+  assert.strictEqual(reminderDue(reminded, WEBHOOK, new Date(WAIT + 60 * 3600_000), 24), null, 'a reminder after the wait does not count');
+  const fixed = row([...messages, message(WEBHOOK, 'M Danu Seta W (DOCK)', WAIT + 2 * 3600_000, `mas Shovian, 1 temuan difix
+DOCK-FIX round 1 · head 1b0e6bb55`, { webhookId: WEBHOOK })]);
+  assert.ok(reminderDue(fixed, WEBHOOK, new Date(WAIT + 30 * 3600_000), 24), 'a fix reply after the wait is reminded again');
+});
+
 test('the tick posts one reminder to the quiet reviewer, mentioning only them, and none when the setting is off or the PR is closed', async () => {
   const FIX = T0 + 3 * 3600_000;
   const messages = [

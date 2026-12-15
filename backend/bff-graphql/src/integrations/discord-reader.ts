@@ -29,7 +29,7 @@ const JIRA_LINK = /https:\/\/[\w.-]+\.atlassian\.net\/browse\/([A-Z][A-Z0-9_]{1,
 export const NEEDS_YOU = new Set<ThreadState>(['FLOW_2', 'FLOW_4', 'YOUR_TURN', 'FLOW_5', 'REVIEW_ASKED']);
 export const SETTING_KEYS = { token: 'discordBotToken', guild: 'discordGuildId' } as const;
 /** Bumped when ThreadRow gains a field, so the next sync builds every stored row again. */
-export const ROW_VERSION = 9;
+export const ROW_VERSION = 10;
 /** Discord channel types that are threads. */
 const THREAD_TYPES = new Set([10, 11, 12]);
 
@@ -161,10 +161,12 @@ function doneBy(messages: ThreadMessage[], reporterId: string | null): ThreadMes
 }
 
 /** Where a thread stands for the owner. `messages` are oldest first; `slots` is how many reviewers a pull request asks for. */
-export function sortThread(kind: ChannelKind, followed: boolean, threadOwnerId: string | null, isClosed: boolean, messages: ThreadMessage[], me: string, tags: string[] = [], slots = DEFAULT_SLOTS): Sorted {
+export function sortThread(kind: ChannelKind, followed: boolean, threadOwnerId: string | null, isClosed: boolean, messages: ThreadMessage[], me: string, tags: string[] = [], slots = DEFAULT_SLOTS, ownWebhookId: string | null = null): Sorted {
   const last = <T>(items: T[]) => items[items.length - 1];
-  const mine = last(messages.filter((message) => message.mine));
-  const mention = last(messages.filter((message) => !message.mine && message.mentions.some((user) => user.me)));
+  // A post through the owner's own webhook (the PR bot or DOCK) answers for the owner; on it still counts only from the owner.
+  const ours = (message: ThreadMessage) => message.mine || (Boolean(ownWebhookId) && message.webhookId === ownWebhookId);
+  const mine = last(messages.filter(ours));
+  const mention = last(messages.filter((message) => !ours(message) && message.mentions.some((user) => user.me)));
   const claimMessage = last(messages.filter((message) => ON_IT.test(message.text)));
   const claim = claimMessage ? { messageId: claimMessage.id, authorId: claimMessage.authorId, author: claimMessage.author, mine: claimMessage.mine, at: claimMessage.at } : null;
   const ownMessage = last(messages.filter((message) => message.mine && ON_IT.test(message.text)));
@@ -172,7 +174,7 @@ export function sortThread(kind: ChannelKind, followed: boolean, threadOwnerId: 
   const claimerReply = claimMessage ? messages.find((message) => message.at > claimMessage.at && message.authorId === claimMessage.authorId) : undefined;
   const lastMessage = last(messages);
   const unanswered = mention && (!mine || mention.at > mine.at) ? mention : undefined;
-  const base = { claim, ownClaim, claimerRepliedAt: claimerReply?.at ?? null, mentionedAt: mention?.at ?? null, repliedAt: mine?.at ?? null };
+  const base = { claim, ownClaim, claimerRepliedAt: claimerReply?.at ?? null, mentionedAt: mention?.at ?? null, repliedAt: last(messages.filter((message) => message.mine))?.at ?? null };
   const result = (state: ThreadState, why: string): Sorted => ({ state, why, ...base });
 
   if (isClosed) return result('CLOSED', 'Archived in Discord');
@@ -183,8 +185,8 @@ export function sortThread(kind: ChannelKind, followed: boolean, threadOwnerId: 
     return followed ? result('FOLLOWING', 'You follow this thread') : result('NOT_YOURS', 'Not about you');
   }
   if (kind === 'pr') {
-    if (threadOwnerId === me) {
-      return lastMessage && !lastMessage.mine ? result('FLOW_5', `${lastMessage.author} commented on your pull request`) : result('WAITING_ON_REPORTER', 'You wrote last; waiting for reviewers');
+    if (threadOwnerId === me || (Boolean(ownWebhookId) && threadOwnerId === ownWebhookId)) {
+      return lastMessage && !ours(lastMessage) ? result('FLOW_5', `${lastMessage.author} commented on your pull request`) : result('WAITING_ON_REPORTER', 'You wrote last; waiting for reviewers');
     }
     // A tag through a role asks the owner only while a reviewer slot is free or the owner is one of the reviewers.
     const mineOnIt = messages.some((message) => message.mine && ON_IT.test(message.text));
@@ -215,11 +217,11 @@ export function sortThread(kind: ChannelKind, followed: boolean, threadOwnerId: 
 const tagsOf = (thread: RawThread, tagNames: Map<string, string>) => (thread.applied_tags ?? []).map((id) => tagNames.get(id)).filter((name): name is string => Boolean(name));
 
 /** One thread as a row; `channel` is the followed channel it belongs to, or the followed thread itself. */
-export function buildRow(channel: Channel, guildId: string, thread: RawThread, tagNames: Map<string, string>, raw: RawMessage[], me: string, server: ServerNames = NO_NAMES): ThreadRow {
+export function buildRow(channel: Channel, guildId: string, thread: RawThread, tagNames: Map<string, string>, raw: RawMessage[], me: string, server: ServerNames = NO_NAMES, ownWebhookId: string | null = null): ThreadRow {
   const messages = [...raw].sort((a, b) => a.timestamp.localeCompare(b.timestamp)).map((message) => toMessage(message, me, server));
   const tags = tagsOf(thread, tagNames);
   const slots = slotsOf(messages, thread.owner_id ?? null, tags);
-  const sorted = sortThread(channel.kind, channel.thread, thread.owner_id ?? null, closed(thread), messages, me, tags, slots);
+  const sorted = sortThread(channel.kind, channel.thread, thread.owner_id ?? null, closed(thread), messages, me, tags, slots, ownWebhookId);
   const poster = messages.find((message) => message.authorId === thread.owner_id);
   const createdById = poster?.authorId ?? thread.owner_id ?? null;
   const onIt = [...new Set(messages.filter((message) => ON_IT.test(message.text) && !(channel.kind === 'pr' && message.authorId === thread.owner_id)).map((message) => message.author))];
@@ -257,6 +259,8 @@ export interface ReaderDeps {
   setting(key: string): Promise<string | null>;
   /** The owner's Discord user id, kept in Settings > Discord. */
   ownerId(): Promise<string>;
+  /** The id of the owner's own Discord webhook, from Settings > Discord; a thread it opened is the owner's. */
+  ownWebhookId?(): Promise<string | null>;
   /** A GET, or a POST of `body` when one is given. */
   request(path: string, token: string, body?: unknown): Promise<DiscordResponse>;
   sleep(ms: number): Promise<void>;
@@ -277,6 +281,10 @@ interface RawChannel extends RawThread { available_tags?: Array<{ id: string; na
 
 export class DiscordReader {
   private running: Promise<SyncStatus> | null = null;
+
+  private async ownWebhook(): Promise<string | null> {
+    return this.deps.ownWebhookId ? await this.deps.ownWebhookId().catch(() => null) : null;
+  }
   private requests = 0;
   /** Refreshed attachment links by the link stored in the row. */
   private readonly fresh = new Map<string, string>();
@@ -358,6 +366,7 @@ export class DiscordReader {
       if (!config) throw new DiscordReaderError('Discord reader is not set up');
       const me = await this.deps.ownerId();
       if (!me) throw new DiscordReaderError('Set your Discord user id in Settings > Discord');
+      const ownWebhook = await this.ownWebhook();
       const now = this.deps.now();
       const tagNames = new Map<string, string>();
       const containers = new Map<string, Channel>();
@@ -397,7 +406,7 @@ export class DiscordReader {
         const kept = stored.get(thread.id);
         const unchanged = kept && kept.version === ROW_VERSION && kept.kind === channel.kind && kept.lastMessageId === (thread.last_message_id ?? null) && (kept.state === 'CLOSED') === closed(thread) && JSON.stringify(kept.tags) === JSON.stringify(tagsOf(thread, tagNames));
         if (!unchanged) server ??= await this.serverNames(config, me);
-        const row = unchanged ? kept : buildRow(channel, config.guild, thread, tagNames, await this.get<RawMessage[]>(`/channels/${thread.id}/messages?limit=50`, config.token), me, server ?? NO_NAMES);
+        const row = unchanged ? kept : buildRow(channel, config.guild, thread, tagNames, await this.get<RawMessage[]>(`/channels/${thread.id}/messages?limit=50`, config.token), me, server ?? NO_NAMES, ownWebhook);
         // A PR review channel lists every pull request, so its slots and passes show for the whole team.
         if (row.state !== 'NOT_YOURS' || row.kind === 'pr') rows.push(row);
       }
@@ -471,7 +480,7 @@ export class DiscordReader {
         this.server ??= await this.serverNames(config, me);
         const thread = await this.get<RawThread>(`/channels/${id}`, config.token);
         const raw = await this.get<RawMessage[]>(`/channels/${id}/messages?limit=50`, config.token);
-        const row = buildRow(channel, config.guild, thread, this.tagNames, raw, me, this.server);
+        const row = buildRow(channel, config.guild, thread, this.tagNames, raw, me, this.server, await this.ownWebhook());
         if (row.state === 'NOT_YOURS' && row.kind !== 'pr') await this.deps.removeOne(id);
         else await this.deps.saveOne(row);
         await this.deps.saveStatus({ ...(await this.deps.status()), syncedAt: this.deps.now().toISOString(), error: null });

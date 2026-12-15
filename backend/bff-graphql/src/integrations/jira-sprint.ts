@@ -180,6 +180,20 @@ export function compactIssue(issue: any, histories: any[]): SprintIssue {
   };
 }
 
+export function labelAdditions(histories: any[]): Map<string, number> {
+  const added = new Map<string, number>();
+  for (const history of histories) {
+    for (const item of history.items ?? []) {
+      if (item.field !== 'labels') continue;
+      const before = new Set(String(item.fromString ?? '').split(/\s+/).filter(Boolean));
+      const after = new Set(String(item.toString ?? '').split(/\s+/).filter(Boolean));
+      for (const label of after) if (!before.has(label)) added.set(label, Date.parse(history.created));
+      for (const label of before) if (!after.has(label)) added.delete(label);
+    }
+  }
+  return added;
+}
+
 export class JiraSprintClient {
   constructor(private readonly http: JiraHttp) {}
 
@@ -370,12 +384,12 @@ export class JiraSprintClient {
   }
 
   /** The ticket's comments, oldest first, as Jira returned their bodies. */
-  async comments(key: string): Promise<Array<{ created: string; body: unknown }>> {
-    const comments: Array<{ created: string; body: unknown }> = [];
+  async comments(key: string): Promise<Array<{ id: string; created: string; body: unknown; authorId?: string | null }>> {
+    const comments: Array<{ id: string; created: string; body: unknown; authorId?: string | null }> = [];
     for (let startAt = 0; startAt < 1000; ) {
       const page = await this.http.get(`/rest/api/3/issue/${encodeURIComponent(key)}/comment`, { startAt, maxResults: PAGE_SIZE, orderBy: 'created' });
       const values = page?.comments || [];
-      comments.push(...values.map((comment: any) => ({ created: String(comment.created ?? ''), body: comment.body ?? null })));
+      comments.push(...values.map((comment: any) => ({ id: String(comment.id ?? ''), created: String(comment.created ?? ''), body: comment.body ?? null, authorId: typeof comment.author?.accountId === 'string' ? comment.author.accountId : null })));
       if (!values.length || startAt + values.length >= (page.total ?? 0)) return comments;
       startAt += values.length;
     }

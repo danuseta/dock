@@ -23,6 +23,8 @@ export interface PrFollowUpInput {
   settings: Record<string, unknown>;
   tickets: Array<{ key: string; issueType?: string | null }>;
   notes?: string | null;
+  /** A UAT fix needs one approval, whatever the tickets' issue type. */
+  uatFix?: boolean;
 }
 
 /** The saved tag template, checked: at most 1000 characters and only the {{role}} and {{slots}} fields. */
@@ -42,6 +44,11 @@ export const normalizePrTagRole = (value?: string | null) => value?.trim().repla
 export function slotsFor(issueTypes: Array<string | null | undefined>): '-1' | '-2' | null {
   if (issueTypes.some((type) => typeof type !== 'string' || !type.trim())) return null;
   return issueTypes.length > 0 && issueTypes.every((type) => type?.trim().toLowerCase() === 'bug') ? '-1' : '-2';
+}
+
+export function approvalsNeeded(input: { issueTypes: Array<string | null | undefined>; uatFix?: boolean; titles?: string[] }): 1 | 2 {
+  if (input.uatFix || (input.titles ?? []).some((title) => /\[hotfix\]/i.test(title))) return 1;
+  return slotsFor(input.issueTypes) === '-1' ? 1 : 2;
 }
 
 export function prTagMessage(template: string, role: string, slots: string): string {
@@ -75,7 +82,7 @@ export async function sendPrFollowUps(deps: PrFollowUpDeps, input: PrFollowUpInp
       } catch {
         template = DEFAULT_PR_TAG_TEMPLATE;
       }
-      const slots = slotsFor(input.tickets.map((ticket) => ticket.issueType));
+      const slots = input.uatFix ? '-1' : slotsFor(input.tickets.map((ticket) => ticket.issueType));
       if (!slots) {
         const unread = input.tickets.filter((ticket) => !ticket.issueType?.trim()).map((ticket) => ticket.key).join(', ');
         await notify({ title: `${key}: tagged ${role} with -2`, body: `Jira gave no issue type for ${unread}, so DOCK asked for two reviewers.`, url: ticketUrl(key), tag: `pr-tag-slots-${key}` });

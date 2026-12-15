@@ -295,6 +295,14 @@ test('onTurnEnded fires for every turn end, a cron session and a failed turn inc
   assert.strictEqual(ended.length, 2);
 });
 
+test('a Duet turn carries its session title to the bridge, so the bridge applies the read-only Duet profile', async () => {
+  const { service } = clockedService();
+  const duet = await service.createSession({ title: 'Duet-M-Danu-Seta-W-20261203', origin: 'cron' });
+  await service.sendMessage(duet.id, '# Duet wake', MACHINES);
+  const taken = await service.claim({ wait: 0 }, undefined, 'laptop') as { message: { sessionId: string; title?: string } };
+  assert.deepStrictEqual([taken.message.sessionId, taken.message.title], [duet.id, 'Duet-M-Danu-Seta-W-20261203']);
+});
+
 test('a session opened with a Claude account hands it to the bridge on the claim; one without carries none', async () => {
   const { service } = clockedService();
   const judge = await service.createSession({ title: 'Judge-a3c23286', origin: 'cron', account: ' claude4 ' });
@@ -971,6 +979,31 @@ test('claim: an owner reply or a review in a cron session takes no cron slot, an
   for (const message of memory.messages()) if (message.sessionId === build.id && message.state === 'taken') message.state = 'done';
   await chat.sendMessage(next.id, 'build', ['workspace']);
   assert.strictEqual((await chat.claim({ wait: 0 }, undefined, 'workspace')).message?.sessionId, next.id, 'the running reply leaves the cron slot free');
+});
+
+test('claim: a session the Conductor holds waits with its reason and keeps its place; a gate error never blocks', async () => {
+  const memory = memoryStorage();
+  const chat = new ChatService(memory.storage, () => new Date('2026-10-14T03:00:00.000Z'), async () => undefined);
+  const asked: string[] = [];
+  let hold: string | null = 'Held by Conductor: load 76 ≥ 15';
+  chat.conductorGate = async (session) => { asked.push(session.title); return session.title.startsWith('Task-') ? hold : null; };
+  const task = await chat.createSession({ machine: 'workspace', ticketKey: 'QRD-1', title: 'Task-QRD-1', origin: 'cron' });
+  const manual = await chat.createSession({ machine: 'workspace', ticketKey: 'QRD-9', title: 'Manual' });
+  await chat.sendMessage(task.id, 'build', ['workspace']);
+  await chat.sendMessage(manual.id, 'hi', ['workspace']);
+  assert.strictEqual((await chat.claim({ wait: 0 }, undefined, 'workspace')).message?.sessionId, manual.id, 'the held session is skipped, the next one runs');
+  assert.strictEqual(memory.sessions.get(task.id).statusDetail, 'Held by Conductor: load 76 ≥ 15');
+  assert.strictEqual((await chat.claim({ wait: 0 }, undefined, 'workspace')).message, null);
+  hold = null;
+  assert.strictEqual((await chat.claim({ wait: 0 }, undefined, 'workspace')).message?.sessionId, task.id, 'it starts once the hold clears');
+  assert.strictEqual(memory.sessions.get(task.id).statusDetail, null);
+  assert.ok(asked.includes('Task-QRD-1'));
+
+  const broken = new ChatService(memoryStorage().storage, () => new Date('2026-10-14T03:00:00.000Z'), async () => undefined);
+  broken.conductorGate = async () => { throw new Error('db down'); };
+  const other = await broken.createSession({ machine: 'workspace', ticketKey: 'QRD-2', title: 'Task-QRD-2', origin: 'cron' });
+  await broken.sendMessage(other.id, 'build', ['workspace']);
+  assert.strictEqual((await broken.claim({ wait: 0 }, undefined, 'workspace')).message?.sessionId, other.id);
 });
 
 test('a cron session keeps the options the cron sends, so it shows Auto; a manual session keeps its defaults', async () => {

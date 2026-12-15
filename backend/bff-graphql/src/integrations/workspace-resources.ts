@@ -13,7 +13,7 @@ export interface Leftover { ticketKey: string; status: string | null; bytes: num
 export interface MemorySample { at: string; bytes: number }
 export interface ResourcesView {
   at: string;
-  memory: { current: number; max: number | null; anon: number | null; samples: MemorySample[] };
+  memory: { current: number; max: number | null; anon: number | null; inactiveFile?: number | null; samples: MemorySample[] };
   cpu: { percent: number | null; limit: number | null; load1: number | null };
   disk: { total: number; used: number } | null;
   oom: { total: number; today: number };
@@ -79,6 +79,12 @@ export function cpuLimit(text: string | null): number | null {
 export function memoryMax(text: string | null): number | null {
   const value = (text ?? '').trim();
   return /^\d+$/.test(value) ? Number(value) : null;
+}
+
+/** MemAvailable of /proc/meminfo in bytes, or null. */
+export function memAvailable(text: string | null): number | null {
+  const match = /^MemAvailable:\s+(\d+)\s*kB/m.exec(text ?? '');
+  return match ? Number(match[1]) * 1024 : null;
 }
 
 export function loadOne(text: string | null): number | null {
@@ -309,9 +315,10 @@ export class WorkspaceResources {
     const prefix = [...statuses.keys()][0]?.split('-')[0] ?? 'QRD';
     const keyOf = (number: string) => [...statuses.keys()].find((key) => key.endsWith(`-${number}`)) ?? `${prefix}-${number}`;
     const grouped = groupProcesses(processes, { selfPid: this.deps.selfPid, projectsDir: this.deps.projectsDir, keyOf });
+    const memoryStat = keyValues(this.file(cgroupRoot, 'memory.stat'));
     this.latest = {
       at: now.toISOString(),
-      memory: { current, max: memoryMax(this.file(cgroupRoot, 'memory.max')), anon: keyValues(this.file(cgroupRoot, 'memory.stat')).get('anon') ?? null, samples: [...this.samples] },
+      memory: { current, max: memoryMax(this.file(cgroupRoot, 'memory.max')), anon: memoryStat.get('anon') ?? null, inactiveFile: memoryStat.get('inactive_file') ?? null, samples: [...this.samples] },
       cpu: { percent, limit, load1: loadOne(this.file(procRoot, 'loadavg')) },
       disk: this.deps.files.disk(this.deps.home),
       oom,

@@ -1,5 +1,5 @@
 import { gql } from '@apollo/client';
-import { CHAT_INTERACTION_FIELDS, CHAT_MESSAGE_FIELDS, CHAT_SESSION_FIELDS, CLAUDE_ACCOUNTS_FIELDS, DISCORD_THREAD_FIELDS, QA_LOCAL_FIELDS } from './queries';
+import { DUET_PLAN_ITEM_FIELDS, CHAT_INTERACTION_FIELDS, CHAT_MESSAGE_FIELDS, CHAT_SESSION_FIELDS, CLAUDE_ACCOUNTS_FIELDS, DISCORD_THREAD_FIELDS, QA_LOCAL_FIELDS, TICKET_GRADE_FIELDS } from './queries';
 
 export const SAVE_DEMO_LINK = gql`
   mutation SaveDemoLink($ticketKey: String!, $url: String!) {
@@ -39,6 +39,12 @@ export const UPDATE_SETTINGS = gql`
   }
 `;
 
+export const UPDATE_REVIEW_PERSONALITIES = gql`
+  mutation UpdateReviewPersonalities($personalities: String!, $pin: String!) {
+    updateReviewPersonalities(personalities: $personalities, pin: $pin)
+  }
+`;
+
 export const CANCEL_AUTO_REVIEW_POST = gql`
   mutation CancelAutoReviewPost($id: ID!) {
     cancelAutoReviewPost(id: $id)
@@ -48,6 +54,18 @@ export const CANCEL_AUTO_REVIEW_POST = gql`
 export const EDIT_AUTO_REVIEW_POST = gql`
   mutation EditAutoReviewPost($id: ID!, $text: String!) {
     editAutoReviewPost(id: $id, text: $text)
+  }
+`;
+
+export const KEEP_AUTO_REVIEW_BLOCKER = gql`
+  mutation KeepAutoReviewBlocker($id: ID!) {
+    keepAutoReviewBlocker(id: $id)
+  }
+`;
+
+export const ACCEPT_AUTO_REVIEW_ARGUMENT = gql`
+  mutation AcceptAutoReviewArgument($id: ID!) {
+    acceptAutoReviewArgument(id: $id)
   }
 `;
 
@@ -330,6 +348,18 @@ export const CLEAR_TICKET_WORK_ORDER = gql`
 export const SET_TICKET_MANUAL = gql`
   mutation SetTicketManual($ticketKey: String!, $manual: Boolean!) {
     setTicketManual(ticketKey: $ticketKey, manual: $manual)
+  }
+`;
+
+export const GRADE_TICKET_AGAIN = gql`
+  mutation GradeTicketAgain($key: String!) {
+    gradeTicketAgain(key: $key) { ${TICKET_GRADE_FIELDS} }
+  }
+`;
+
+export const START_TICKET_ANYWAY = gql`
+  mutation StartTicketAnyway($key: String!) {
+    startTicketAnyway(key: $key) { ${TICKET_GRADE_FIELDS} }
   }
 `;
 
@@ -635,5 +665,160 @@ export const DELETE_LESSON = gql`
 export const APPROVE_LESSON_CODE = gql`
   mutation ApproveLessonCode($id: ID!) {
     approveLessonCode(id: $id) { ${LESSON_FIELDS} }
+  }
+`;
+
+export const START_DUET = gql`
+  mutation StartDuet {
+    startDuet { developer state sessionId paused since unseen needsYou promptVersion actionsToday }
+  }
+`;
+
+export const DUET_DISMISS_DRAFT = gql`
+  mutation DuetDismissDraft($id: ID!) {
+    duetDismissDraft(id: $id)
+  }
+`;
+
+export const DUET_SEND_DRAFT = gql`
+  mutation DuetSendDraft($id: ID!, $pin: String!) {
+    duetSendDraft(id: $id, pin: $pin) { id state result }
+  }
+`;
+
+export const DUET_UNDO_ACTION = gql`
+  mutation DuetUndoAction($id: ID!) {
+    duetUndoAction(id: $id) { ok reason }
+  }
+`;
+
+export const DUET_QA_STOP = gql`
+  mutation DuetQaStop($key: String!) {
+    duetQaStop(key: $key) { ok reason }
+  }
+`;
+
+export const DUET_QA_PRIORITIZE = gql`
+  mutation DuetQaPrioritize($key: String!) {
+    duetQaPrioritize(key: $key) { ok reason }
+  }
+`;
+
+export const DUET_ADD_POLICY = gql`
+  mutation DuetAddPolicy($input: DuetPolicyInput!) {
+    duetAddPolicy(input: $input) { id scope text priority expiresAt source enabled seeded informational }
+  }
+`;
+
+export const DUET_SET_POLICY = gql`
+  mutation DuetSetPolicy($id: ID!, $enabled: Boolean!) {
+    duetSetPolicy(id: $id, enabled: $enabled) { id scope text priority expiresAt source enabled seeded informational }
+  }
+`;
+
+export const DUET_OVERRIDE_APPROVALS = gql`
+  mutation DuetOverrideApprovals($key: String!, $prNumber: Int!, $reason: String!, $expectedSha: String!, $pin: String!) {
+    duetOverrideApprovals(key: $key, prNumber: $prNumber, reason: $reason, expectedSha: $expectedSha, pin: $pin) { ok reason }
+  }
+`;
+
+export const SET_DUET_PAUSED = gql`
+  mutation SetDuetPaused($paused: Boolean!) {
+    setDuetPaused(paused: $paused) { developer state sessionId paused since unseen needsYou promptVersion actionsToday }
+  }
+`;
+
+export const SET_DUET_SETTINGS = gql`
+  mutation SetDuetSettings($input: DuetSettingsInput!, $pin: String) {
+    setDuetSettings(input: $input, pin: $pin) { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof autoStartAnyway retryBrake flakyQuarantine qaAutoHeal duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap stopOps clearQaLabels qaPriority shellOps limitResume quotaPlanner autoGuess escalation needYouQuota digestHours ownerOverride claimCritic delegationCheck schedule riskRadar workspaceOffAt teamNudge uatLiaison uatLiaisonReply roleSplit plannerModel crossCheck dryRun undo proposeFix retro handsOff }
+  }
+`;
+
+export const SEND_DUET_MESSAGE = gql`
+  mutation SendDuetMessage($text: String!, $replyToId: ID) {
+    sendDuetMessage(text: $text, replyToId: $replyToId) { id role level text at resolved unseen table { columns rows } actions { id label primary href done } replyTo { id role text at } }
+  }
+`;
+
+export const ANSWER_DUET = gql`
+  mutation AnswerDuet($messageId: ID!, $actionId: String!) {
+    answerDuet(messageId: $messageId, actionId: $actionId) { id role level text at resolved unseen table { columns rows } actions { id label primary href done } }
+  }
+`;
+
+export const DUET_ACTIVITY = gql`
+  mutation DuetActivity($kind: String!) {
+    duetActivity(kind: $kind)
+  }
+`;
+
+export const MARK_DUET_SEEN = gql`
+  mutation MarkDuetSeen {
+    markDuetSeen
+  }
+`;
+
+export const MOVE_PLAN_ITEM = gql`
+  ${DUET_PLAN_ITEM_FIELDS}
+  mutation MovePlanItem($id: ID!, $toIndex: Int!) {
+    movePlanItem(id: $id, toIndex: $toIndex) { date workable held changes updatedAt items { ...DuetPlanItemFields } }
+  }
+`;
+
+export const LOCK_PLAN_ITEM = gql`
+  ${DUET_PLAN_ITEM_FIELDS}
+  mutation LockPlanItem($id: ID!, $locked: Boolean!) {
+    lockPlanItem(id: $id, locked: $locked) { ...DuetPlanItemFields }
+  }
+`;
+
+export const ADD_PLAN_ITEM = gql`
+  ${DUET_PLAN_ITEM_FIELDS}
+  mutation AddPlanItem($input: DuetPlanItemInput!) {
+    addPlanItem(input: $input) { date workable held changes updatedAt items { ...DuetPlanItemFields } }
+  }
+`;
+
+export const REMOVE_PLAN_ITEM = gql`
+  ${DUET_PLAN_ITEM_FIELDS}
+  mutation RemovePlanItem($id: ID!) {
+    removePlanItem(id: $id) { date workable held changes updatedAt items { ...DuetPlanItemFields } }
+  }
+`;
+
+export const SET_PLAN_ITEM_STATE = gql`
+  ${DUET_PLAN_ITEM_FIELDS}
+  mutation SetPlanItemState($id: ID!, $state: String!) {
+    setPlanItemState(id: $id, state: $state) { ...DuetPlanItemFields }
+  }
+`;
+
+export const SET_CONDUCTOR_LIMITS = gql`
+  mutation SetConductorLimits($input: ConductorLimitsInput!) {
+    setConductorLimits(input: $input) { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
+  }
+`;
+
+export const SET_DUET_DAILY = gql`
+  mutation SetDuetDaily($input: DuetDailyInput!) {
+    setDuetDaily(input: $input) { enabled startHour workDays showOnHome template }
+  }
+`;
+
+export const SET_DUET_PERSONA = gql`
+  mutation SetDuetPersona($input: DuetPersonaInput!) {
+    setDuetPersona(input: $input) { name voice rules }
+  }
+`;
+
+export const HOLD_DUET_START = gql`
+  mutation HoldDuetStart($ticketKey: String!) {
+    holdDuetStart(ticketKey: $ticketKey) { ticketKey answer reason dependsOn dependsOnStatus by at }
+  }
+`;
+
+export const ASK_DUET_START_AGAIN = gql`
+  mutation AskDuetStartAgain($ticketKey: String!) {
+    askDuetStartAgain(ticketKey: $ticketKey) { ticketKey answer reason dependsOn dependsOnStatus by at }
   }
 `;

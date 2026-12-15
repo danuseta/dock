@@ -1,0 +1,14 @@
+{
+  "id": "env-10-own-comment-is-not-a-qa-finding",
+  "cause": "environment",
+  "kind": "triage",
+  "source": "audit gap #33, Bukti K: the laptop's own comment 22821 opened a fix session for 1001",
+  "reconstructed": true,
+  "input": {
+    "comment": "Gw cek manual, TC006 dan TC009 masih merah di UAT",
+    "acCount": 4
+  },
+  "shouldHave": {
+    "cause": "unknown"
+  }
+}

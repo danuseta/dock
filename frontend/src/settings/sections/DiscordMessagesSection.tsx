@@ -1,8 +1,9 @@
-import { useRef } from 'react';
-import { Lock } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Crown, Lock, Pencil, Plus } from 'lucide-react';
 import { Badge, Button, Checkbox, Input, Select, Textarea } from '../../components/ui';
 import { DEFAULT_DISCORD_MESSAGE_TEMPLATE, DEFAULT_PR_TAG_TEMPLATE, MAX_PR_TAG_ROLE_LENGTH, MAX_PR_TAG_TEMPLATE_LENGTH, getPrTagError, renderDiscordMessageTemplate, renderPrTag } from '../../lib/discordTemplate';
-import { DEFAULT_REVIEW_POST_TEMPLATE, DEFAULT_REVIEW_REPLY_TEMPLATE, DEFAULT_REVIEW_SKILL, MAX_TEMPLATE_CHARS, MESSAGE_FORMATS, MESSAGE_KEYS, MESSAGE_MARKER, TEMPLATE_PLACEHOLDERS, previewMessage, type MessageKind } from '../../lib/reviewMessages';
+import { DEFAULT_PERSONALITIES, DEFAULT_REVIEW_POST_TEMPLATE, DEFAULT_REVIEW_REPLY_TEMPLATE, DEFAULT_REVIEW_SKILL, MAX_PERSONALITY_DESCRIPTION, MAX_PERSONALITY_NAME, MAX_TEMPLATE_CHARS, MESSAGE_FORMATS, MESSAGE_KEYS, MESSAGE_MARKER, TEMPLATE_PLACEHOLDERS, personalityError, previewMessage, withPersonality, type MessageKind, type Personality } from '../../lib/reviewMessages';
+import { saveErrorText } from '../../lib/saveError';
 import { sectionErrors, type SectionValues } from '../sections';
 import { SettingRow, SettingsCard } from '../SettingsParts';
 
@@ -45,8 +46,9 @@ const ReviewerTagCard = ({ values, set }: { values: SectionValues; set: (key: st
   );
 };
 
-const ReviewMessageCard = ({ kind, values, set, skills }: { kind: MessageKind; values: SectionValues; set: (key: string, value: string) => void; skills: string[] }) => {
+const ReviewMessageCard = ({ kind, values, set, skills, personalities }: { kind: MessageKind; values: SectionValues; set: (key: string, value: string) => void; skills: string[]; personalities: Personality[] }) => {
   const keys = MESSAGE_KEYS[kind];
+  const chosen = personalities.find((item) => item.name === values[keys.personality])?.name ?? personalities[0]?.name;
   const info = REVIEW_MESSAGES[kind];
   const format = values[keys.format];
   const skill = values[keys.skill];
@@ -72,6 +74,19 @@ const ReviewMessageCard = ({ kind, values, set, skills }: { kind: MessageKind; v
           <div className="mt-2 flex items-center justify-between gap-2"><Badge>{template.length}/{MAX_TEMPLATE_CHARS}</Badge><Button size="sm" variant="ghost" onClick={() => set(keys.template, info.fallback)}>Restore default</Button></div>
         </div>
       )}
+      {format === 'personality' && (
+        <div className="mb-3">
+          <div className="flex flex-col gap-1.5" role="radiogroup" aria-label={`${info.title} personality`}>
+            {personalities.map((item) => (
+              <button key={item.name} type="button" role="radio" aria-checked={chosen === item.name} onClick={() => set(keys.personality, item.name)} className={`flex items-start gap-2.5 rounded-xs border px-3 py-2 text-left text-sm max-[900px]:min-h-11 ${chosen === item.name ? 'border-accent bg-accent-dim' : 'border-border bg-surface-1 hover:border-border-glow'}`}>
+                <span className={`mt-1 size-3 flex-none rounded-full border ${chosen === item.name ? 'border-accent bg-accent' : 'border-muted-foreground'}`} aria-hidden="true" />
+                <span className="min-w-0"><b className="font-semibold text-foreground">{item.name}</b><span className="block text-pretty text-xs text-muted-foreground">{item.description}</span></span>
+              </button>
+            ))}
+          </div>
+          <p className="mt-1 text-pretty text-xs text-muted-foreground">The session writes the message with {DEFAULT_REVIEW_SKILL} in this voice. The Guild Master adds and edits personalities.</p>
+        </div>
+      )}
       {format === 'builtin' && <p className="mb-3 text-pretty text-xs text-muted-foreground">DOCK writes the reply from the round: what was fixed at which commit, and what was left as is and why.</p>}
       <div className="rounded-md border border-border bg-[oklch(0.19_0.01_265)] p-4">
         <p className="mb-2 flex items-center gap-2 font-display text-sm font-bold"><span className="size-6 rounded-full bg-status-discord" aria-hidden="true" />DOCK <Badge className="px-1.5 py-0 text-[0.6rem]">APP</Badge><Badge variant="accent" className="ml-auto px-1.5 py-0 text-[0.6rem]">preview</Badge></p>
@@ -83,7 +98,73 @@ const ReviewMessageCard = ({ kind, values, set, skills }: { kind: MessageKind; v
   );
 };
 
-export const DiscordMessagesSection = ({ values, set, skills = [] }: { values: SectionValues; set: (key: string, value: string) => void; skills?: string[] }) => {
+interface PersonalityDraft { index: number | null; name: string; description: string; pin: string }
+
+export type SavePersonalities = (personalities: string, pin: string) => Promise<boolean>;
+
+const GuildPersonalitiesCard = ({ personalities, onSave }: { personalities: Personality[]; onSave?: SavePersonalities }) => {
+  const [draft, setDraft] = useState<PersonalityDraft | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const canEdit = Boolean(onSave);
+  const open = (index: number | null) => {
+    const item = index === null ? null : personalities[index];
+    setDraft({ index, name: item?.name ?? '', description: item?.description ?? '', pin: '' });
+    setError(null);
+  };
+  const submit = async () => {
+    if (!draft || !onSave) return;
+    const invalid = personalityError(personalities, draft, draft.index);
+    if (invalid) { setError(invalid); return; }
+    if (!draft.pin) { setError('Enter the master PIN to save as Guild Master.'); return; }
+    setLoading(true);
+    try {
+      if (!(await onSave(JSON.stringify(withPersonality(personalities, draft, draft.index)), draft.pin))) { setError('Not saved. Check the connection, then try again.'); return; }
+      setDraft(null);
+      setError(null);
+    } catch (failure) {
+      setError(saveErrorText(failure));
+    } finally {
+      setLoading(false);
+    }
+  };
+  const form = draft && (
+    <div className="flex flex-col gap-2 rounded-xs border border-accent bg-surface-0 p-3">
+      <Input aria-label="Personality name" placeholder="Name" value={draft.name} maxLength={MAX_PERSONALITY_NAME} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
+      <Textarea aria-label="Personality description" placeholder="How the session writes in this voice" className="min-h-[64px] text-sm" value={draft.description} maxLength={MAX_PERSONALITY_DESCRIPTION} onChange={(event) => setDraft({ ...draft, description: event.target.value })} />
+      <Input type="password" inputMode="numeric" autoComplete="off" aria-label="Guild Master PIN" placeholder="Master PIN" className="w-40 font-mono" value={draft.pin} onChange={(event) => setDraft({ ...draft, pin: event.target.value })} />
+      {error && <p className="m-0 text-pretty text-xs text-status-conflict" role="alert">{error}</p>}
+      <div className="flex justify-end gap-2">
+        <Button size="sm" variant="ghost" onClick={() => { setDraft(null); setError(null); }}>Cancel</Button>
+        <Button size="sm" disabled={loading} onClick={() => void submit()}>{loading ? 'Saving' : 'Save'}</Button>
+      </div>
+    </div>
+  );
+  return (
+    <SettingsCard
+      title="Guild personalities"
+      caption={canEdit ? 'Only the Guild Master edits this list, with the master PIN. Every DOCK in the guild can pick one.' : 'Only the Guild Master edits this list. Set a master PIN in Security to edit it. Every DOCK in the guild can pick one.'}
+      aside={canEdit ? <Button size="sm" variant="ghost" disabled={Boolean(draft)} onClick={() => open(null)}><Plus size={14} aria-hidden="true" />New personality</Button> : <Badge><Crown size={11} aria-hidden="true" />Guild Master</Badge>}
+    >
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {personalities.map((item, index) => (
+          <li key={item.name}>
+            {draft?.index === index ? form : (
+              <div className="flex items-start justify-between gap-3 rounded-xs border border-border bg-surface-1 px-3 py-2">
+                <span className="min-w-0 text-sm"><b className="font-semibold text-foreground">{item.name}</b><span className="block text-pretty text-xs text-muted-foreground">{item.description}</span></span>
+                {canEdit && <Button size="sm" variant="ghost" disabled={Boolean(draft)} aria-label={`Edit ${item.name}`} onClick={() => open(index)}><Pencil size={13} aria-hidden="true" />Edit</Button>}
+              </div>
+            )}
+          </li>
+        ))}
+        {draft?.index === null && <li>{form}</li>}
+      </ul>
+      <p className="mt-2 text-pretty text-xs text-muted-foreground">Skill and DOCK template still work as before. The marker line stays.</p>
+    </SettingsCard>
+  );
+};
+
+export const DiscordMessagesSection = ({ values, set, skills = [], personalities = DEFAULT_PERSONALITIES, onSavePersonalities }: { values: SectionValues; set: (key: string, value: string) => void; skills?: string[]; personalities?: Personality[]; onSavePersonalities?: SavePersonalities }) => {
   const templateRef = useRef<HTMLTextAreaElement>(null);
   const template = values.discordMessageTemplate;
   const tagError = getPrTagError(values.prTagTemplate, values.prTagRole);
@@ -122,9 +203,10 @@ export const DiscordMessagesSection = ({ values, set, skills = [] }: { values: S
     </div>
     <ReviewerTagCard values={values} set={set} />
     <div className="grid grid-cols-2 gap-5 max-[1100px]:grid-cols-1">
-      <ReviewMessageCard kind="post" values={values} set={set} skills={skills} />
-      <ReviewMessageCard kind="reply" values={values} set={set} skills={skills} />
+      <ReviewMessageCard kind="post" values={values} set={set} skills={skills} personalities={personalities} />
+      <ReviewMessageCard kind="reply" values={values} set={set} skills={skills} personalities={personalities} />
     </div>
+    <GuildPersonalitiesCard personalities={personalities} onSave={onSavePersonalities} />
     </div>
   );
 };

@@ -3,6 +3,7 @@ import { useMutation, useQuery } from '@apollo/client';
 import { AlertTriangle, Square } from 'lucide-react';
 import { GET_SETTINGS, GET_WORKSPACE_RESOURCES, STOP_WORKTREE_SERVERS } from '../graphql/queries';
 import { Button } from './ui';
+import { ConductorSection } from './ConductorSection';
 import { cn } from '../lib/cn';
 import { announce } from '../lib/notificationEvents';
 import { parseNotificationPrefs } from '../lib/notificationPrefs';
@@ -81,7 +82,7 @@ export const WorkspaceResourcesCard: React.FC<{ className?: string; onTicketClic
           <p className={head}>CPU</p>
           <p className="mt-1 font-mono text-[0.95rem] font-bold tabular-nums">{cpu.percent == null ? '-' : `${Math.round(cpu.percent)} %`}</p>
           {cpu.percent != null && <Bar percent={Math.min(100, Math.round(cpu.percent))} tight={cpu.percent > 93} label="CPU used" />}
-          <p className="mt-2 text-[0.7rem] text-muted-foreground">Load {cpu.load1 ?? '-'}{cpu.limit ? ` · limit ${cpu.limit} CPU` : ''}</p>
+          <p className="mt-2 text-[0.7rem] text-muted-foreground">{cpu.limit ? `${cpu.percent == null ? '-' : Math.round((cpu.percent / 100) * cpu.limit * 10) / 10} / ${cpu.limit} cores busy` : `Load ${cpu.load1 ?? '-'}`}</p>
         </div>
         <div className={metric}>
           <p className={head}>Disk</p>
@@ -94,6 +95,7 @@ export const WorkspaceResourcesCard: React.FC<{ className?: string; onTicketClic
           <p className="mt-2 text-[0.7rem] text-muted-foreground">{view.worktrees} {view.worktrees === 1 ? 'worktree' : 'worktrees'}</p>
         </div>
       </div>
+      {view.conductor && <ConductorSection conductor={view.conductor} />}
       <section aria-label="Per ticket" className="border-t border-border px-4 py-2.5">
         <h3 className={head}>Per ticket (session + MCP + worktree servers + tests)</h3>
         <ul className="mt-1">

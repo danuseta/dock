@@ -270,6 +270,12 @@ export const GET_OWNER_NAME = gql`
   }
 `;
 
+export const GET_FORUM_TAG_STATUS = gql`
+  query GetForumTagStatus {
+    forumTagStatus { name nameTag read doneRefusedAt }
+  }
+`;
+
 export const GET_GITHUB_QUOTA = gql`
   query GetGithubQuota {
     githubQuota { limited remaining resetAt }
@@ -313,6 +319,9 @@ export const GET_SETTINGS = gql`
       reviewReplyFormat
       reviewReplySkill
       reviewReplyTemplate
+      reviewPostPersonality
+      reviewReplyPersonality
+      reviewPersonalities
       lightRunnerOn
       lightForFindings
       lightForParty
@@ -324,10 +333,13 @@ export const GET_SETTINGS = gql`
       lightBlastCheck
       lightBlastLoops
       lightPublish
+      lightForConflicts
       discordMessageTemplate
       prTagEnabled
       prTagTemplate
       prTagRole
+      forumTagsEnabled
+      forumDoneTagEnabled
       hasGoogleClientSecret
       googleCalendarConnected
       googleCalendarError
@@ -958,6 +970,14 @@ export const GET_TICKET_SUMMARY = gql`
   }
 `;
 
+export const TICKET_GRADE_FIELDS = `key ready gradedAt startAnyway held items { id ok text } relevance { checked lines { n text fits reason } }`;
+
+export const GET_TICKET_GRADE = gql`
+  query GetTicketGrade($key: String!) {
+    ticketGrade(key: $key) { ${TICKET_GRADE_FIELDS} }
+  }
+`;
+
 export const GET_TICKET_READINESS = gql`
   query GetTicketReadiness($keys: [String!]!, $refs: [String!]) {
     ticketReadiness(keys: $keys, refs: $refs) {
@@ -1046,6 +1066,29 @@ export const SET_SOUS_FLOW = gql`
 export const GET_TICKET_SOUS_FLOW = gql`
   query GetTicketSousFlow($key: String!) {
     ticketSousFlow(key: $key)
+  }
+`;
+
+export const GET_MERGE_GATE = gql`
+  query GetMergeGate($key: String!) {
+    mergeGate(key: $key) {
+      key
+      needed
+      prs { url number side status checks approvals reviewers conflict }
+      light { id pr by state startedAt endedAt stages { name seconds } files result }
+    }
+  }
+`;
+
+export const GET_LIGHT_RUN_STATS = gql`
+  query GetLightRunStats {
+    lightRunStats { runs averageSeconds }
+  }
+`;
+
+export const RESOLVE_CONFLICT_WITH_LIGHT = gql`
+  mutation ResolveConflictWithLight($key: String!, $pr: String!) {
+    resolveConflictWithLight(key: $key, pr: $pr) { started reason }
   }
 `;
 
@@ -1643,7 +1686,7 @@ export const GET_KIT_CONFLICT_FILE = gql`
 export const GET_LIBRARY_AGENTS = gql`
   query GetLibraryAgents($machine: String) {
     libraryAgents(machine: $machine) {
-      slug source description model tools guardProfile hasHooks dispatchable
+      slug source kind description model tools guardProfile hasHooks dispatchable
       locked { slug tools hooks }
     }
   }
@@ -1953,13 +1996,19 @@ export const WORKSPACE_DELETE = gql`
 
 export const GET_OPS_RULES = gql`
   query GetOpsRules {
-    opsRules { statusAfterMerge worktreeMerged holdNewSprint }
+    opsRules { statusAfterMerge worktreeMerged holdNewSprint uatBugFix }
   }
 `;
 
 export const SET_HOLD_NEW_SPRINT = gql`
   mutation SetHoldNewSprint($value: String!) {
     setHoldNewSprint(value: $value)
+  }
+`;
+
+export const SET_UAT_BUG_FIX = gql`
+  mutation SetUatBugFix($value: String!) {
+    setUatBugFix(value: $value)
   }
 `;
 
@@ -2003,6 +2052,7 @@ export const GET_WORKSPACE_RESOURCES = gql`
       tickets { key bytes count worktrees kinds { kind bytes count } }
       base { key bytes count worktrees kinds { kind bytes count } }
       leftovers { ticketKey status bytes count worktrees }
+      conductor { holding reason slots { name holder sessionId ticketKey state } queue limits gates }
     }
   }
 `;
@@ -2037,6 +2087,22 @@ export const GET_QA_QUEUE = gql`
       rows { position key summary status assignee labels kind waitsOn enteredAt waitingMinutes }
     }
   }
+`;
+
+export const GET_PR_REVIEW = gql`
+  query GetPrReview {
+    prReview {
+      configured
+      syncedAt
+      githubAt
+      githubLogin
+      error
+      waitingOnYou { ...PrReviewRowFields }
+      yoursWaiting { ...PrReviewRowFields }
+      yoursComments { ...PrReviewRowFields }
+    }
+  }
+  fragment PrReviewRowFields on PrReviewRow { id ticket title author initials sentence waitingSince overdue approvals required link linkLabel }
 `;
 
 export const GET_QA_QUEUE_POSITION = gql`
@@ -2076,5 +2142,224 @@ export const GET_LESSONS = gql`
         sources { id kind ref sessionId messageId ticketKey text cause status createdAt }
       }
     }
+  }
+`;
+
+export const GET_DUET_STATUS = gql`
+  query GetDuetStatus {
+    duetStatus { developer state sessionId paused since unseen needsYou promptVersion actionsToday }
+  }
+`;
+
+export const DUET_PLAN_ITEM_FIELDS = gql`
+  fragment DuetPlanItemFields on DuetPlanItem {
+    id date position kind ticketKey title why after weight state locked session sessionId gate mergeOrder mergeText updatedBy updatedAt
+  }
+`;
+
+export const GET_DUET_PLAN = gql`
+  ${DUET_PLAN_ITEM_FIELDS}
+  query GetDuetPlan($date: String) {
+    duetPlan(date: $date) {
+      date workable held changes updatedAt
+      items { ...DuetPlanItemFields }
+    }
+  }
+`;
+
+export const GET_DUET_MESSAGES = gql`
+  query GetDuetMessages($limit: Int) {
+    duetMessages(limit: $limit) {
+      id role level text at resolved unseen
+      table { columns rows }
+      actions { id label primary href done }
+      replyTo { id role text at }
+    }
+  }
+`;
+
+export const GET_DUET_ACTIONS = gql`
+  query GetDuetActions($limit: Int) {
+    duetActions(limit: $limit) { id at source saw did result ticketKey }
+  }
+`;
+
+export const GET_DUET_EVENTS = gql`
+  query GetDuetEvents($limit: Int) {
+    duetEvents(limit: $limit) { id at source kind ticketKey summary readAt }
+  }
+`;
+
+export const GET_DUET_AGENT = gql`
+  query GetDuetAgent {
+    duetAgent {
+      slug model effort guardProfile promptVersion prompt events paused
+      gates { name detail }
+      authority { may gate }
+      instances { developer state detail }
+      settings { model effort pushNotify discordDm discordUserId mergeDocsSync autoRfpAfterProof autoStartAnyway retryBrake flakyQuarantine qaAutoHeal duetMcp fsm reconcile reconcileWeekends reliableEvents turnCap stopOps clearQaLabels qaPriority shellOps limitResume quotaPlanner autoGuess escalation needYouQuota digestHours ownerOverride claimCritic delegationCheck schedule riskRadar workspaceOffAt teamNudge uatLiaison uatLiaisonReply roleSplit plannerModel crossCheck dryRun undo proposeFix retro handsOff }
+      limits { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
+      health { ok problems }
+    }
+  }
+`;
+
+export const GET_DUET_PROGRESS = gql`
+  query GetDuetProgress {
+    duetProgress {
+      date sprint deadline total done running todo waiting percent
+      tickets { key title status bucket next waitsOn }
+    }
+    duetHealth { ok problems }
+  }
+`;
+
+export const GET_DUET_SCORE = gql`
+  query GetDuetScore($days: Int) {
+    duetScore(days: $days) {
+      date judgeGrade needYou claimsCorrected laptopInterventions qaUtilisation quotaUsed
+      leadTimes { state hours count }
+    }
+  }
+`;
+
+export const GET_DUET_PIPELINE = gql`
+  query GetDuetPipeline {
+    duetPipeline { key title state since reason deploy { deployed sha summary } }
+  }
+`;
+
+export const GET_DUET_CAPACITY = gql`
+  query GetDuetCapacity {
+    duetCapacity { enabled offAt now slots { key startAt endAt running } rows { key state etaAt minutes position warnings } }
+  }
+`;
+
+export const GET_DUET_RISK = gql`
+  query GetDuetRisk {
+    duetRisk { enabled total done byStatus { status count } atRisk { key level reasons } }
+  }
+`;
+
+export const GET_DUET_DRAFTS = gql`
+  query GetDuetDrafts {
+    duetDrafts { id kind ticketKey channel text evidence context at state result }
+  }
+`;
+
+export const GET_DUET_DOSSIER = gql`
+  query GetDuetDossier($key: String!) {
+    duetDossier(key: $key) {
+      ticketKey qaRunId qaVerdict testedHeadBe testedHeadFe
+      triage { cause evidence at }
+      decisions { text at }
+      attempts { what at result }
+    }
+  }
+`;
+
+export const GET_DUET_CLAIMS = gql`
+  query GetDuetClaims($key: String) {
+    duetClaims(key: $key) { id ticketKey text evidenceRef verified critic at }
+  }
+`;
+
+export const GET_DUET_QA_CONTROL = gql`
+  query GetDuetQaControl {
+    duetQaControl {
+      active { key runId done total startedAt }
+      queue { jobId key state position first holdReason }
+      preflight { key runId ok at checks { id state detail } }
+      heals { key tc service at ok }
+      quarantined { key tcs }
+      flakyQuarantine
+    }
+  }
+`;
+
+export const GET_DUET_POLICIES = gql`
+  query GetDuetPolicies {
+    duetPolicies { id scope text priority expiresAt source enabled seeded informational }
+  }
+`;
+
+export const GET_DUET_OVERRIDE_PREVIEW = gql`
+  query GetDuetOverridePreview($key: String!, $prNumber: Int!) {
+    duetOverridePreview(key: $key, prNumber: $prNumber) { headSha title }
+  }
+`;
+
+export const GET_DUET_DIGEST = gql`
+  query GetDuetDigest {
+    duetDigest { from to items { id at text ticketKey } }
+  }
+`;
+
+export const GET_DUET_RETRO = gql`
+  query GetDuetRetro($weekStart: String) {
+    duetRetro(weekStart: $weekStart) {
+      weekStart holdReasons { reason count } changes
+      current { from to needYou claimsCorrected ownerMessages qaUtilisation judgeGrade turns held failed undone }
+      previous { from to needYou claimsCorrected ownerMessages qaUtilisation judgeGrade turns held failed undone }
+    }
+  }
+`;
+
+export const GET_DUET_FEED = gql`
+  query GetDuetFeed($limit: Int) {
+    duetFeed(limit: $limit) { id kind ticketKey result at undoable }
+  }
+`;
+
+export const GET_CONDUCTOR_STATUS = gql`
+  query GetConductorStatus {
+    conductorStatus {
+      load1 freeRamGb mongoUp redisUp
+      conductor { holding reason queue limits gates slots { name holder sessionId ticketKey state } }
+      limits { heavy qaSandboxes maxLoad minFreeRamGb askBeforeMerge mergeMethod }
+      jobs { id kind ticketKey state slot holdReason sessionId attempts result createdAt startedAt finishedAt }
+    }
+  }
+`;
+
+export const GET_LOG_TICKETS = gql`
+  query GetLogTickets {
+    orchestrations { key title stage updatedAt }
+  }
+`;
+
+export const GET_TICKET_LOG = gql`
+  query GetTicketLog($key: String!) {
+    ticketLog(key: $key) { key stage entries { at stage text source } }
+  }
+`;
+
+export const GET_DUET_DAILY = gql`
+  query GetDuetDaily {
+    duetDaily { enabled startHour workDays showOnHome template }
+  }
+`;
+
+export const GET_DUET_PERSONA = gql`
+  query GetDuetPersona {
+    duetPersona { name voice rules }
+  }
+`;
+
+export const GET_DUET_AGENDA = gql`
+  query GetDuetAgenda {
+    duetAgenda { date text empty showOnHome lines { text items { label href } } }
+  }
+`;
+
+export const PREVIEW_DUET_AGENDA = gql`
+  query PreviewDuetAgenda($template: String!) {
+    previewDuetAgenda(template: $template) { date text empty showOnHome lines { text items { label href } } }
+  }
+`;
+
+export const GET_DUET_START_DECISION = gql`
+  query GetDuetStartDecision($ticketKey: String!) {
+    duetStartDecision(ticketKey: $ticketKey) { ticketKey answer reason dependsOn dependsOnStatus by at }
   }
 `;

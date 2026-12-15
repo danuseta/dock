@@ -28,6 +28,16 @@ const NOT_PENDING = 'Only a pending post can be changed';
 export const WAITING_SKILL = 'Waiting for the skill message';
 /** The detail of a pending post held because the session's message and the ledger verdict say opposite things; only the owner sends it on. */
 export const TEXT_DISAGREES = 'Review text and verdict disagree';
+/** The detail of a pending post held because its blocker was argued by the author in the thread; only the owner sends it on. */
+export const AUTHOR_ARGUED = 'The author argued in the thread: accept the argument or keep the blocker';
+/** The detail of a held post the owner chose to send with its blocker. */
+export const BLOCKER_KEPT = 'Blocker kept by the owner';
+/** The detail of a held post the owner replaced: the review session writes the new verdict and message. */
+export const ARGUMENT_ACCEPTED = "Owner accepted the author's argument; the session writes the new message";
+/** The detail of a post queued because the review session changed its message or verdict after the round's post. */
+export const FOLLOW_UP = 'Follow-up: the review session changed its message or verdict';
+const SETTLED = ['blockers', 'clean', 'lgtm'];
+const POSTED = ['sent', 'superseded'];
 const MARKER_BLOCKED = /· Request change · [1-9]\d* blocker\s*$/;
 const MARKER_APPROVED = /· Approve(?: with comments)? · 0 blocker\s*$/;
 const BLOCKER_FIRST = /\b(?:ada|[1-9]\d*)\s+blockers?\b|\brequest[\s-]*changes?\b/i;
@@ -46,8 +56,8 @@ export const isUsageLimit = (text: string | null | undefined) => /hit your (?:\w
 export const MAX_REVIEW_RETRIES = 2;
 const PLACEHOLDER =/\{\{\s*(\w+)\s*\}\}/g;
 
-export const REVIEW_POST_FORMATS = ['skill', 'template'] as const;
-export const REVIEW_REPLY_FORMATS = ['builtin', 'skill', 'template'] as const;
+export const REVIEW_POST_FORMATS = ['skill', 'template', 'personality'] as const;
+export const REVIEW_REPLY_FORMATS = ['builtin', 'skill', 'template', 'personality'] as const;
 export const SKILL_NAME = /^[a-z0-9][a-z0-9:_-]{0,60}$/;
 export const MAX_TEMPLATE_CHARS = 2_000;
 export const DEFAULT_REVIEW_SKILL = 'review-message';
@@ -55,10 +65,41 @@ export const DEFAULT_REVIEW_POST_TEMPLATE = 'mas {{author}}, {{status}}. {{lgtm}
 export const DEFAULT_REVIEW_REPLY_TEMPLATE = 'mas {{author}}, {{status}} di {{sha}}. {{notes}}';
 /** The Settings keys of the two Discord message formats: the review post and the reply after a fix. */
 export const MESSAGE_KEYS = {
-  post: { format: 'reviewPostFormat', skill: 'reviewPostSkill', template: 'reviewPostTemplate' },
-  reply: { format: 'reviewReplyFormat', skill: 'reviewReplySkill', template: 'reviewReplyTemplate' },
+  post: { format: 'reviewPostFormat', skill: 'reviewPostSkill', template: 'reviewPostTemplate', personality: 'reviewPostPersonality' },
+  reply: { format: 'reviewReplyFormat', skill: 'reviewReplySkill', template: 'reviewReplyTemplate', personality: 'reviewReplyPersonality' },
 } as const;
-export interface MessageFormat { format: string; skill: string; template: string }
+export interface MessageFormat { format: string; skill: string; template: string; style?: string }
+
+export interface Personality { name: string; description: string }
+export const PERSONALITIES_KEY = 'reviewPersonalities';
+export const MAX_PERSONALITIES = 8;
+export const MAX_PERSONALITY_NAME = 40;
+export const MAX_PERSONALITY_DESCRIPTION = 200;
+export const DEFAULT_PERSONALITIES: Personality[] = [
+  { name: 'Santai', description: "Write like chatting with a teammate: 'mas', short sentences, straight to the blocker." },
+  { name: 'Ringkas', description: 'One line per finding, no greeting.' },
+  { name: 'Formal', description: 'Full sentences, quote the contract sentence relied on.' },
+];
+
+const isPersonalityName = (value: unknown) => typeof value === 'string' && value.trim() === value && value !== '' && value.length <= MAX_PERSONALITY_NAME && !/[\r\n]/.test(value);
+
+export function readPersonalities(value: unknown): Personality[] | null {
+  if (typeof value !== 'string' || value.length > MAX_TEMPLATE_CHARS) return null;
+  let list: unknown;
+  try { list = JSON.parse(value); } catch { return null; }
+  if (!Array.isArray(list) || list.length === 0 || list.length > MAX_PERSONALITIES) return null;
+  const out: Personality[] = [];
+  for (const item of list) {
+    if (typeof item !== 'object' || item === null) return null;
+    const { name, description } = item as Record<string, unknown>;
+    if (!isPersonalityName(name) || typeof description !== 'string' || description.trim() === '' || description.length > MAX_PERSONALITY_DESCRIPTION) return null;
+    if (out.some((other) => other.name.toLowerCase() === (name as string).toLowerCase())) return null;
+    out.push({ name: name as string, description: description.trim() });
+  }
+  return out;
+}
+
+export const personalities = (value: string | null | undefined) => readPersonalities(value) ?? DEFAULT_PERSONALITIES;
 
 const isTemplate = (value: unknown) => typeof value === 'string' && value.trim() !== '' && value.length <= MAX_TEMPLATE_CHARS;
 
@@ -67,6 +108,7 @@ export function isMessageSetting(key: string, value: unknown): boolean {
   if (key === 'reviewPostFormat') return (REVIEW_POST_FORMATS as readonly string[]).includes(String(value));
   if (key === 'reviewReplyFormat') return (REVIEW_REPLY_FORMATS as readonly string[]).includes(String(value));
   if (key === 'reviewPostSkill' || key === 'reviewReplySkill') return SKILL_NAME.test(String(value));
+  if (key === 'reviewPostPersonality' || key === 'reviewReplyPersonality') return isPersonalityName(value);
   return isTemplate(value);
 }
 
@@ -77,12 +119,23 @@ export function messageFormat(kind: 'post' | 'reply', values: { get(key: string)
     const value = values.get(key);
     return value != null && isMessageSetting(key, value) ? value : fallback;
   };
+  const format = saved(keys.format, kind === 'post' ? 'skill' : 'builtin');
   return {
-    format: saved(keys.format, kind === 'post' ? 'skill' : 'builtin'),
+    format,
     skill: saved(keys.skill, DEFAULT_REVIEW_SKILL),
     template: saved(keys.template, kind === 'post' ? DEFAULT_REVIEW_POST_TEMPLATE : DEFAULT_REVIEW_REPLY_TEMPLATE),
+    ...(format === 'personality' ? { style: chosenPersonality(kind, values).description } : {}),
   };
 }
+
+export function chosenPersonality(kind: 'post' | 'reply', values: { get(key: string): string | null | undefined }): Personality {
+  const list = personalities(values.get(PERSONALITIES_KEY));
+  return list.find((item) => item.name === values.get(MESSAGE_KEYS[kind].personality)) ?? list[0];
+}
+
+export const messageSkill = (message: MessageFormat) => (message.format === 'personality' ? DEFAULT_REVIEW_SKILL : message.skill);
+
+export const styleLines = (style: string | null | undefined) => (style ? [`Tulis pesan itu dengan gaya ini: ${style}`] : []);
 
 /** A template with its placeholders filled; an unknown placeholder is left empty, and the spaces it leaves are folded. */
 export const fillTemplate = (template: string, values: Record<string, string>) =>
@@ -136,6 +189,8 @@ export interface AutoReviewDeps {
   /** When a commit was made; null when GitHub does not say. */
   commitAt(owner: string, repo: string, sha: string): Promise<Date | null>;
   latest(prUrl: string): Promise<AutoReviewRecord | null>;
+  /** The open pull request links of a ticket, for a thread whose messages carry none. */
+  ticketPulls?(ticketKey: string): Promise<string[]>;
   running(ticketKey: string): Promise<AutoReviewRecord | null>;
   /** The reviews still running that started before the cutoff, oldest first. */
   staleRunning(before: Date): Promise<AutoReviewRecord[]>;
@@ -165,8 +220,11 @@ export interface AutoReviewDeps {
   owner(): Promise<AutoReviewOwner>;
   /** Posts to a thread through the owner's webhook; the message id and the image names left out. */
   postDiscord(webhookUrl: string, content: string, options: { threadId: string; username: string; files?: DiscordPostFiles }): Promise<DiscordPostResult>;
-  /** The text of the session's newest assistant message with a Discord block, or null; a later reply without one, such as a saved note, does not hide it. */
-  newestReply(sessionId: string): Promise<string | null>;
+  /**
+   * The text of the session's newest assistant message with a Discord block written since the round started, or null; a later reply
+   * without one, such as a saved note, does not hide it. A reused session keeps the blocks of earlier rounds, which are not this round's.
+   */
+  newestReply(sessionId: string, since: Date): Promise<string | null>;
   /** The names of the skills installed where the sessions read them. */
   skills(): Promise<string[]>;
   /** The folder a ticket's review screenshots are uploaded from; null when the key is not one of this DOCK's blackboard tickets. */
@@ -175,8 +233,22 @@ export interface AutoReviewDeps {
   /** When DOCK last started a review itself for a thread's on it without a result; null when it never did. */
   retriggeredAt(threadId: string): Promise<Date | null>;
   markRetriggered(threadId: string, at: Date): Promise<unknown>;
+  /** Auto reviews that started since the cutoff and ran in a session, newest first; left out, no follow-up is posted. */
+  withSessionSince?(since: Date): Promise<AutoReviewRecord[]>;
+  /** The review ledger of a ticket; left out, no follow-up is posted. */
+  review?(key: string): Promise<Orchestration | null>;
   now(): Date;
 }
+
+/** The prompt sent to the review session when the owner accepts the author's argument against its blocker. */
+export const acceptArgumentPrompt = (key: string, round: number, skill: string | null = null, style: string | null = null) => [
+  `Owner menerima argumen author di thread untuk blocker review ${key} round ${round}. Blocker itu tidak lagi menahan PR.`,
+  'Tandai finding itu resolved di ledger dengan alasan dari argumen author, lalu tulis verdict baru: approve kalau tidak ada blocker lain yang terbuka.',
+  'Jangan komentar di PR, Jira, atau Discord.',
+  ...(skill ? [`Setelah verdict tertulis di ledger, tulis pesan Discord hasilnya pakai skill ${skill} sebagai bagian akhir balasanmu.`, ...styleLines(style), ...discordBlockLines(key)] : []),
+].join('\n');
+
+const bodyOf = (postText: string | null) => normalized((postText ?? '').split('\n').slice(0, -1).join('\n'));
 
 /**
  * The prompt of an auto review: one sous review of every pull request of the ticket, with the thread as context. With a skill,
@@ -194,24 +266,24 @@ export const callName = (name: string) => {
   return (words.find((word) => word.replace(/\W/g, '').length > 1) ?? words[0] ?? '').toLowerCase();
 };
 
-export const reviewPrompt = (key: string, prUrls: string[], threadUrl: string, skill: string | null = null, lessons: string | null = null, author: string | null = null) => [
+export const reviewPrompt = (key: string, prUrls: string[], threadUrl: string, skill: string | null = null, lessons: string | null = null, author: string | null = null, style: string | null = null) => [
   `Pakai skill sous. review ${key}: ${prUrls.join(' ')}`,
   ...lessonsLines(lessons),
   `Thread Discord pr-review: ${threadUrl}. Baca dulu: node $K/discord-files.cjs ${threadUrl} "<evidence>/<MMDD>/${key}-discord" mencetak semua pesan dan menyimpan semua lampiran.`,
   ...threadImageLines(),
   'Ini auto review dari DOCK karena owner bilang on it di thread itu. Jangan komentar di PR, Jira, atau Discord; tulis verdict dan temuan ke ledger seperti biasa.',
-  ...(skill ? [`Setelah verdict tertulis di ledger, tulis pesan Discord hasil review pakai skill ${skill} sebagai bagian akhir balasanmu.`, ...discordBlockLines(key)] : []),
+  ...(skill ? [`Setelah verdict tertulis di ledger, tulis pesan Discord hasil review pakai skill ${skill} sebagai bagian akhir balasanmu.`, ...styleLines(style), ...discordBlockLines(key)] : []),
   ...(skill && author ? [`Author PR ini ${author}: sapa "mas ${callName(author)}" di pesan itu, bukan nama pemilik DOCK ini dan bukan nama bot atau webhook.`] : []),
 ].join('\n');
 
 /** The next round in the session that reviewed the last one: what changed, and the same verdict and message steps as the first round. */
-export const reviewAgainPrompt = (key: string, prUrls: string[], threadUrl: string, round: number, skill: string | null = null, author: string | null = null) => [
+export const reviewAgainPrompt = (key: string, prUrls: string[], threadUrl: string, round: number, skill: string | null = null, author: string | null = null, style: string | null = null) => [
   `Pakai skill sous. review ${key} round ${round}: ${prUrls.join(' ')}`,
   `Sejak verdict terakhirmu, head PR berubah atau author menjawab di thread. Baca ulang thread: node $K/discord-files.cjs ${threadUrl} "<evidence>/<MMDD>/${key}-discord", lihat pesan sesudah verdict terakhirmu.`,
   'Review lagi dari head terbaru tiap PR (git fetch dulu). Periksa temuan round lalu satu per satu: sudah difix, dijawab dengan alasan yang didukung AC atau kontrak, atau masih blocker. Lalu tulis verdict baru ke ledger.',
   ...threadImageLines(),
   'Ini auto review dari DOCK karena owner bilang on it di thread itu. Jangan komentar di PR, Jira, atau Discord; tulis verdict dan temuan ke ledger seperti biasa.',
-  ...(skill ? [`Setelah verdict tertulis di ledger, tulis pesan Discord hasil review pakai skill ${skill} sebagai bagian akhir balasanmu.`, ...discordBlockLines(key)] : []),
+  ...(skill ? [`Setelah verdict tertulis di ledger, tulis pesan Discord hasil review pakai skill ${skill} sebagai bagian akhir balasanmu.`, ...styleLines(style), ...discordBlockLines(key)] : []),
   ...(skill && author ? [`Author PR ini ${author}: sapa "mas ${callName(author)}" di pesan itu, bukan nama pemilik DOCK ini dan bukan nama bot atau webhook.`] : []),
 ].join('\n');
 
@@ -238,8 +310,9 @@ const ANSWER_MIN = 40;
 const COMMIT = /\b[0-9a-f]{7,40}\b/;
 const answerText = (text: string) => text.replace(/<[@#][!&]?\d+>|@\S+/g, ' ').replace(/\s+/g, ' ').trim();
 
-function authorReplied(row: ThreadRow, since: number, people: DiscordPerson[], roster: string[], answersOnly = false): boolean {
-  const humans = row.messages.filter((message) => !message.webhookId && !message.mine && (!answersOnly || (answerText(message.text).length >= ANSWER_MIN && !COMMIT.test(message.text))));
+function authorReplied(row: ThreadRow, since: number, people: DiscordPerson[], roster: string[], answersOnly = false, withCommits = false): boolean {
+  const answers = (text: string) => (withCommits ? answerText(text).replace(new RegExp(COMMIT.source, 'g'), ' ').replace(/\s+/g, ' ').trim().length >= ANSWER_MIN : answerText(text).length >= ANSWER_MIN && !COMMIT.test(text));
+  const humans = row.messages.filter((message) => !message.webhookId && !message.mine && (!answersOnly || answers(message.text)));
   const poster = row.messages.find((message) => message.authorId === row.createdById);
   const named = poster?.webhookId ? webhookReviewer(poster.author, [...new Map(humans.map((message) => [message.authorId, { id: message.authorId, name: message.author }])).values()]) : undefined;
   const learned = poster?.webhookId ? webhookPersonId(poster.author, people, roster) : undefined;
@@ -379,6 +452,8 @@ export class AutoReview {
   private wasEnabled: boolean | null = null;
   private enabledAt: number | null = null;
   private readonly seenHeads = new Map<string, number>();
+  /** When this DOCK first looked: a follow-up only answers a message or verdict written after it, never one from before a restart. */
+  private bootAt: number | null = null;
 
   constructor(private readonly deps: AutoReviewDeps) {}
 
@@ -386,6 +461,7 @@ export class AutoReview {
   async tick(): Promise<number> {
     if (this.busy) return 0;
     this.busy = true;
+    this.bootAt ??= this.deps.now().getTime();
     try {
       const settings = await this.deps.settings();
       if (!settings.enabled) {
@@ -399,6 +475,7 @@ export class AutoReview {
       const rows = await this.deps.rows();
       await this.sendDue(rows, settings);
       await this.decideWaiting();
+      await this.followUps(settings, rows);
       await this.failEnded();
       let started = 0;
       const learned = learnPeople(rows);
@@ -407,6 +484,26 @@ export class AutoReview {
       const webhookId = webhookIdOf((await this.deps.owner()).webhookUrl);
       for (const row of rows) started += await this.retrigger(row, settings, learned, webhookId);
       return started;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  async reviewNow(prUrl: string): Promise<string | null> {
+    const match = PULL.exec(prUrl);
+    if (!match) return 'not a pull request url';
+    if (this.busy) return 'DOCK is looking at the review threads right now; ask again in a minute';
+    this.busy = true;
+    try {
+      const settings = await this.deps.settings();
+      const rows = await this.deps.rows();
+      for (const row of rows) {
+        const key = row.kind === 'pr' ? ticketOf(row) : null;
+        if (!key || !(await this.pullsOf(row, key)).some((url) => PULL.exec(url)?.[0] === match[0])) continue;
+        if (await this.consider(row, settings, learnPeople(rows), true)) return null;
+        return this.skipped.get(row.id) ?? 'the owner has not said on it in the review thread';
+      }
+      return 'no Discord review thread links this pull request';
     } finally {
       this.busy = false;
     }
@@ -430,8 +527,32 @@ export class AutoReview {
     const marker = record.postText?.split('\n').pop() ?? '';
     if (!marker.startsWith('DOCK-REVIEW on it by')) throw new Error('The post has no DOCK marker');
     if (!withMarker(text, '').trim()) throw new Error('The post text is empty');
-    const detail = record.postDetail === WAITING_SKILL ? { postDetail: null, postImages: null } : record.postDetail === TEXT_DISAGREES ? { postDetail: null } : {};
+    const detail = record.postDetail === WAITING_SKILL ? { postDetail: null, postImages: null } : record.postDetail === TEXT_DISAGREES ? { postDetail: null } : record.postDetail === AUTHOR_ARGUED ? { postDetail: BLOCKER_KEPT } : {};
     if (!(await this.deps.updatePending(id, { postText: withMarker(text, marker), ...detail }))) throw new Error(NOT_PENDING);
+    return true;
+  }
+
+  /** Sends a post held on an argued blocker as it is: the owner keeps the blocker. */
+  async keepBlocker(id: string): Promise<boolean> {
+    const record = await this.deps.get(id);
+    if (!record || record.postStatus !== 'pending' || record.postDetail !== AUTHOR_ARGUED) throw new Error('Only a post held on an argued blocker can be sent this way');
+    if (!(await this.deps.updatePending(id, { postDetail: BLOCKER_KEPT, postAt: this.deps.now() }))) throw new Error(NOT_PENDING);
+    return true;
+  }
+
+  /**
+   * Drops a post held on an argued blocker and tells its review session the owner accepts the author's argument. The session
+   * resolves the blocker and writes the new verdict and message, which DOCK then posts as a follow-up.
+   */
+  async acceptArgument(id: string): Promise<boolean> {
+    const record = await this.deps.get(id);
+    if (!record || record.postStatus !== 'pending' || record.postDetail !== AUTHOR_ARGUED) throw new Error('Only a post held on an argued blocker can be replaced this way');
+    if (!record.sessionId || !this.deps.continueReview) throw new Error('The review session is gone; open it on Agents');
+    const settings = await this.deps.settings();
+    const skill = await this.postSkill(settings);
+    const sent = await this.deps.continueReview(record.sessionId, acceptArgumentPrompt(record.ticketKey, record.round, skill, skill ? settings.message.style ?? null : null)).catch(() => false);
+    if (!sent) throw new Error('The review session is gone; open it on Agents');
+    if (!(await this.deps.updatePending(id, { postStatus: 'superseded', postDetail: ARGUMENT_ACCEPTED, postAt: this.deps.now() }))) throw new Error(NOT_PENDING);
     return true;
   }
 
@@ -459,8 +580,9 @@ export class AutoReview {
     if (!key) return this.skip(row, ['no ticket key']);
     const due: Array<{ url: string; headSha: string; round: number; retry?: AutoReviewRecord; again?: AutoReviewRecord; free?: boolean; session?: string | null }> = [];
     const reasons: string[] = [];
-    if (!row.prs.some((prUrl) => PULL.test(prUrl))) return this.skip(row, ['no pull request link']);
-    for (const prUrl of row.prs) {
+    const prs = await this.pullsOf(row, key);
+    if (!prs.length) return this.skip(row, ['no pull request link']);
+    for (const prUrl of prs) {
       const match = PULL.exec(prUrl);
       if (!match || due.some((pull) => pull.url === match[0])) continue;
       const url = match[0];
@@ -472,7 +594,9 @@ export class AutoReview {
         continue;
       }
       if (arena && (arena.status === 'running' || arena.status === 'deciding')) continue;
-      const closed = arena ? this.closed(row, arena, saidAt, settings, retrigger) : null;
+      const answered = Boolean(arena && arena.round >= settings.maxRounds && await this.answeredSince(row, arena, learned));
+      const revived = Boolean(arena && !retrigger && this.deps.now().getTime() - lastActivity(arena) > ON_IT_WINDOW_MS && await this.answeredSince(row, arena, learned));
+      const closed = arena ? this.closed(row, arena, saidAt, settings, retrigger || revived, answered) : null;
       if (closed) {
         reasons.push(closed);
         continue;
@@ -503,7 +627,7 @@ export class AutoReview {
         reasons.push(`arena closed: ${settings.maxRounds} rounds`);
         continue;
       }
-      const waiting = arena && !(retrigger && last?.headSha === state.headSha) ? await this.waiting(row, match, arena, state.headSha, saidAt, settings, learned, retrigger) : null;
+      const waiting = arena && !(retrigger && last?.headSha === state.headSha) ? await this.waiting(row, match, arena, state.headSha, saidAt, settings, learned, retrigger || revived) : null;
       if (waiting) {
         reasons.push(waiting);
         continue;
@@ -522,13 +646,14 @@ export class AutoReview {
       const people = [...(this.deps.people ? await this.deps.people().catch(() => [] as string[]) : []), ...row.messages.filter((message) => !message.webhookId).map((message) => message.author)];
       const author = row.createdBy ? knownName(row.createdById, personName(row.createdBy, people), learned) : null;
       const skill = await this.postSkill(settings);
+      const style = skill ? settings.message.style ?? null : null;
       const urls = due.map((pull) => pull.url);
       // The next round goes to the review session of the last one, which has read the ticket, contract and code already.
       const prior = due.map((pull) => pull.session).find((id): id is string => Boolean(id));
       const continued = prior && this.deps.continueReview
-        ? await this.deps.continueReview(prior, reviewAgainPrompt(key, urls, row.url, Math.max(...due.map((pull) => pull.round)), skill, author)).catch(() => false)
+        ? await this.deps.continueReview(prior, reviewAgainPrompt(key, urls, row.url, Math.max(...due.map((pull) => pull.round)), skill, author, style)).catch(() => false)
         : false;
-      const sessionId = continued && prior ? prior : await this.deps.openReview(key, reviewPrompt(key, urls, row.url, skill, lessons, author));
+      const sessionId = continued && prior ? prior : await this.deps.openReview(key, reviewPrompt(key, urls, row.url, skill, lessons, author, style));
       for (const record of records) await this.deps.update(record.id, { sessionId });
       return 1;
     } catch (error) {
@@ -557,7 +682,7 @@ export class AutoReview {
     if (new Set(approvals(row, 0, webhookId).map((message) => message.authorId)).size >= 2) return 0;
     const last = await this.deps.retriggeredAt(row.id);
     if (last && now.getTime() - last.getTime() < RETRIGGER_GAP_MS) return 0;
-    for (const prUrl of row.prs) {
+    for (const prUrl of await this.pullsOf(row, key)) {
       const match = PULL.exec(prUrl);
       const record = match ? await this.deps.latest(match[0]) : null;
       if (record && (record.status === 'running' || record.status === 'deciding' || (record.postStatus === 'sent' && record.startedAt.getTime() >= saidAt))) return 0;
@@ -566,6 +691,12 @@ export class AutoReview {
     await this.deps.markRetriggered(row.id, now);
     await this.deps.push({ title: `${key}: on it ${hours} h without a review, DOCK started one`, body: 'The review runs like an auto review. Open Agents to follow it.', url: '/agents', tag: `auto-review-retrigger-${row.id}` });
     return 1;
+  }
+
+  /** The thread's pull request links; when its messages carry none, the ticket's open pull requests. */
+  private async pullsOf(row: ThreadRow, key: string): Promise<string[]> {
+    if (row.prs.some((prUrl) => PULL.test(prUrl))) return row.prs;
+    return this.deps.ticketPulls ? (await this.deps.ticketPulls(key).catch(() => [])).filter((prUrl) => PULL.test(prUrl)) : [];
   }
 
   /** The author answered on the same head: the record of that head runs the next round, since a head has one record. */
@@ -622,10 +753,13 @@ export class AutoReview {
     return isUsageLimit(await this.deps.sessionError(record.sessionId).catch(() => null));
   }
 
-  /** Why an arena no longer reviews: approved, out of rounds, or a person wrote stop dock in the thread since the on it. */
-  private closed(row: ThreadRow, arena: AutoReviewRecord, saidAt: number, settings: AutoReviewSettings, retrigger = false): string | null {
+  /**
+   * Why an arena no longer reviews: approved, out of rounds, or a person wrote stop dock in the thread since the on it. Out of
+   * rounds does not close it while the author answered the last round, so a reply is never left for a reminder to chase.
+   */
+  private closed(row: ThreadRow, arena: AutoReviewRecord, saidAt: number, settings: AutoReviewSettings, retrigger = false, answered = false): string | null {
     if (ARENA_DONE.includes(arena.status)) return 'arena closed: approved';
-    if (arena.round >= settings.maxRounds && arena.status !== 'failed') return `arena closed: ${settings.maxRounds} rounds`;
+    if (arena.round >= settings.maxRounds && arena.status !== 'failed' && !answered) return `arena closed: ${settings.maxRounds} rounds`;
     if (row.messages.some((message) => Date.parse(message.at) > saidAt && saysStop(message))) return 'arena closed: stop dock';
     if (!retrigger && this.deps.now().getTime() - lastActivity(arena) > ON_IT_WINDOW_MS) return 'arena closed: 72 h without a new commit';
     return null;
@@ -643,6 +777,15 @@ export class AutoReview {
     if (row.messages.some((message) => isFixReply(message, settled) && message.text.includes(short))) return true;
     const roster = this.deps.people ? await this.deps.people().catch(() => [] as string[]) : [];
     return authorReplied(row, settled, learned, roster, true);
+  }
+
+  /** The author answered the last round's blockers since it settled: a DOCK-FIX for any head, or the author's own written answer. */
+  private async answeredSince(row: ThreadRow, arena: AutoReviewRecord, learned: DiscordPerson[]): Promise<boolean> {
+    if (arena.status !== 'blockers') return false;
+    const settled = (arena.finishedAt ?? arena.startedAt).getTime();
+    if (row.messages.some((message) => isFixReply(message, settled))) return true;
+    const roster = this.deps.people ? await this.deps.people().catch(() => [] as string[]) : [];
+    return authorReplied(row, settled, learned, roster, true, true);
   }
 
   /** When DOCK first saw a head commit; a commit date can be set to anything, the moment it showed up cannot. */
@@ -704,8 +847,13 @@ export class AutoReview {
       await this.deps.updatePending(record.id, { postStatus: 'failed', postDetail: !owner.webhookUrl ? 'No Discord webhook in Settings' : 'Nothing to post to this thread' });
       return;
     }
-    if (record.postDetail === TEXT_DISAGREES) return;
+    if (record.postDetail === TEXT_DISAGREES || record.postDetail === AUTHOR_ARGUED) return;
     if (record.postDetail === WAITING_SKILL && !(await this.takeSkillMessage(record, settings))) return;
+    if (record.postDetail !== BLOCKER_KEPT && record.postDetail !== FOLLOW_UP && MARKER_BLOCKED.test(record.postText?.split('\n').pop() ?? '') && await this.argued(row, rows)) {
+      if (!(await this.deps.updatePending(record.id, { postDetail: AUTHOR_ARGUED }))) return;
+      await this.deps.push({ title: `${record.ticketKey}: blocker the author already argued`, body: 'The review keeps a blocker the author answered in the thread. Accept the argument or keep the blocker on Agents; the post waits for you.', url: '/agents', tag: `auto-review-post-${record.id}` });
+      return;
+    }
     if (!(await this.deps.updatePending(record.id, { postStatus: 'sending' }))) return;
     try {
       const current = await this.deps.get(record.id);
@@ -727,9 +875,10 @@ export class AutoReview {
 
   /** The skill the review session writes the post with; null for the template, with posting off, or when the skill is not installed. */
   private async postSkill(settings: AutoReviewSettings): Promise<string | null> {
-    if (!settings.post || settings.message.format !== 'skill') return null;
+    if (!settings.post || (settings.message.format !== 'skill' && settings.message.format !== 'personality')) return null;
     const installed = await this.deps.skills().catch(() => [] as string[]);
-    return installed.includes(settings.message.skill) ? settings.message.skill : null;
+    const skill = messageSkill(settings.message);
+    return installed.includes(skill) ? skill : null;
   }
 
   /**
@@ -739,7 +888,7 @@ export class AutoReview {
    * waits for the skill, so an owner's edit is never overwritten and goes out as it is. False while it waits.
    */
   private async takeSkillMessage(record: AutoReviewRecord, settings: AutoReviewSettings): Promise<boolean> {
-    const block = parseDiscordBlock(record.sessionId ? await this.deps.newestReply(record.sessionId) : null);
+    const block = parseDiscordBlock(record.sessionId ? await this.deps.newestReply(record.sessionId, record.startedAt) : null);
     const marker = record.postText?.split('\n').pop() ?? '';
     const now = this.deps.now().getTime();
     if (block && textDisagrees(block.body, marker)) {
@@ -839,7 +988,7 @@ export class AutoReview {
     const detail = blockers > 0 ? `${blockers} blocker${blockers === 1 ? '' : 's'}` : 'Request change';
     await finish('blockers', detail);
     if (first.round >= settings.maxRounds) {
-      await this.deps.push({ title: `${run.key}: ${first.round} rounds, still ${detail}`, body: 'The arena is closed. Talk to the author, or say on it again for a new arena.', url, tag: `auto-review-${first.id}` });
+      await this.deps.push({ title: `${run.key}: ${first.round} rounds, still ${detail}`, body: 'Out of rounds: DOCK reviews again only after the author answers. Talk to the author, or say on it again for a new arena.', url, tag: `auto-review-${first.id}` });
       return;
     }
     await this.deps.push({ title: `${run.key}: ${detail}`, body: 'The auto review needs you. Open Agents.', url, tag: `auto-review-${first.id}` });
@@ -848,20 +997,13 @@ export class AutoReview {
   /** Keeps the verdict post of a round for later, so the owner can cancel or edit it before it goes out. */
   private async schedule(run: Orchestration, group: AutoReviewRecord[], settings: AutoReviewSettings): Promise<void> {
     const first = group[0];
-    if (!settings.post || first.round > settings.maxRounds) return;
+    if (!settings.post) return;
     const owner = await this.deps.owner();
     if (!owner.discordUserId) {
       await this.deps.update(first.id, { postStatus: 'skipped', postDetail: 'No Discord user id in Settings' });
       return;
     }
-    const rows = await this.deps.rows();
-    const row = rows.find((item) => item.url === first.threadUrl);
-    const pulls = group.map((record) => ({ url: record.prUrl, headSha: record.headSha }));
-    const answered = answeredFindings(row?.messages ?? [], Date.parse(row?.ownClaim?.at ?? '') || 0);
-    const marker = reviewMarker(owner.discordUserId, first.round, pulls[0]?.headSha ?? '', markerVerdict(run));
-    const people = [...(this.deps.people ? await this.deps.people().catch(() => [] as string[]) : []), ...(row?.messages ?? []).filter((message) => !message.webhookId).map((message) => message.author)];
-    const author = knownName(row?.createdById, personName(row?.createdBy ?? '', people), learnPeople(rows));
-    const template = () => withMarker(plainText(fillTemplate(settings.message.template, reviewTemplateValues(run, pulls, first.round, author, answered))), marker);
+    const template = await this.templatePost(run, group, settings, owner.discordUserId);
     const postAt = new Date(this.deps.now().getTime() + settings.postDelayMinutes * 60_000);
     if (settings.message.format === 'template') {
       await this.deps.update(first.id, { postStatus: 'pending', postAt, postText: template() });
@@ -869,10 +1011,77 @@ export class AutoReview {
     }
     if (!(await this.postSkill(settings))) {
       await this.deps.update(first.id, { postStatus: 'pending', postAt, postText: template() });
-      await this.deps.push({ title: `${run.key}: skill ${settings.message.skill} not installed`, body: 'The review post uses the DOCK template.', url: '/agents', tag: `auto-review-post-${first.id}` });
+      await this.deps.push({ title: `${run.key}: skill ${messageSkill(settings.message)} not installed`, body: 'The review post uses the DOCK template.', url: '/agents', tag: `auto-review-post-${first.id}` });
       return;
     }
     await this.deps.update(first.id, { postStatus: 'pending', postAt: new Date(this.deps.now().getTime() + skillDelay(settings) * 60_000), postText: template(), postDetail: WAITING_SKILL });
+  }
+
+  /** The DOCK template post of a round, with its marker: what goes out when the session wrote no message. */
+  private async templatePost(run: Orchestration, group: AutoReviewRecord[], settings: AutoReviewSettings, ownerId: string): Promise<() => string> {
+    const first = group[0];
+    const rows = await this.deps.rows();
+    const row = rows.find((item) => item.url === first.threadUrl);
+    const pulls = group.map((record) => ({ url: record.prUrl, headSha: record.headSha }));
+    const answered = answeredFindings(row?.messages ?? [], Date.parse(row?.ownClaim?.at ?? '') || 0);
+    const marker = reviewMarker(ownerId, first.round, pulls[0]?.headSha ?? '', markerVerdict(run));
+    const people = [...(this.deps.people ? await this.deps.people().catch(() => [] as string[]) : []), ...(row?.messages ?? []).filter((message) => !message.webhookId).map((message) => message.author)];
+    const author = knownName(row?.createdById, personName(row?.createdBy ?? '', people), learnPeople(rows));
+    return () => withMarker(plainText(fillTemplate(settings.message.template, reviewTemplateValues(run, pulls, first.round, author, answered))), marker);
+  }
+
+  /** The author argued in the thread after posting it: a written answer, not a short thanks nor a fix naming a commit. */
+  private async argued(row: ThreadRow | undefined, rows: ThreadRow[]): Promise<boolean> {
+    const opened = row?.messages[0] ? Date.parse(row.messages[0].at) : NaN;
+    if (!row || Number.isNaN(opened)) return false;
+    const roster = this.deps.people ? await this.deps.people().catch(() => [] as string[]) : [];
+    return authorReplied(row, opened, learnPeople(rows), roster, true);
+  }
+
+  /**
+   * A review session that already posted, or whose held post the owner replaced, wrote a new Discord message or changed its
+   * verdict since: the change goes to the same thread as a follow-up post, after the post delay, with Cancel and Edit. Only the
+   * newest round of a session counts, once the session is idle; the same text is never posted twice.
+   */
+  private async followUps(settings: AutoReviewSettings, rows: ThreadRow[]): Promise<void> {
+    if (!settings.post || !this.deps.withSessionSince || !this.deps.review) return;
+    const now = this.deps.now();
+    const newest = new Map<string, AutoReviewRecord>();
+    for (const record of await this.deps.withSessionSince(new Date(now.getTime() - ON_IT_WINDOW_MS))) {
+      if (record.sessionId && !newest.has(record.sessionId)) newest.set(record.sessionId, record);
+    }
+    let owner: AutoReviewOwner | null = null;
+    for (const record of newest.values()) {
+      if (!SETTLED.includes(record.status) || !POSTED.includes(record.postStatus ?? '') || this.deciding.has(record.id)) continue;
+      if (!(await this.deps.sessionIdle(record.sessionId as string).catch(() => false))) continue;
+      const after = new Date(Math.max((record.postAt ?? record.finishedAt ?? record.startedAt).getTime(), this.bootAt ?? 0));
+      const run = await this.deps.review(record.ticketKey).catch(() => null);
+      if (!run || run.kind !== 'review' || !run.verdict) continue;
+      owner ??= await this.deps.owner();
+      if (!owner.discordUserId) return;
+      const marker = reviewMarker(owner.discordUserId, record.round, record.headSha, markerVerdict(run));
+      const block = parseDiscordBlock(await this.deps.newestReply(record.sessionId as string, after));
+      const verdictAt = Date.parse(run.verdictAt ?? run.updatedAt ?? '');
+      const verdictChanged = marker !== (record.postText?.split('\n').pop() ?? '') && verdictAt >= after.getTime();
+      if (!block && !verdictChanged) continue;
+      if (block && !verdictChanged && normalized(plainText(block.body)) === bodyOf(record.postText)) continue;
+      const text = block ? withMarker(plainText(block.body), marker) : (await this.templatePost(run, [record], settings, owner.discordUserId))();
+      const disagrees = Boolean(block && textDisagrees(block.body, marker));
+      const minutes = skillDelay(settings);
+      const blockers = (run.findings ?? []).filter((finding) => finding.severity === 'blocker' && !finding.resolvedAt).length;
+      const clean = run.verdict === 'approve' && blockers === 0;
+      await this.deps.update(record.id, {
+        status: clean ? (record.status === 'lgtm' ? 'lgtm' : 'clean') : 'blockers',
+        detail: clean ? (record.status === 'lgtm' ? record.detail : 'Clean; waiting for your LGTM') : blockers > 0 ? `${blockers} blocker${blockers === 1 ? '' : 's'}` : 'Request change',
+        postStatus: 'pending', postAt: new Date(now.getTime() + minutes * 60_000), postText: text, postMessageId: null,
+        postImages: block?.images.length ? JSON.stringify(block.images) : null, postDetail: disagrees ? TEXT_DISAGREES : FOLLOW_UP,
+      });
+      await this.deps.push({
+        title: disagrees ? `${record.ticketKey}: follow-up text and verdict disagree` : `${record.ticketKey}: follow-up post sends in ${minutes} min`,
+        body: disagrees ? 'The review session changed its message, but it does not match the ledger verdict. Edit or cancel it on Agents; it does not go out on its own.' : 'The review session changed its message or verdict after the last post. Cancel or edit it on Agents before then.',
+        url: '/agents', tag: `auto-review-post-${record.id}`,
+      });
+    }
   }
 
   private finish(record: AutoReviewRecord, status: string, detail: string) {

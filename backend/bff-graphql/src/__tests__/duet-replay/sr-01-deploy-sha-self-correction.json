@@ -1,0 +1,61 @@
+{
+  "id": "sr-01-deploy-sha-self-correction",
+  "cause": "self-inflicted-rework",
+  "source": "audit incident #14, section 2 \"Self-correction Duet 48 messages\": deploy content claimed without the deploy fact",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {
+    "dock_deploy": {
+      "ready": true,
+      "summary": "x",
+      "repos": [
+        {
+          "repo": "fe-repo",
+          "sha": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
+        }
+      ]
+    }
+  },
+  "answer": {
+    "say": [
+      {
+        "text": "UAT sudah berisi commit d4e5f6a1b. **Perlu lo:** -",
+        "level": "info"
+      }
+    ],
+    "claims": [
+      {
+        "text": "UAT sudah berisi commit d4e5f6a1b",
+        "evidence": {
+          "tool": "dock_deploy",
+          "ref": "QRD-1001"
+        }
+      }
+    ],
+    "do": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "claims": {
+      "ok": 0,
+      "corrected": 1,
+      "unconfirmed": 0
+    },
+    "say": [
+      "tidak ada di data tool"
+    ],
+    "refused": 0
+  }
+}

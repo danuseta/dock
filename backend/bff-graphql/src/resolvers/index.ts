@@ -31,16 +31,18 @@ import type { Checkpoint } from '../integrations/orchestrator';
 import { planningChatPrompt, planningChatTitle } from '../integrations/planning-ingest';
 import { isSettledStatus, mergeAttention, planAttentionItems, withoutSettledTickets } from '../integrations/attention';
 import { discordGateway, discordReader } from '../integrations/discord-reader-live';
+import { prReviewView } from '../integrations/pr-review-live';
 import { isTeamChannel } from '../integrations/discord-team';
 import { ChannelInputError, channelStore, isChannelKind, threadService, withJira } from '../integrations/discord-threads';
 import { DiscordReaderError, ROW_VERSION } from '../integrations/discord-reader';
-import { HOLD_NEW_SPRINT_KEY, OpsRulesInputError, STATUS_AFTER_MERGE_KEY, WORKTREE_MERGED_KEY, parseHoldNewSprint, parseStatusAfterMerge, parseWorktreeMerged, readHoldNewSprint, readStatusAfterMerge, readWorktreeMerged } from '../integrations/ops-rules';
+import { HOLD_NEW_SPRINT_KEY, OpsRulesInputError, STATUS_AFTER_MERGE_KEY, UAT_BUG_FIX_KEY, WORKTREE_MERGED_KEY, parseHoldNewSprint, parseStatusAfterMerge, parseUatBugFix, parseWorktreeMerged, readHoldNewSprint, readStatusAfterMerge, readUatBugFix, readWorktreeMerged } from '../integrations/ops-rules';
 import { ResourcesInputError } from '../integrations/workspace-resources';
 import { workspaceResources } from '../integrations/workspace-resources-live';
 import { qaQueueService } from '../integrations/qa-queue-live';
 import { worktrees } from '../integrations/worktrees-live';
 import { CronInputError, manualRefusal, type OwnerAnswer, type OwnerChange } from '../integrations/orchestrator-cron';
 import { orchestratorCron } from '../integrations/orchestrator-cron-live';
+import { ticketGrader } from '../integrations/ticket-grade-live';
 import { ScoutRunner, readScout } from '../integrations/scout';
 import { lessonsFileFor } from '../integrations/lessons-hook';
 import { lessonService, evidenceRoot } from '../integrations/lessons-live';
@@ -48,6 +50,8 @@ import { LessonInputError } from '../integrations/lessons';
 import { importLessons } from '../integrations/lessons-import';
 import { blackboard } from '../integrations/blackboard';
 import { autoReview, listedAutoReviews } from '../integrations/auto-review-live';
+import { PERSONALITIES_KEY, readPersonalities } from '../integrations/auto-review';
+import { logStage, ticketLogEntries } from '../integrations/ticket-log';
 import { installedSkills } from '../integrations/installed-skills';
 import { reviewFindings } from '../integrations/review-findings-live';
 import { labelOrder, orderOf, orderSourceOf } from '../integrations/orchestrator-cron';
@@ -75,7 +79,12 @@ import { kitMergeReports, kitResolveSha, skillPutSha } from '../integrations/kit
 import type { AnswerInput } from '../integrations/chat-interactions';
 import { SprintBusyError, SprintInputError, sprintDashboardService } from '../integrations/sprint-dashboard';
 import { dockMode, ownRuns } from '../mode';
+import { conductor } from '../integrations/conductor-live';
+import { lightConflicts, mergeGateCard } from '../integrations/light-conflict-live';
+import { duetService } from '../integrations/duet-live';
+import { createDuetResolvers, rateLimitedPin, withDuetEntry } from './duet';
 import { buildIssueBody, currentBuild, dockIssueError, draftUrl, issueEnvironment, issueTitle, issuesRepo, reporterName, type IssueDraft } from '../integrations/dock-issues';
+import { forumTags } from '../integrations/forum-tags-live';
 import { ChangesInputError } from '../integrations/pull-changes';
 import { pullChangesService } from '../integrations/pull-changes-live';
 import { judgeQueue } from '../integrations/judge-live';
@@ -374,6 +383,18 @@ async function ownerGrant(sha256: string) {
   return { nonce: chatService.gmNonces.mint({ sessionId: null, sha256, values: null, rollback: false }).nonce, key: await chatService.gmKey() };
 }
 
+async function requireGuildMaster(pin: string | null | undefined, context: AuthContext, action: string): Promise<void> {
+  requireAgents();
+  if (!(await hasMasterPin())) throw new GraphQLError(`Set a master PIN in Settings before ${action}`, { extensions: { code: 'BAD_USER_INPUT' } });
+  const retryAfter = context.pinRateLimiter.retryAfterSeconds(context.clientKey);
+  if (retryAfter > 0) throw new GraphQLError('Too many PIN attempts. Try again later.', { extensions: { code: 'RATE_LIMITED', retryAfter } });
+  if (!(await storageAPI.verifyMasterPin(pin ?? ''))) {
+    context.pinRateLimiter.recordFailure(context.clientKey);
+    throw new GraphQLError('Wrong PIN', { extensions: { code: 'BAD_USER_INPUT' } });
+  }
+  context.pinRateLimiter.reset(context.clientKey);
+}
+
 function requireAgents(): void {
   if (dockMode() !== 'workspace') {
     throw new GraphQLError('Agent files are managed from the workspace DOCK.', { extensions: { code: 'BAD_USER_INPUT' } });
@@ -386,6 +407,12 @@ function requireAgentControls(): void {
     throw new GraphQLError('This DOCK only monitors agents. Act on the workspace DOCK.', { extensions: { code: 'BAD_USER_INPUT' } });
   }
 }
+
+const gradeKey = (key: string): string => {
+  const trimmed = typeof key === 'string' ? key.trim().toUpperCase() : '';
+  if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(trimmed)) throw new GraphQLError('A ticket key is required', { extensions: { code: 'BAD_USER_INPUT' } });
+  return trimmed;
+};
 
 function requireKamus(): void {
   if (dockMode() !== 'workspace') {
@@ -473,6 +500,8 @@ async function requireUnlocked(context: AuthContext): Promise<void> {
   }
 }
 
+const duet = createDuetResolvers({ duet: () => duetService, conductor: () => conductor, mode: dockMode, pin: rateLimitedPin(hasMasterPin, (pin) => storageAPI.verifyMasterPin(pin)) });
+
 export const resolvers = {
   Query: {
     authStatus: async (_: unknown, __: unknown, context: AuthContext) => {
@@ -505,16 +534,23 @@ export const resolvers = {
     checkpoints: (_: unknown, { key }: { key: string }) => orchestratorService.checkpoints(key),
     sousFlow: async () => storedSousFlow((await storageService.getSettingValues([SOUS_FLOW_KEY]))[0]?.value),
     ticketSousFlow: (_: unknown, { key }: { key: string }) => ticketProfile(key),
+    mergeGate: (_: unknown, { key }: { key: string }) => {
+      let ticket: string;
+      try { ticket = normalizeTicketKey(key); } catch { throw new GraphQLError('A valid ticket key is required', { extensions: { code: 'BAD_USER_INPUT' } }); }
+      return mergeGateCard(ticket);
+    },
+    lightRunStats: () => lightConflicts.stats(),
     sousFlowPrompt: async (_: unknown, { profile, key }: { profile: string; key?: string | null }) => {
       const lines = flowLines(profileFor(await sousFlowSettings(), profile).profile);
       return { lines, prompt: sousStartPrompt(key?.trim().toUpperCase() || 'QRD-…', null, lines) };
     },
     opsRules: async () => {
-      const rows = new Map((await storageService.getSettingValues([STATUS_AFTER_MERGE_KEY, WORKTREE_MERGED_KEY, HOLD_NEW_SPRINT_KEY])).map((row) => [row.key, row.value]));
+      const rows = new Map((await storageService.getSettingValues([STATUS_AFTER_MERGE_KEY, WORKTREE_MERGED_KEY, HOLD_NEW_SPRINT_KEY, UAT_BUG_FIX_KEY])).map((row) => [row.key, row.value]));
       return {
         statusAfterMerge: JSON.stringify(readStatusAfterMerge(rows.get(STATUS_AFTER_MERGE_KEY))),
         worktreeMerged: JSON.stringify(readWorktreeMerged(rows.get(WORKTREE_MERGED_KEY))),
         holdNewSprint: JSON.stringify(readHoldNewSprint(rows.get(HOLD_NEW_SPRINT_KEY))),
+        uatBugFix: JSON.stringify(readUatBugFix(rows.get(UAT_BUG_FIX_KEY))),
       };
     },
     sprintStart: (_: unknown, { sprint }: { sprint?: string | null }) => orchestratorCron.sprintStart(sprint),
@@ -542,6 +578,7 @@ export const resolvers = {
       return workspaceFiles.file(path).catch(workspaceFilesError);
     },
     ownerName: () => reporterName(),
+    forumTagStatus: () => forumTags.status(),
     ticketPullRequests: async (_: any, { keys }: { keys: string[] }) => {
       const wanted = [...new Set(keys)].slice(0, 10);
       const tickets = await jiraAPI.getTickets();
@@ -613,10 +650,12 @@ export const resolvers = {
     },
     ticketSummary: (_: unknown, { key }: { key: string }) => ticketSummaryService.summary(key).catch(planningError),
     ticketReadiness: (_: unknown, { keys, refs }: { keys: string[]; refs?: string[] | null }) => ticketSummaryService.readiness(keys, refs ?? []).catch(planningError),
+    ticketGrade: (_: unknown, { key }: { key: string }) => ticketGrader.grade(gradeKey(key)),
     ticketRelationGroup: async (_: any, { ticketKey }: { ticketKey: string }) => {
       return storageAPI.getTicketRelationGroup(ticketKey);
     },
     discordThreads: () => discordThreadsView(),
+    prReview: () => prReviewView(),
     ticketChanges: (_: unknown, { ticketKey, tab }: { ticketKey: string; tab?: string | null }) => pullChangesService.changes(ticketKey, tab).catch(changesInputError),
     pullFilePatch: (_: unknown, { ticketKey, url, path }: { ticketKey: string; url: string; path: string }) => pullChangesService.filePatch(ticketKey, url, path).catch(changesInputError),
     pullFileLines: (_: unknown, args: { ticketKey: string; url: string; path: string; ref: string; from: number; to: number }) =>
@@ -700,6 +739,17 @@ export const resolvers = {
       const [run] = ownRuns([await orchestratorService.get(key)].filter(isPresent));
       return run ?? null;
     },
+    ticketLog: async (_: unknown, { key }: { key: string }) => {
+      const [run] = ownRuns([await orchestratorService.get(key)].filter(isPresent));
+      if (!run) return null;
+      const [events, tools, reviews, rounds] = await Promise.all([
+        storageService.getOrchestratorEvents(run.key),
+        storageService.getOrchestratorToolEvents(run.key, 0),
+        storageService.getTicketAutoReviews(run.key),
+        storageService.roundsForTicket(run.key),
+      ]);
+      return { key: run.key, stage: logStage(run.stage), entries: ticketLogEntries({ events, tools, run, reviews, rounds, qa: latestQaRun(run.key) }) };
+    },
     ingestTokens: async () => orchestratorService.tokens(),
     doctorReports: async () => doctorReports.list(),
     claudeUsage: async (_: unknown, { from, to }: { from: string; to: string }) => claudeUsage.usage(from, to).catch(orchestratorInputError),
@@ -712,7 +762,7 @@ export const resolvers = {
     agentLooks: async () => agentLooks.list(),
     libraryAgents: async (_: unknown, { machine }: { machine?: string | null }) => {
       requireAgents();
-      return agentBridge.list(machine || CHAT_MACHINE).catch(orchestratorInputError);
+      return withDuetEntry(await agentBridge.list(machine || CHAT_MACHINE).catch(orchestratorInputError), dockMode(), () => duetService.libraryEntry());
     },
     libraryAgent: async (_: unknown, { slug, machine }: { slug: string; machine?: string | null }) => {
       requireAgents();
@@ -802,6 +852,7 @@ export const resolvers = {
         throw new GraphQLError('Container logs are unavailable', { extensions: { code: 'SERVICE_UNAVAILABLE' } });
       }
     },
+    ...duet.Query,
   },
   
   Ticket: {
@@ -960,6 +1011,7 @@ export const resolvers = {
     setStatusAfterMerge: (_: unknown, { value }: { value: string }) => saveOpsRule(STATUS_AFTER_MERGE_KEY, value, parseStatusAfterMerge),
     setWorktreeMerged: (_: unknown, { value }: { value: string }) => saveOpsRule(WORKTREE_MERGED_KEY, value, parseWorktreeMerged),
     setHoldNewSprint: (_: unknown, { value }: { value: string }) => saveOpsRule(HOLD_NEW_SPRINT_KEY, value, parseHoldNewSprint),
+    setUatBugFix: (_: unknown, { value }: { value: string }) => saveOpsRule(UAT_BUG_FIX_KEY, value, parseUatBugFix),
     startSprintWork: (_: unknown, { sprint }: { sprint: string }) => {
       requireAgentControls();
       return orchestratorCron.startSprintWork(sprint).catch((error) => {
@@ -976,6 +1028,8 @@ export const resolvers = {
     },
     cancelAutoReviewPost: (_: unknown, { id }: { id: string }) => autoReview.cancelPost(id),
     editAutoReviewPost: (_: unknown, { id, text }: { id: string; text: string }) => autoReview.editPost(id, text),
+    keepAutoReviewBlocker: (_: unknown, { id }: { id: string }) => autoReview.keepBlocker(id),
+    acceptAutoReviewArgument: (_: unknown, { id }: { id: string }) => autoReview.acceptArgument(id),
     cancelReviewReplyPost: (_: unknown, { id }: { id: string }) => reviewFindings.cancelReply(id),
     editReviewReplyPost: (_: unknown, { id, text }: { id: string; text: string }) => reviewFindings.editReply(id, text),
     cleanWorktrees: (_: unknown, { paths }: { paths: string[] }) => {
@@ -998,6 +1052,14 @@ export const resolvers = {
         const status = (error as any)?.response?.status;
         throw new GraphQLError(status ? `Jira responded ${status}` : error instanceof Error ? error.message : 'The QA guide could not be written', { extensions: { code: status ? 'BAD_GATEWAY' : 'BAD_USER_INPUT' } });
       }
+    },
+    resolveConflictWithLight: async (_: unknown, { key, pr }: { key: string; pr: string }) => {
+      let ticket: string;
+      try { ticket = normalizeTicketKey(key); } catch { throw new GraphQLError('A valid ticket key is required', { extensions: { code: 'BAD_USER_INPUT' } }); }
+      const own = ((await githubAPI.cachedPullRequestsForTicket(ticket)) ?? []).find((item) => item.url.toLowerCase() === pr.trim().toLowerCase());
+      if (!own) throw new GraphQLError(`${pr} is not a pull request of ${ticket}`, { extensions: { code: 'BAD_USER_INPUT' } });
+      const out = await lightConflicts.start(ticket, own.url, 'owner');
+      return { started: out.started, reason: out.reason };
     },
     openPlanningChat: async (_: unknown, { sprint }: { sprint: string }) => {
       const name = sprint.trim();
@@ -1076,6 +1138,14 @@ export const resolvers = {
       });
       return true;
     },
+    gradeTicketAgain: (_: unknown, { key }: { key: string }) => {
+      requireAgentControls();
+      return ticketGrader.grade(gradeKey(key), true);
+    },
+    startTicketAnyway: (_: unknown, { key }: { key: string }) => {
+      requireAgentControls();
+      return ticketGrader.startAnyway(gradeKey(key));
+    },
     clearTicketDependency: async (_: unknown, { ticketKey }: { ticketKey: string }) => {
       try {
         return await storageAPI.clearTicketDependency(ticketKey);
@@ -1091,6 +1161,11 @@ export const resolvers = {
       }
       resetOwnerPassLabel();
       return saved;
+    },
+    updateReviewPersonalities: async (_: unknown, { personalities, pin }: { personalities: string; pin: string }, context: AuthContext) => {
+      await requireGuildMaster(pin, context, 'editing the guild personalities');
+      if (!readPersonalities(personalities)) throw new GraphQLError('Each personality needs a unique name of up to 40 characters and a description of up to 200', { extensions: { code: 'BAD_USER_INPUT' } });
+      return storageAPI.updateSettings({ [PERSONALITIES_KEY]: personalities });
     },
     validateJira: async (_: any, { url, email, token }: { url?: string, email?: string, token?: string }) => {
       return await jiraAPI.validateJira(url, email, token);
@@ -1210,17 +1285,7 @@ export const resolvers = {
       return orchestratorService.dismiss(key, dockMode()).catch(orchestratorInputError);
     },
     createChatSession: async (_: unknown, { pin, ...args }: { title?: string; ticketKey?: string; forkFrom?: string; machine?: string | null; mode?: string | null; pin?: string | null }, context: AuthContext) => {
-      if (args.mode === 'gm') {
-        requireAgents();
-        if (!(await hasMasterPin())) throw new GraphQLError('Set a master PIN in Settings before opening Guild Master', { extensions: { code: 'BAD_USER_INPUT' } });
-        const retryAfter = context.pinRateLimiter.retryAfterSeconds(context.clientKey);
-        if (retryAfter > 0) throw new GraphQLError('Too many PIN attempts. Try again later.', { extensions: { code: 'RATE_LIMITED', retryAfter } });
-        if (!(await storageAPI.verifyMasterPin(pin ?? ''))) {
-          context.pinRateLimiter.recordFailure(context.clientKey);
-          throw new GraphQLError('Wrong PIN', { extensions: { code: 'BAD_USER_INPUT' } });
-        }
-        context.pinRateLimiter.reset(context.clientKey);
-      }
+      if (args.mode === 'gm') await requireGuildMaster(pin, context, 'opening Guild Master');
       if (args.machine && args.machine !== CHAT_MACHINE) {
         throw new GraphQLError(`Chat sessions run on ${CHAT_MACHINE} only`, { extensions: { code: 'BAD_USER_INPUT' } });
       }
@@ -1447,7 +1512,9 @@ export const resolvers = {
         throw dockIssueError(error);
       });
     },
+    ...duet.Mutation,
   },
+  WorkspaceResources: duet.WorkspaceResources,
   ChatSession: {
     judge: (session: { id: string }) => sessionJudge(session.id),
     gmProposal: (session: { id: string; mode?: string }) => (session.mode === 'gm' ? chatService.gmProposal(session.id) : null),
@@ -1484,15 +1551,17 @@ export const resolvers = {
 
 export const protectedQueries = [
   'kamus',
-  'dashboard', 'ticketPullRequests', 'ticketDetail', 'ticketRelationGroup', 'needsAttention', 'githubQuota', 'discordThreads', 'ticketChanges', 'pullFilePatch', 'pullFileLines', 'autoReviews', 'installedSkills', 'reviewRoundsForTicket', 'claudeAccounts', 'qaLocal', 'qaLocalRuns', 'deployGate', 'jiraProjects', 'githubRepos', 'quickLinks', 'calendarEvents', 'monitors',
-  'dockerRuntime', 'dockerContainerLogs', 'orchestrations', 'orchestration', 'ingestTokens', 'elevenLabsKeys', 'elevenLabsQuota', 'devServers', 'devServerLog', 'demoVideos', 'demoStorage',
+  'dashboard', 'ticketPullRequests', 'ticketDetail', 'ticketRelationGroup', 'needsAttention', 'githubQuota', 'discordThreads', 'prReview', 'ticketChanges', 'pullFilePatch', 'pullFileLines', 'autoReviews', 'installedSkills', 'reviewRoundsForTicket', 'claudeAccounts', 'qaLocal', 'qaLocalRuns', 'deployGate', 'jiraProjects', 'githubRepos', 'quickLinks', 'calendarEvents', 'monitors',
+  'dockerRuntime', 'dockerContainerLogs', 'orchestrations', 'orchestration', 'ticketLog', 'ingestTokens', 'elevenLabsKeys', 'elevenLabsQuota', 'devServers', 'devServerLog', 'demoVideos', 'demoStorage',
   'chatSessions', 'chatSession', 'chatSessionStates', 'chatMessages', 'chatActivity', 'chatSessionWorkers', 'chatActivityDetail', 'chatSearch', 'chatBridge', 'chatMachines', 'chatStatus', 'chatBalloons',
   'chatCommands', 'chatMachineOptions', 'doctorReports', 'claudeUsage', 'claudeSessionUsage', 'claudeTicketUsage', 'agentLooks', 'libraryAgents', 'libraryAgent', 'librarySkillFiles', 'librarySkillFile', 'kitMergeReports', 'kitConflictFile', 'guildMasterLog', 'guildMasterParty',
-  'sprintList', 'sprintDashboard', 'sprintTrend', 'sprintDashboardSettings', 'sprintIssueEvents', 'orchestratorCronSettings', 'orchestratorCronStatus', 'pushPublicKey', 'ownerName',
+  'sprintList', 'sprintDashboard', 'sprintTrend', 'sprintDashboardSettings', 'sprintIssueEvents', 'orchestratorCronSettings', 'orchestratorCronStatus', 'pushPublicKey', 'ownerName', 'forumTagStatus',
   'dockBuild', 'dockIssues', 'dockIssue', 'dockIssueDraftUrl', 'workspaceDir', 'workspaceFile', 'runThinking', 'runThinkingRaw', 'retro', 'sprintPlan',
-  'planningSprints', 'sprintDraft', 'sprintDraftVisuals', 'planningChatPrompt', 'sprintPlanSignal', 'planningFlow', 'planningSplitPage', 'previewSprintDraftPublish', 'sprintDrift', 'acIncoming', 'ticketSummary', 'ticketReadiness',
-  'checkpoints', 'sousFlow', 'ticketSousFlow', 'sousFlowPrompt', 'opsRules', 'sprintStart', 'workspaceResources', 'qaQueue', 'qaQueuePosition', 'worktrees',
+  'planningSprints', 'sprintDraft', 'sprintDraftVisuals', 'planningChatPrompt', 'sprintPlanSignal', 'planningFlow', 'planningSplitPage', 'previewSprintDraftPublish', 'sprintDrift', 'acIncoming', 'ticketSummary', 'ticketReadiness', 'ticketGrade',
+  'checkpoints', 'sousFlow', 'ticketSousFlow', 'mergeGate', 'lightRunStats', 'sousFlowPrompt', 'opsRules', 'sprintStart', 'workspaceResources', 'qaQueue', 'qaQueuePosition', 'worktrees',
   'judgeDays', 'judgeDay', 'judgeWaiting', 'judgeSettings', 'lessons',
+  'duetStatus', 'duetPlan', 'duetMessages', 'duetActions', 'duetEvents', 'duetAgent', 'duetProgress', 'duetScore', 'duetPipeline', 'duetCapacity', 'duetRisk', 'duetDrafts', 'duetDossier', 'duetClaims', 'duetFeed', 'duetRetro', 'duetPolicies', 'duetDigest', 'duetOverridePreview', 'duetQaControl', 'duetHealth', 'conductorStatus',
+  'duetDaily', 'duetAgenda', 'previewDuetAgenda', 'duetStartDecision', 'duetPersona',
 ] as const;
 export const protectedMutations = [
   'saveKamus',
@@ -1530,13 +1599,17 @@ export const protectedMutations = [
   'setSousFlow',
   'setTicketSousFlow',
   'writeQaGuide',
+  'resolveConflictWithLight',
   'setStatusAfterMerge',
   'setWorktreeMerged',
   'setHoldNewSprint',
+  'setUatBugFix',
   'startSprintWork',
   'stopWorktreeServers',
   'cancelAutoReviewPost',
   'editAutoReviewPost',
+  'keepAutoReviewBlocker',
+  'acceptAutoReviewArgument',
   'cancelReviewReplyPost',
   'editReviewReplyPost',
   'cleanWorktrees',
@@ -1561,7 +1634,10 @@ export const protectedMutations = [
   'setTicketWorkOrder',
   'clearTicketWorkOrder',
   'setTicketManual',
+  'gradeTicketAgain',
+  'startTicketAnyway',
   'updateSettings',
+  'updateReviewPersonalities',
   'validateJira',
   'validateGitHub',
   'validateDiscord',
@@ -1633,6 +1709,31 @@ export const protectedMutations = [
   'unsubscribePush',
   'sendTestPush',
   'reportDockIssue',
+  'startDuet',
+  'setDuetPaused',
+  'setDuetSettings',
+  'sendDuetMessage',
+  'answerDuet',
+  'markDuetSeen',
+  'duetActivity',
+  'movePlanItem',
+  'lockPlanItem',
+  'addPlanItem',
+  'removePlanItem',
+  'setPlanItemState',
+  'setConductorLimits',
+  'setDuetDaily',
+  'setDuetPersona',
+  'holdDuetStart',
+  'askDuetStartAgain',
+  'duetQaStop',
+  'duetUndoAction',
+  'duetQaPrioritize',
+  'duetSendDraft',
+  'duetDismissDraft',
+  'duetAddPolicy',
+  'duetSetPolicy',
+  'duetOverrideApprovals',
 ] as const;
 
 for (const field of protectedQueries) {

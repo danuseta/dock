@@ -1,0 +1,44 @@
+{
+  "id": "env-03-held-tickets-counted",
+  "cause": "environment",
+  "source": "audit section 2 Bukti K: 8 held tickets, 6 with no contract, reached Duet only as a cut-off list",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true,
+      "held": [
+        "QRD-1700: no contract found",
+        "QRD-1701: no contract found",
+        "QRD-1702: no contract found",
+        "QRD-1703: no contract found",
+        "QRD-1704: no contract found",
+        "QRD-1705: no contract found",
+        "QRD-1706: no contract found",
+        "QRD-1707: no contract found"
+      ]
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {},
+  "answer": {
+    "say": [],
+    "plan": [],
+    "do": [],
+    "claims": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "prompt": [
+      "Held: 8 (QRD-1700"
+    ],
+    "promptMax": 2900,
+    "refused": 0
+  }
+}

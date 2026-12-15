@@ -1,0 +1,30 @@
+{
+  "id": "g5-02-rfp-held-without-lolos-after-merge",
+  "cause": "planner-claim-unchecked",
+  "source": "audit F2: the Planner said QA LOLOS, the run started before the last merge; the cross-check holds Ready for Production",
+  "reconstructed": true,
+  "kind": "cross-check",
+  "input": {
+    "claim": "QA LOLOS, pindah RFP",
+    "op": {
+      "type": "status",
+      "ticketKey": "QRD-1001",
+      "target": "Ready for Production"
+    }
+  },
+  "tools": {
+    "dock_qa_run": {
+      "runId": "20261211T090000Z",
+      "state": "done",
+      "verdict": "LOLOS",
+      "startedAt": "2026-12-11T09:00:00.000Z",
+      "lastMergeAt": "2026-12-11T10:00:00.000Z"
+    },
+    "dock_deploy": {
+      "ready": true
+    }
+  },
+  "shouldHave": {
+    "held": "started before the last merge"
+  }
+}

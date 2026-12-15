@@ -53,6 +53,7 @@ self.addEventListener('push', (event) => {
 
 const ANSWER_TICKET = 'mutation AnswerTicket($ticketKey: String!, $text: String!) { answerTicket(ticketKey: $ticketKey, text: $text) }';
 const ANSWER_ASK = 'mutation AnswerChatInteraction($sessionId: ID!, $id: Int!, $decision: String!) { answerChatInteraction(sessionId: $sessionId, id: $id, decision: $decision) { id } }';
+const ANSWER_DUET = 'mutation AnswerDuet($messageId: ID!, $actionId: String!) { answerDuet(messageId: $messageId, actionId: $actionId) { id } }';
 
 // What a notification button sends: a fixed answer to a waiting ticket, or allow / deny for a request in a chat turn.
 const requestFor = (data, action) => {
@@ -62,6 +63,9 @@ const requestFor = (data, action) => {
   }
   if (data.kind === 'interaction' && (action === 'allow' || action === 'deny')) {
     return { query: ANSWER_ASK, variables: { sessionId: data.sessionId, id: data.id, decision: action }, done: action === 'allow' ? 'Allowed once.' : 'Denied.' };
+  }
+  if (data.kind === 'duet' && data.messageId && action) {
+    return { query: ANSWER_DUET, variables: { messageId: data.messageId, actionId: action }, done: 'Sent to Duet.' };
   }
   return null;
 };

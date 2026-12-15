@@ -1,0 +1,29 @@
+{
+  "id": "env-07-run-error-is-environment",
+  "cause": "environment",
+  "kind": "triage",
+  "source": "audit incident #7: run.error was never read by the triage",
+  "reconstructed": true,
+  "input": {
+    "run": {
+      "runId": "20261212T085051Z",
+      "failed": 1,
+      "blocked": 0,
+      "tcs": [
+        {
+          "id": "TC001",
+          "state": "failed",
+          "ac": [
+            1
+          ],
+          "note": "boom"
+        }
+      ]
+    },
+    "error": "vite exited before the first test",
+    "acCount": 4
+  },
+  "shouldHave": {
+    "cause": "environment"
+  }
+}

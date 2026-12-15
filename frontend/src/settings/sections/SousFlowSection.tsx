@@ -10,6 +10,7 @@ import {
 } from '../../lib/sousFlow';
 import { SettingsCard } from '../SettingsParts';
 import { LightRunnerCard } from './LightRunnerCard';
+import { MergeCard } from './MergeCard';
 import { RulesCard } from './RulesCard';
 
 const errorText = (failure: unknown) => (failure instanceof Error ? failure.message : 'The sous flow could not be saved');
@@ -182,6 +183,8 @@ export const SousFlowSection = () => {
         </div>
         {error && <p className="mt-3 text-sm text-status-conflict" role="alert">{error}</p>}
       </SettingsCard>
+
+      <MergeCard />
 
       <LightRunnerCard />
 

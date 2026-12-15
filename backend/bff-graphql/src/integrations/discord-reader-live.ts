@@ -8,6 +8,8 @@ import { eventPush } from './push';
 import { discordPostNotice } from './push-notices';
 import { workspaceDiscordSetting } from './discord-team';
 import { discordApiBase } from './mock-base';
+import { webhookIdOf } from './review-findings';
+import { decrypt } from '../storage/crypto';
 
 const storage = new StorageService();
 const API = discordApiBase();
@@ -20,6 +22,7 @@ export const discordReader = new DiscordReader({
   // A setting left empty falls back to what the workspace brings: the template's bot token, the team file's server.
   setting: async (key) => (await storage.getSettings()).find((setting) => setting.key === key)?.value || workspaceDiscordSetting(key),
   ownerId: async () => (await storage.getSettingValues(['discordUserId']))[0]?.value || '',
+  ownWebhookId: async () => webhookIdOf(decrypt((await storage.getSettingValues(['discordWebhookUrl']))[0]?.value ?? '').trim()),
   request: async (path, token, body) => {
     const response = await fetch(`${API}${path}`, {
       method: body === undefined ? 'GET' : 'POST',

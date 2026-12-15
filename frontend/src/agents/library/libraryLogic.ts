@@ -11,6 +11,7 @@ export interface LibraryAgent {
   hasHooks: boolean;
   dispatchable: boolean;
   locked: { slug: boolean; tools: boolean; hooks: boolean };
+  kind?: 'lead' | null;
 }
 
 export interface LibraryAgentDetail extends LibraryAgent { body: string; hooksText: string; kitBody: string | null }

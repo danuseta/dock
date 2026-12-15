@@ -1,0 +1,50 @@
+{
+  "id": "ma-02-change-needs-new-text",
+  "cause": "misread-ac-scope",
+  "source": "audit incident #9: a \"change\" without the new text cannot reach the owner as a decision",
+  "reconstructed": true,
+  "wake": {
+    "lines": [
+      "Jira: QRD-1001 moved to UAT MERGED",
+      "GitHub: BE #41 merged"
+    ],
+    "facts": {
+      "plan": [
+        "QRD-1001 QA: running"
+      ],
+      "mcp": true,
+      "guesses": [
+        "QRD-1002 D-72: scope? (AC file /state/ac/QRD-1002.txt)"
+      ]
+    },
+    "conductor": "Taking new work · 1 queued · qa: free"
+  },
+  "tools": {},
+  "answer": {
+    "say": [],
+    "plan": [],
+    "do": [
+      {
+        "type": "guess",
+        "ticketKey": "QRD-1002",
+        "n": 72,
+        "answer": "change",
+        "quote": {
+          "source": "ac",
+          "ref": "/state/ac/QRD-1002.txt:8",
+          "text": "Archived rows are excluded"
+        }
+      }
+    ],
+    "claims": [],
+    "seen": []
+  },
+  "shouldHave": {
+    "prompt": [
+      "D-72"
+    ],
+    "promptMax": 2900,
+    "ops": [],
+    "refused": 1
+  }
+}

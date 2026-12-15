@@ -1,61 +1,25 @@
 import React, { useMemo, useState } from 'react';
 import { useQuery } from '@apollo/client';
-import { Plus, Search, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Plus, Search } from 'lucide-react';
 import { GET_LIBRARY_AGENTS } from '../../graphql/queries';
-import { Badge, Button, Card, Input } from '../../components/ui';
+import { Button, Card, Input } from '../../components/ui';
 import { LoadingSkeleton } from '../../components/LoadingSkeleton';
 import { cn } from '../../lib/cn';
 import { CHAT_MACHINE } from '../../chat/messages';
-import { agentLook } from '../../chat/activity/transcript';
-import { useAgentLooksStore } from '../../stores/useAgentLooksStore';
-import { GUARD_PROFILES, filterAgents, filterCounts, needsGuard, titleFromSlug, type AgentForm, type LibraryAgent, type LibraryFilter } from './libraryLogic';
+import { filterAgents, filterCounts, type AgentForm, type LibraryAgent, type LibraryFilter } from './libraryLogic';
 import { AgentEditor } from './AgentEditor';
+import { DuetAgentDetail } from './DuetAgentDetail';
 import { AgentReview } from './AgentReview';
-import { LookAvatar } from './LookAvatar';
+import { AgentCard } from './AgentCard';
 import { KitConflicts } from './KitConflicts';
 
 const FILTERS: Array<[LibraryFilter, string]> = [['all', 'All'], ['kit', 'SOUS kit'], ['custom', 'Custom'], ['guard', 'Needs a guard']];
 
-type Screen = { name: 'list' } | { name: 'merge'; path: string } | { name: 'edit'; slug: string | null; initial?: { form: AgentForm; avatar: File | null } } | { name: 'review'; form: AgentForm; avatar: File | null };
-
-const guardLabel = (agent: LibraryAgent) => {
-  if (needsGuard(agent)) return agent.source === 'custom' ? 'No guard profile, draft' : 'No hooks block';
-  const profile = GUARD_PROFILES.find((item) => item.id === agent.guardProfile);
-  return profile ? `${profile.name} profile` : 'Guarded by the kit';
-};
-
-const AgentCard: React.FC<{ agent: LibraryAgent; onOpen: () => void }> = ({ agent, onOpen }) => {
-  const rows = useAgentLooksStore((state) => state.rows);
-  const row = rows.find((item) => item.slug === agent.slug);
-  const look = agentLook(agent.slug, useAgentLooksStore((state) => state.looks));
-  const guarded = !needsGuard(agent);
-  return (
-    <button type="button" onClick={onOpen} className="flex min-w-0 flex-col gap-3 rounded-md border border-border bg-surface-1 p-4 text-left shadow-card transition-colors duration-150 hover:border-border-glow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60">
-      <span className="flex min-w-0 items-center gap-3">
-        <LookAvatar initials={look.initials} color={look.color} src={look.avatarUrl} size="md" />
-        <span className="flex min-w-0 flex-col">
-          <span className="truncate font-display font-semibold text-foreground">{row?.displayName || titleFromSlug(agent.slug)}</span>
-          <span className="truncate font-mono text-xs text-muted-foreground">{agent.slug}</span>
-        </span>
-      </span>
-      <span className="line-clamp-2 text-pretty text-sm text-secondary-foreground">{agent.description || 'No description'}</span>
-      <span className="flex flex-wrap gap-1.5">
-        <Badge>{agent.model}</Badge>
-        <Badge>{agent.tools.length} tools</Badge>
-        <Badge variant={agent.source === 'kit' ? 'accent' : 'neutral'}>{agent.source === 'kit' ? 'SOUS kit' : 'Custom'}</Badge>
-      </span>
-      <span className={cn('flex items-center gap-1.5 text-xs font-semibold', guarded ? 'text-status-merged' : 'text-status-warn')}>
-        {guarded ? <ShieldCheck size={14} aria-hidden="true" /> : <ShieldAlert size={14} aria-hidden="true" />}
-        {guardLabel(agent)}
-        {!agent.dispatchable && <span className="ml-auto whitespace-nowrap font-normal text-muted-foreground">not dispatchable</span>}
-      </span>
-    </button>
-  );
-};
+type Screen = { name: 'list' } | { name: 'duet' } | { name: 'merge'; path: string } | { name: 'edit'; slug: string | null; initial?: { form: AgentForm; avatar: File | null } } | { name: 'review'; form: AgentForm; avatar: File | null };
 
 /** Agents > Library: every agent file of the workspace, opened in the editor, saved through the review screen. */
 export const AgentsLibrary: React.FC = () => {
-  const [screen, setScreen] = useState<Screen>({ name: 'list' });
+  const [screen, setScreen] = useState<Screen>(() => (new URLSearchParams(window.location.search).get('agent') === 'duet' ? { name: 'duet' } : { name: 'list' }));
   const [filter, setFilter] = useState<LibraryFilter>('all');
   const [query, setQuery] = useState('');
   const { data, loading, error, refetch } = useQuery<{ libraryAgents: LibraryAgent[] }>(GET_LIBRARY_AGENTS, {
@@ -67,6 +31,7 @@ export const AgentsLibrary: React.FC = () => {
   const counts = filterCounts(agents);
   const shown = filterAgents(agents, filter, query);
 
+  if (screen.name === 'duet') return <DuetAgentDetail onBack={() => setScreen({ name: 'list' })} />;
   if (screen.name === 'edit') {
     return <AgentEditor slug={screen.slug} known={agents.map((agent) => agent.slug)} onBack={() => setScreen({ name: 'list' })} onReview={(form, avatar) => setScreen({ name: 'review', form, avatar })} onDeleted={() => { setScreen({ name: 'list' }); void refetch(); }} initial={screen.initial} />;
   }
@@ -105,7 +70,7 @@ export const AgentsLibrary: React.FC = () => {
       {loading && agents.length === 0 && !error && <LoadingSkeleton />}
       {!loading && !error && shown.length === 0 && <Card className="text-sm text-muted-foreground">{agents.length === 0 ? 'No agent files on the workspace yet.' : 'No agent matches this filter.'}</Card>}
       <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3">
-        {shown.map((agent) => <AgentCard key={agent.slug} agent={agent} onOpen={() => setScreen({ name: 'edit', slug: agent.slug })} />)}
+        {shown.map((agent) => <AgentCard key={agent.slug} agent={agent} onOpen={() => setScreen(agent.kind === 'lead' ? { name: 'duet' } : { name: 'edit', slug: agent.slug })} />)}
       </div>
     </section>
   );

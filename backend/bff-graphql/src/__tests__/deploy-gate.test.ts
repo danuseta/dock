@@ -97,3 +97,32 @@ test('a pull request merged into another ticket branch does not hold the gate (F
   assert.equal(gate.ready, true);
   assert.match(gate.repos[1].detail, /merged into feat\/QRD-1296/);
 });
+
+test('a docs sync pull request a bot opened after the merge does not hold the ticket back', async () => {
+  const gate = await deployGate('QRD-1', deps({
+    pulls: [
+      { ...BE, number: 1652, status: 'merged', title: 'fix(QRD-1): preview draft merge', headBranch: 'fix/QRD-1-preview-draft-merge' },
+      { ...BE, number: 1653, status: 'open', title: 'docs: sync for #1652 (QRD-1)', headBranch: 'docs/auto-update/QRD-1-pr-1652' },
+    ],
+    merged: { 1652: { sha: 'b28ac10', at: '2026-12-13T12:31:00Z' } },
+    runs: { 'ms-admin-worker-backend': [run('b28ac10', 'completed', 'success', '2026-12-13T12:31:30Z')] },
+  }));
+  assert.equal(gate.ready, true);
+  assert.deepEqual(gate.repos.map((r) => r.pull), [1652]);
+});
+
+test('a repo that deploys another branch names it after @: a widget PR merged into develop-v2 counts and is deployed', async () => {
+  const W = { owner: 'qonekid', repo: 'qonflo-chat-widget' };
+  const gate = await deployGate('QRD-1030', deps({
+    pulls: [{ ...BE, number: 1664, status: 'merged' }, { ...W, number: 64, status: 'merged' }],
+    merged: { 1664: { sha: 'c8bc3c0', at: '2026-12-14T09:34:04Z' }, 64: { sha: '12e3d40', at: '2026-12-14T09:34:07Z' } },
+    bases: { 64: 'develop-v2' },
+    workflows: { 'qonekid/ms-admin-worker-backend': 'deploy.uat.yml', 'qonekid/qonflo-chat-widget': 'publish.uat.yml@develop-v2' },
+    runs: {
+      'ms-admin-worker-backend': [run('c8bc3c0', 'completed', 'success', '2026-12-14T09:34:07Z')],
+      'qonflo-chat-widget': [run('12e3d40', 'completed', 'success', '2026-12-14T09:34:09Z')],
+    },
+  }));
+  assert.equal(gate.ready, true);
+  assert.deepEqual(gate.repos.map((r) => [r.state, r.detail]), [['deployed', 'deploy.uat.yml succeeded'], ['deployed', 'publish.uat.yml succeeded']]);
+});
