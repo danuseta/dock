@@ -182,17 +182,17 @@ test('pull requests past the per-refresh cap are read on later refreshes, and me
   const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
   try {
     const service = new GitHubService(storage as never, { now: () => clock });
-    const prs = Array.from({ length: 45 }, (_, index) => index + 1).map((number) => ({ url: `https://github.com/o/r/pull/${number}`, owner: 'o', repo: 'r', number }));
+    const prs = Array.from({ length: 155 }, (_, index) => index + 1).map((number) => ({ url: `https://github.com/o/r/pull/${number}`, owner: 'o', repo: 'r', number }));
     await service.getPullReviews('pat', prs);
     await settle();
-    assert.strictEqual(asked.length, 40);
-    assert.strictEqual(Math.min(...asked), 6, 'the newest forty first');
+    assert.strictEqual(asked.length, 150);
+    assert.strictEqual(Math.min(...asked), 6, 'the newest hundred and fifty first');
     clock += 6 * 60_000;
     await service.getPullReviews('pat', prs);
     await settle();
-    assert.deepStrictEqual(asked.slice(40).sort((a, b) => a - b), [1, 2, 3, 4, 5], 'the next refresh reads only the five not known yet');
+    assert.deepStrictEqual(asked.slice(150).sort((a, b) => a - b), [1, 2, 3, 4, 5], 'the next refresh reads only the five not known yet');
     const known = await service.getPullReviews('pat', prs);
-    assert.strictEqual(Object.keys(known.pulls).length, 45);
+    assert.strictEqual(Object.keys(known.pulls).length, 155);
     assert.ok(Object.values(known.pulls).every((pull) => pull.state === 'merged'));
   } finally {
     GitHubClient.prototype.getPRStatus = saved;
