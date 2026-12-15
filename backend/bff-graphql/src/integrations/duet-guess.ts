@@ -112,17 +112,18 @@ export class DuetGuess {
       return { text: page?.text ?? null, label: page ? `contract ${page.id} v${page.version}` : `contract ${ref}` };
     }
     if (source === 'epic') return { text: this.deps.epicText ? await this.deps.epicText(job.ticketKey) : null, label: `epic of ${job.ticketKey}` };
+    const file = ref.replace(/:\d+(?:-\d+)?$/, '');
     if (source === 'docs') {
-      if (!artifactAllowed(ref)) return { text: null, label: `docs ${ref} (only .md and .html files)` };
-      return { text: this.deps.docsText ? await this.deps.docsText(ref) : null, label: `docs ${ref}` };
+      if (!artifactAllowed(file)) return { text: null, label: `docs ${ref} (only .md and .html files)` };
+      return { text: this.deps.docsText ? await this.deps.docsText(file) : null, label: `docs ${file}` };
     }
     if (source === 'code') {
       const match = /^(.+):(\d+)(?:-\d+)?$/.exec(ref);
       if (!match || match[1].split(/[\\/]/).includes('..')) return { text: null, label: `code ${ref} (needs path:line)` };
       return { text: this.deps.codeText ? await this.deps.codeText(job.ticketKey, match[1], Number(match[2])) : null, label: `code ${ref}` };
     }
-    if (!artifactAllowed(ref)) return { text: null, label: `artifact ${ref} (only .md and .html artifacts; ledger, decisions, prompts and status are not sources)` };
-    return { text: await this.deps.artifactText(job.ticketKey, ref), label: `artifact ${ref}` };
+    if (!artifactAllowed(file)) return { text: null, label: `artifact ${ref} (only .md and .html artifacts; ledger, decisions, prompts and status are not sources)` };
+    return { text: await this.deps.artifactText(job.ticketKey, file), label: `artifact ${file}` };
   }
 
   async run(job: GuessJob): Promise<GuessOutcome> {
