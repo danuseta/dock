@@ -478,9 +478,14 @@ export class GitHubService {
     const cacheKey = `pr_reviews_v1_${credentialCacheId(pat)}`;
     const cached = await this.storage.getCache('github', cacheKey).catch(() => null) as { at?: number; pulls?: Record<string, PullReviewState> } | null;
     const entry = cached && typeof cached === 'object' && cached.pulls ? cached : null;
-    const wanted = [...new Map(pullRequests.map((pr) => [pr.url, pr])).values()].sort((a, b) => b.number - a.number).slice(0, REVIEW_PULL_REQUESTS);
+    const known = entry?.pulls || {};
+    const all = [...new Map(pullRequests.map((pr) => [pr.url, pr])).values()];
+    const unknownFirst = (pr: { url: string; number: number }) => (known[pr.url] ? 1 : 0);
+    const wanted = all.filter((pr) => known[pr.url]?.state !== 'merged' && known[pr.url]?.state !== 'closed')
+      .sort((a, b) => unknownFirst(a) - unknownFirst(b) || b.number - a.number).slice(0, REVIEW_PULL_REQUESTS);
     if (wanted.length > 0 && (!entry || this.now() - (entry.at || 0) > SIGNAL_REFRESH_MS) && !this.signalsInFlight.has(cacheKey)) {
-      const refresh = this.refreshPullReviews(pat, wanted, cacheKey, entry?.pulls || {})
+      const kept = Object.fromEntries(all.filter((pr) => known[pr.url]).map((pr) => [pr.url, known[pr.url]]));
+      const refresh = this.refreshPullReviews(pat, wanted, cacheKey, kept)
         .finally(() => { this.signalsInFlight.delete(cacheKey); });
       this.signalsInFlight.set(cacheKey, refresh);
     }
@@ -489,7 +494,7 @@ export class GitHubService {
 
   private async refreshPullReviews(pat: string, wanted: Array<{ url: string; owner: string; repo: string; number: number }>, cacheKey: string, previous: Record<string, PullReviewState>) {
     const client = this.client(pat);
-    const pulls: Record<string, PullReviewState> = {};
+    const pulls: Record<string, PullReviewState> = { ...previous };
     for (const pr of wanted) {
       const was = previous[pr.url];
       if (was && was.state !== 'open') { pulls[pr.url] = was; continue; }

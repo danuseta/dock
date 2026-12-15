@@ -170,3 +170,31 @@ test('GitHub reviews come from one cache entry, refreshed at most every five min
     GitHubClient.prototype.getChecks = saved.checks;
   }
 });
+
+test('pull requests past the per-refresh cap are read on later refreshes, and merged ones stay known', async () => {
+  const { GitHubClient, GitHubService } = await import('../integrations/github');
+  const cache = new Map<string, unknown>();
+  const storage = { getCache: async (_: string, key: string) => cache.get(key) ?? null, upsertCache: async (_: string, key: string, value: unknown) => { cache.set(key, value); } };
+  let clock = 1_000_000;
+  const asked: number[] = [];
+  const saved = GitHubClient.prototype.getPRStatus;
+  GitHubClient.prototype.getPRStatus = (async (_o: string, _r: string, number: number) => { asked.push(number); return { state: 'closed', merged: true, head: { sha: 'h' }, updated_at: 'u', user: { login: 'aken' } }; }) as never;
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  try {
+    const service = new GitHubService(storage as never, { now: () => clock });
+    const prs = Array.from({ length: 45 }, (_, index) => index + 1).map((number) => ({ url: `https://github.com/o/r/pull/${number}`, owner: 'o', repo: 'r', number }));
+    await service.getPullReviews('pat', prs);
+    await settle();
+    assert.strictEqual(asked.length, 40);
+    assert.strictEqual(Math.min(...asked), 6, 'the newest forty first');
+    clock += 6 * 60_000;
+    await service.getPullReviews('pat', prs);
+    await settle();
+    assert.deepStrictEqual(asked.slice(40).sort((a, b) => a - b), [1, 2, 3, 4, 5], 'the next refresh reads only the five not known yet');
+    const known = await service.getPullReviews('pat', prs);
+    assert.strictEqual(Object.keys(known.pulls).length, 45);
+    assert.ok(Object.values(known.pulls).every((pull) => pull.state === 'merged'));
+  } finally {
+    GitHubClient.prototype.getPRStatus = saved;
+  }
+});
