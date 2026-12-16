@@ -363,14 +363,14 @@ const ASKED_GUESS = /^D-(\d+) of ([A-Z][A-Z0-9]+-\d+):/;
 
 async function askGuessDeveloper(key: string, n: number, why: string): Promise<void> {
   const question = `D-${n} of ${key}: Duet found no source (${why}). Keep or change it?`;
-  if ((await duetStore.openDecisions(developer())).some((item) => item.question === question)) return;
+  if ((await duetStore.askedQuestions(developer())).has(question)) return;
   await duetStore.addDecision(developer(), key, question, ['Keep', 'Change']);
 }
 
 /** The GUESS Duet still answers: those handed to the developer are left out, and one skipped on two wakes is handed over now. */
 async function openGuesses(rows: any[]): Promise<PendingGuesses[]> {
-  const asked = new Set((await duetStore.openDecisions(developer())).flatMap((item) => {
-    const match = ASKED_GUESS.exec(item.question);
+  const asked = new Set([...await duetStore.askedQuestions(developer())].flatMap((question) => {
+    const match = ASKED_GUESS.exec(question);
     return match ? [`${match[2]}:${match[1]}`] : [];
   }));
   const { keep, giveUp } = await guessShows.split(withoutAsked(await pendingGuesses(rows), asked));
