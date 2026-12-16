@@ -235,10 +235,16 @@ export class GitHubClient {
   /** Pull requests of others that the token's account reviewed, updated on or after `since` (YYYY-MM-DD). */
   async searchReviewedByMe(repos: string[], since: string) {
     const repoQuery = repos.map((repo) => `repo:${repo}`).join(' ');
-    const response = await this.client.get('/search/issues', {
-      params: { q: `type:pr reviewed-by:@me -author:@me updated:>=${since} ${repoQuery}`, per_page: 100 },
-    });
-    return response.data?.items || [];
+    const items: unknown[] = [];
+    for (let page = 1; page <= 5; page += 1) {
+      const response = await this.client.get('/search/issues', {
+        params: { q: `type:pr reviewed-by:@me -author:@me updated:>=${since} ${repoQuery}`, sort: 'updated', order: 'desc', per_page: 100, page },
+      });
+      const found: unknown[] = response.data?.items || [];
+      items.push(...found);
+      if (found.length < 100) break;
+    }
+    return items;
   }
 
   /** Open docs-sync pull requests of the GitHub Actions bot that ask the token's account for a review. */
