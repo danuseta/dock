@@ -223,6 +223,10 @@ export class DuetStore implements DuetBusStore, RunnerStore, TicketStateStore, D
     return this.db.duetDecision.updateMany({ where: { id, answeredAt: null }, data: { answer: cut(answer, 1000), answeredAt: at } });
   }
 
+  async askedQuestions(developer: string): Promise<Set<string>> {
+    return new Set((await this.db.duetDecision.findMany({ where: { developer }, select: { question: true }, distinct: ['question'] })).map((row) => row.question));
+  }
+
   openDecisions(developer: string) {
     return this.db.duetDecision.findMany({ where: { developer, answeredAt: null }, orderBy: { createdAt: 'asc' }, take: 50 });
   }

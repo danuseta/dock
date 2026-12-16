@@ -18,3 +18,20 @@ it('seeding twice at the same time adds each tag once', async () => {
   assert.equal(second, 2);
   assert.equal(await store.seedPolicies('Danu', seeds), 0);
 });
+
+it('asked questions cover every decision, answered ones and those past the first fifty', async () => {
+  const rows = Array.from({ length: 60 }, (_, index) => ({ developer: 'Danu', question: `D-${index} of QRD-1: Keep or change it?` }));
+  rows.push({ developer: 'Danu', question: 'D-0 of QRD-1: Keep or change it?' }, { developer: 'Ana', question: 'D-99 of QRD-2: Keep or change it?' });
+  const db = {
+    duetDecision: {
+      findMany: async ({ where, distinct }: { where: { developer: string }; distinct?: string[] }) => {
+        const mine = rows.filter((row) => row.developer === where.developer);
+        return distinct ? [...new Map(mine.map((row) => [row.question, row])).values()] : mine.slice(0, 50);
+      },
+    },
+  };
+  const questions = await new DuetStore(db as never).askedQuestions('Danu');
+  assert.equal(questions.size, 60);
+  assert.ok(questions.has('D-59 of QRD-1: Keep or change it?'));
+  assert.ok(!questions.has('D-99 of QRD-2: Keep or change it?'));
+});
