@@ -25,7 +25,11 @@ export const PASS_LABEL_LOOKBACK_DAYS = 14;
 /** A pull request without an approval is asked again after this long. */
 const UNAPPROVED_RECHECK_SECONDS = 30 * 60;
 
-const ticketOf = (title: string) => /\b([A-Z][A-Z0-9]+-\d+)\b/.exec(title.toUpperCase())?.[1] ?? null;
+const ticketOf = (title: string) => {
+  const upper = title.toUpperCase();
+  const match = /\b([A-Z][A-Z0-9]+)-(\d+)\b/.exec(upper) ?? /\b([A-Z][A-Z0-9]+)[_ ](\d+)\b/.exec(upper);
+  return match ? `${match[1]}-${match[2]}` : null;
+};
 
 /**
  * The owner approved a teammate's pull request, from DOCK or straight on GitHub: the ticket gets the owner's Pass label.

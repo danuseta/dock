@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { syncPassLabels, type PassLabelSyncDeps, type ReviewedPull } from '../integrations/pass-label-sync';
 import { TEAM_PASS_LABELS, passLabelOf } from '../integrations/review-approval';
 import { reviewerVote } from '../integrations/pr-signals';
+import { GitHubClient } from '../integrations/github';
 
 const pull = (number: number, title: string): ReviewedPull => ({ title, url: `https://github.com/qonekid/fe/pull/${number}`, owner: 'qonekid', repo: 'fe', number });
 
@@ -95,4 +96,29 @@ test('reviewerVote keeps the latest approve or request of that login and drops a
   assert.equal(reviewerVote([...reviews, { state: 'CHANGES_REQUESTED', user: { login: 'akensetiawan-qonek' } }], 'akensetiawan-qonek'), 'CHANGES_REQUESTED');
   assert.equal(reviewerVote([...reviews, { state: 'DISMISSED', user: { login: 'akensetiawan-qonek' } }], 'akensetiawan-qonek'), null);
   assert.equal(reviewerVote(reviews, 'danuseta'), null);
+});
+
+test('a branch-style title names the ticket with a space or an underscore', async () => {
+  const { deps, calls } = fake({ pulls: [pull(1, 'Bugfix/qrd 1 datapoint query speed'), pull(2, 'Feature/qrd_2 welcome message'), pull(3, 'Fix 3 bugs in QRD-3')], votes: { 1: 'APPROVED', 2: 'APPROVED', 3: 'APPROVED' } });
+  assert.equal(await syncPassLabels(deps), 3);
+  assert.deepEqual(calls.added, ['QRD-1 kenPass', 'QRD-2 kenPass', 'QRD-3 kenPass']);
+});
+
+test('the reviewed search reads every page, newest first', async () => {
+  const client = new GitHubClient('pat');
+  const pages: number[] = [];
+  const params: Array<Record<string, unknown>> = [];
+  (client as unknown as { client: unknown }).client = {
+    get: async (_url: string, options: { params: Record<string, unknown> }) => {
+      params.push(options.params);
+      const page = Number(options.params.page);
+      pages.push(page);
+      return { data: { items: Array.from({ length: page === 1 ? 100 : 10 }, (_, index) => ({ number: page * 1000 + index })) } };
+    },
+  };
+  const items = await client.searchReviewedByMe(['o/r'], '2026-01-01');
+  assert.equal(items.length, 110);
+  assert.deepEqual(pages, [1, 2]);
+  assert.equal(params[0].sort, 'updated');
+  assert.equal(params[0].order, 'desc');
 });
