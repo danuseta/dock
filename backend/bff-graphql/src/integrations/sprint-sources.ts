@@ -41,8 +41,34 @@ export function sprintSourcesLine(sprint: string, sources: SprintSources): strin
 /** The design source of the sprint for the readiness check: the Figma link, else the first link of the storyboard field. */
 export const sprintDesignLink = (sources: SprintSources): string | null => firstLink(sources.figma) ?? firstLink(sources.storyboard);
 
+export const developerReferenceLink = (developerContext: string | null | undefined): string | null =>
+  /https?:\/\/[^\s)\]]+\/wiki\/[^\s)\]]+/.exec(String(developerContext ?? ''))?.[0] ?? null;
+
+export const confluencePageId = (link: string): string | null => /\/pages\/(\d+)/.exec(link)?.[1] ?? null;
+
+const ENTITIES: Record<string, string> = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" };
+
+export function storageText(storage: string): string {
+  return storage
+    .replace(/<(br|\/p|\/li|\/h[1-6]|\/tr|\/td|\/th)\b[^>]*>/gi, (tag) => (/^<\/t[dh]/i.test(tag) ? ' | ' : '\n'))
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&(nbsp|amp|lt|gt|quot|#39);/g, (_, name: string) => ENTITIES[name])
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export const PAGE_PART_CHARS = 5000;
+
+export function textPart(text: string, part: number): { part: number; parts: number; text: string } {
+  const parts = Math.max(1, Math.ceil(text.length / PAGE_PART_CHARS));
+  const at = Math.min(Math.max(1, part), parts);
+  return { part: at, parts, text: text.slice((at - 1) * PAGE_PART_CHARS, at * PAGE_PART_CHARS) };
+}
+
 export function developerReferenceLine(developerContext: string | null | undefined): string | null {
-  const link = /https?:\/\/[^\s)\]]+\/wiki\/[^\s)\]]+/.exec(String(developerContext ?? ''))?.[0];
+  const link = developerReferenceLink(developerContext);
   return link ? `Developer reference (Jira Developer Context): ${link}. Read the whole page before writing code: build detail, tests, names, and its Design and fidelity steps (download the design bundle it names). Where it and the AC disagree, the AC wins.` : null;
 }
 
