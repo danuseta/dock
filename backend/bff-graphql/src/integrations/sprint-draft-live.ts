@@ -15,6 +15,7 @@ import { readMergeStates } from './merge-state';
 import { PlanSignalService } from './plan-signal';
 import { parseCronSettings } from './orchestrator-cron';
 import { TicketSummaryService, acChangedFrom } from './ticket-summary';
+import { SprintSourcesService, firstLink } from './sprint-sources';
 
 const storage = new StorageService();
 const github = new GitHubAPI();
@@ -98,7 +99,7 @@ export const planSignalService = new PlanSignalService({
   cacheGet: (key) => storage.getCache(PLAN_SIGNAL_CACHE, key),
   cacheSet: (key, value) => storage.upsertCache(PLAN_SIGNAL_CACHE, key, value, 0),
   dockOrder: () => storage.getTicketOrders(),
-  cronSettings: async () => parseCronSettings((await storage.getSettings()).find((setting) => setting.key === CRON_CONFIG_KEY)?.value),
+  cronSettings: async () => ({ ...parseCronSettings((await storage.getSettings()).find((setting) => setting.key === CRON_CONFIG_KEY)?.value), waitForPublish: false, planAfterPublish: false }),
   draftStatus: async (sprint) => {
     const row = await storage.getSprintDraft(sprint);
     return row ? { status: row.status, loadedAt: row.loadedAt.toISOString(), publishedAt: row.publishedAt?.toISOString() ?? null } : null;
@@ -164,10 +165,12 @@ export const acInService = new AcInService(moveJira);
 export const acDriftService = new AcDriftService(storage, (sprint) => sprintDraftService.view(sprint), driftJira);
 
 /** The planning agent's ticket summaries and the facts the ticket readiness reads, on the same storage and Jira. */
+export const sprintSourcesService = new SprintSourcesService(storage);
 export const ticketSummaryService = new TicketSummaryService({
   store: storage,
   view: (sprint) => sprintDraftService.view(sprint),
   draftsWith: (keys) => storage.sprintDraftsWithKeys(keys),
   statusesOf: async (keys) => (await jiraClient()).client.statusesOf(keys),
   acChangedAt: async (key) => acChangedFrom(await (await jiraClient()).client.changelog(key)),
+  sprintFigma: async (sprint) => firstLink((await sprintSourcesService.get(sprint)).figma),
 });

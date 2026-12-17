@@ -229,3 +229,16 @@ test('a boot prompt with the MCP and shell on never exceeds the send limit and k
   const prompt = bootPrompt({ handoff: 'x'.repeat(5000), facts: { plan: [], mcp: true, shell: true }, decisions: [], memory: [], today: '2026-12-12' });
   assert.ok((prompt.match(/x/g) ?? []).length >= 550, `${(prompt.match(/x/g) ?? []).length}`);
 });
+
+test('the boot and wake prompts name dock_brain only when brain is available, and stay within the send limit', async () => {
+  const { bootPrompt } = await import('../integrations/duet-prompt');
+  const boot = (brain: boolean, mcp = true) => bootPrompt({ handoff: 'x'.repeat(5000), facts: { plan: [], mcp, shell: true, brain }, decisions: [], memory: [], today: '2026-12-12' });
+  assert.ok(!boot(false).includes('dock_brain'));
+  assert.ok(!boot(true, false).includes('dock_brain'));
+  assert.ok(boot(true).includes('dock_brain'));
+  assert.ok(boot(true).length <= MAX_PROMPT_CHARS, `${boot(true).length}`);
+  const wake = (brain: boolean) => wakePrompt({ lines: ['- [QA] x'], facts: { plan: [], mcp: true, brain }, conductor: null });
+  assert.ok(!wake(false).includes('dock_brain'));
+  assert.ok(wake(true).includes('dock_brain'));
+  assert.ok(wake(true).length <= 2900, `${wake(true).length}`);
+});

@@ -12,8 +12,8 @@ export const orderText = (ticket: Pick<SprintStartTicket, 'order'>) => (ticket.o
 /** Where the order of the tickets shown comes from. */
 export function orderSourceText(preview: SprintStartPreview): string {
   const sources = new Set([...preview.first, ...preview.blocked, ...preview.next].map((ticket) => ticket.orderSource));
-  if (sources.has('owner')) return sources.has('jira') ? 'order: yours, then Jira #N' : 'order: yours';
-  return sources.has('jira') ? 'order from Jira #N' : 'order: ticket number';
+  const known = [sources.has('owner') && 'yours', sources.has('jira') && 'Jira #N', sources.has('plan') && 'DOCK plan'].filter(Boolean);
+  return known.length ? `order: ${known.join(', then ')}` : 'order: ticket number';
 }
 
 /** "3 slots · order from Jira #N" under the Start button. */

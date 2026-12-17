@@ -1,11 +1,11 @@
-import { DUET_MCP_PREFIX, DUET_MCP_TOOLS } from './duet-mcp';
+import { DUET_BRAIN_TOOL, DUET_MCP_PREFIX, DUET_MCP_TOOLS } from './duet-mcp';
 
 export const DUET_TITLE = /^Duet-/;
 export const DUET_READ_TOOLS: ReadonlySet<string> = new Set(['Read', 'Grep', 'Glob']);
 export const DUET_PERMISSION_MODE = 'plan';
 const TOOL_KINDS = new Set(['tool', 'agent', 'skill']);
 const HARMLESS_TOOLS: ReadonlySet<string> = new Set(['ExitPlanMode', 'TodoWrite']);
-const DUET_MCP_TOOL: ReadonlySet<string> = new Set(DUET_MCP_TOOLS.map((tool) => `${DUET_MCP_PREFIX}${tool.name}`));
+const DUET_MCP_TOOL: ReadonlySet<string> = new Set([...DUET_MCP_TOOLS, DUET_BRAIN_TOOL].map((tool) => `${DUET_MCP_PREFIX}${tool.name}`));
 const allowed = (name: string) => DUET_READ_TOOLS.has(name) || HARMLESS_TOOLS.has(name) || DUET_MCP_TOOL.has(name);
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);

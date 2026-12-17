@@ -165,16 +165,6 @@ export const CronSettingsDialog = ({ open, onClose }: { open: boolean; onClose: 
                   </div>
                 </Section>
 
-                <Section title="Sprint plan">
-                  <label className="flex items-start gap-3 text-sm">
-                    <Checkbox checked={form.waitForPublish} onChange={(event) => set('waitForPublish', event.target.checked)} />
-                    <span>Start work after the plan is published<span className="block text-xs text-muted-foreground">Cron only takes tickets with a plan-published-rN label. A ticket that joins the sprint after publish waits for a republish.</span></span>
-                  </label>
-                  <label className="flex items-start gap-3 text-sm">
-                    <Checkbox checked={form.planAfterPublish} onChange={(event) => set('planAfterPublish', event.target.checked)} />
-                    <span>Make the per-developer plan after publish<span className="block text-xs text-muted-foreground">The Plan-&lt;sprint&gt; session waits for the plan to be published instead of starting when the sprint goes active.</span></span>
-                  </label>
-                </Section>
 
                 <p className="text-xs text-secondary-foreground" role="status">Last fill: {fillSummary(settings ? JSON.parse(settings.lastFill) : null)}</p>
               </div>

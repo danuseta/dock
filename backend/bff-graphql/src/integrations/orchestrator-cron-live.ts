@@ -5,7 +5,7 @@ import { StorageService } from '../storage/service';
 import { STOPPED_QUEUED_TEXT, STOPPED_TEXT, chatService } from './chat';
 import { ledgerPeer } from './ledger-peer';
 import { DEFAULT_MACHINE, orchestratorService } from './orchestrator';
-import { CRON_CACHE, OrchestratorCron, allMergedToDevelop } from './orchestrator-cron';
+import { CRON_CACHE, OrchestratorCron, PLAN_ORDER_BASE, allMergedToDevelop } from './orchestrator-cron';
 import { activeSprint } from './sprint-plan';
 import { cronDryRun } from './plan-publish';
 import { sprintPlanner } from './sprint-plan-live';
@@ -16,6 +16,7 @@ import { kitConflictNotice, kitMergeReports } from './kit-merge';
 import { ticketFlowLines } from './sous-flow-live';
 import { lessonsFileFor, ownerChanged } from './lessons-hook';
 import { ticketReadinessLine } from './ticket-readiness-live';
+import { sprintSourcesLine } from './sprint-sources';
 import { ticketGrader } from './ticket-grade-live';
 import { START_DECISIONS_KEY, readStartDecisions } from './duet-start';
 import { DUET_SETTINGS_KEY, readDuetSettings } from './duet-settings';
@@ -26,6 +27,31 @@ const github = new GitHubAPI();
 const SESSIONS_LOOKED_AT = 200;
 const activeSprintName = async () => activeSprint(await jira.getTickets())?.sprint ?? null;
 const DEAD_START_LOOKBACK_MS = 2 * 24 * 3600 * 1000;
+const PLAN_ORDER_TTL_MS = 60_000;
+let planOrderCache: { at: number; value: Map<string, number> } | null = null;
+
+async function draftPlanOrder(): Promise<Map<string, number>> {
+  if (planOrderCache && Date.now() - planOrderCache.at < PLAN_ORDER_TTL_MS) return planOrderCache.value;
+  const value = new Map<string, number>();
+  try {
+    const sprint = await activeSprintName();
+    const { sprintDraftService } = await import('./sprint-draft-live');
+    const view = sprint ? await sprintDraftService.view(sprint) : null;
+    const number = (key: string) => Number(key.split('-')[1]) || 0;
+    const ordered = [...(view?.tickets ?? [])].filter((ticket) => !ticket.merged)
+      .sort((a, b) => (a.start - b.start) || ((a.rank ?? Number.MAX_SAFE_INTEGER) - (b.rank ?? Number.MAX_SAFE_INTEGER)) || (number(a.key) - number(b.key)));
+    ordered.forEach((ticket, index) => value.set(ticket.key, PLAN_ORDER_BASE + index + 1));
+  } catch {
+    return planOrderCache?.value ?? value;
+  }
+  planOrderCache = { at: Date.now(), value };
+  return value;
+}
+
+async function dockOrder(): Promise<Map<string, number>> {
+  const [own, plan] = await Promise.all([storage.getTicketOrders(), draftPlanOrder()]);
+  return new Map([...plan, ...own]);
+}
 
 async function startsAnyway(key: string): Promise<boolean> {
   const value = (await storage.getSettings()).find((setting) => setting.key === DUET_SETTINGS_KEY)?.value ?? null;
@@ -55,7 +81,7 @@ export const orchestratorCron = new OrchestratorCron({
   },
   planWatch: (tickets) => sprintPlanner.watch(tickets),
   recordWait: (key, dependsOn) => storage.addOrchestratorEventOnce(key, 'DEP_WAIT', dependsOn),
-  dockOrder: () => storage.getTicketOrders(),
+  dockOrder,
   manualKeys: () => storage.getManualTicketKeys(),
   slots: (machine) => storage.countCronSlots(machine),
   machines: () => orchestratorService.machines(),
@@ -76,6 +102,12 @@ export const orchestratorCron = new OrchestratorCron({
   lessonsFile: (key) => lessonsFileFor(key),
   ownerChanged: (key, changes) => ownerChanged(key, changes),
   readinessLine: (key) => ticketReadinessLine(key),
+  sprintSourcesLine: async (key) => {
+    const sprint = (await jira.getTicket(key))?.sprintName;
+    if (!sprint || sprint === 'No Sprint') return null;
+    const { sprintSourcesService } = await import('./sprint-draft-live');
+    return sprintSourcesLine(sprint, await sprintSourcesService.get(sprint));
+  },
   gradeHeld: async (key) => {
     if (!(await ticketGrader.held(key))) return false;
     if (!(await startsAnyway(key).catch(() => false))) return true;
