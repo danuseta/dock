@@ -121,8 +121,14 @@ test('internal integration behavior', async (t) => {
     assert.strictEqual(ticket?.userStory, 'As an admin I filter by tag');
     assert.strictEqual(ticket?.problemDefinition, 'Lists are too long');
     assert.strictEqual(ticket?.figmaUrl, 'https://www.figma.com/design/abc/File?node-id=1-2');
+    const linked = service.formatTicket({
+      key: 'QRD-1403',
+      fields: { customfield_10340: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Everything technical is on ' }, { type: 'text', text: 'the developer reference', marks: [{ type: 'link', attrs: { href: 'https://example.atlassian.net/wiki/spaces/MS/pages/535134246' } }] }] }] } },
+    }, 'company.atlassian.net');
+    assert.strictEqual(linked?.developerContext, 'Everything technical is on the developer reference\nhttps://example.atlassian.net/wiki/spaces/MS/pages/535134246');
     const old = service.formatTicket({ key: 'QRD-9', fields: { customfield_10330: 'Old story field', customfield_10329: 'see Figma' } }, 'company.atlassian.net');
     assert.strictEqual(old?.userStory, 'Old story field');
+    assert.strictEqual(old?.developerContext, null);
     assert.strictEqual(old?.figmaUrl, null);
     assert.strictEqual(old?.problemDefinition, null);
   });
