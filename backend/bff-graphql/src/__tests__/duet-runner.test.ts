@@ -1776,6 +1776,17 @@ describe('DuetRunner replies quote the message they answer', () => {
     assert.deepEqual(said.map((row) => [row.text, row.replyToId]), [['Udah pindah ke RFP', second.id], ['QA selesai buat QRD-1', undefined], ['Ditahan gate', first.id]]);
   });
 
+  it('a say item keeps its table, also as a reply to the owner', async () => {
+    const t = setup(chat);
+    const ask = await t.runner.send('list yang lengkap');
+    await t.runner.wake();
+    const table = { columns: ['Tiket', 'Butuh lo'], rows: [['1761', 'Keluarin PR dari draft'], ['1842', 'Putusin AC 24']] };
+    t.replies['chat-x'] = block({ say: [{ text: 'Ini daftarnya', replyTo: ask.id, table }] });
+    await t.runner.afterTurn({ sessionId: 'chat-x', failed: false });
+    const said = t.messages.filter((row) => row.role === 'duet');
+    assert.deepEqual(said.map((row) => [row.replyToId, row.table && JSON.parse(row.table)]), [[ask.id, table]]);
+  });
+
   it('a plain reply without replyTo in a turn woken by the owner links to the oldest unanswered owner message', async () => {
     const t = setup(chat);
     const first = await t.runner.send('pertama');

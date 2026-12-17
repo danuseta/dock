@@ -186,6 +186,13 @@ describe('duet plan', () => {
     assert.deepEqual(lateWaits([fresh], now, '2026-12-05T20:00:00Z').map((row) => row.why), ['deadline sprint kurang dari sehari']);
   });
 
+  it('the urut-NN Jira label orders the build and the progress rows before any other rule', () => {
+    const t = (key: string, status: string, labels: string[], extra: Partial<BoardTicket> = {}): BoardTicket => ({ key, title: key, status, labels, waitsOn: [], waitKeys: [], teammate: false, since: null, reviewWait: null, ...extra });
+    const board = [t('QRD-1844', 'In Progress', ['urut-01']), t('QRD-1765', 'To Do', ['urut-05']), t('QRD-1761', 'In Progress', ['wave-1', 'urut-02']), t('QRD-1775', 'To Do', ['urut-07']), t('QRD-9', 'To Do', []), t('QRD-1882', 'To Do', ['urut-06'], { waitsOn: [], waitKeys: [] })];
+    assert.deepEqual(buildOrder(board), ['QRD-1765', 'QRD-1882', 'QRD-1775', 'QRD-9']);
+    assert.deepEqual(progressOf(board).tickets.map((row) => [row.key, row.urut]), [['QRD-1844', 1], ['QRD-1761', 2], ['QRD-1765', 5], ['QRD-1882', 6], ['QRD-1775', 7], ['QRD-9', null]]);
+  });
+
   it('triage sorts a REVISION into code bug, wrong spec or environment with evidence', () => {
     const run = (tcs: Array<{ id: string; state: string; ac: number[]; note: string | null }>, failed: number, blocked = 0) => ({ run: { runId: 'r1', failed, blocked, tcs }, acCount: 7 });
     assert.equal(classifyRevision(run([{ id: 'TC014', state: 'failed', ac: [3], note: 'Copy missing' }], 1)).cause, 'code-bug');
