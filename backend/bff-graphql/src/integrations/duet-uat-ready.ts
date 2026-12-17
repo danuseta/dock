@@ -24,6 +24,8 @@ export interface UatReadyDeps {
   finishedRuns?(key: string, count: number): FinishedRun[];
   retryBrake?(): Promise<boolean>;
   partialRun?(key: string, runId: string): number;
+  /** When the newest QA UAT result was posted on the ticket in Jira; null when there is none. */
+  uatFailedAt?(key: string): Promise<Date | null>;
 }
 
 export interface FinishedRun { run: QaRun; commit: string | null }
@@ -32,6 +34,7 @@ export type UatReadyKind = 'ready' | 'rerun' | 'not-ready';
 export interface UatReadyRow { key: string; kind: UatReadyKind; runId: string | null; why: string }
 
 export const UAT_MERGED = 'UAT MERGED';
+export const UAT_BUG = 'UAT BUG / IMPROVEMENT';
 const RUNNING = new Set(['running', 'preparing', 'waiting']);
 
 const total = (run: QaRun) => run.tcs.length || run.passed + run.failed + run.blocked;
@@ -54,7 +57,9 @@ export class UatReady {
 
   /** Every UAT MERGED ticket of the developer, sorted by key, with whether it may move to UAT CHECK now. */
   async report(): Promise<UatReadyRow[]> {
-    const keys = (await this.deps.tickets()).filter((ticket) => String(ticket.status ?? '').trim().toUpperCase() === UAT_MERGED).map((ticket) => ticket.key).sort();
+    const tickets = await this.deps.tickets();
+    const keys = tickets.filter((ticket) => String(ticket.status ?? '').trim().toUpperCase() === UAT_MERGED).map((ticket) => ticket.key).sort();
+    const bugs = this.deps.uatFailedAt ? tickets.filter((ticket) => String(ticket.status ?? '').trim().toUpperCase() === UAT_BUG).map((ticket) => ticket.key).sort() : [];
     const merged = new Map<string, Promise<MergedPull[]>>();
     const mergedPulls = (owner: string, repo: string) => {
       const id = `${owner}/${repo}`.toLowerCase();
@@ -69,7 +74,18 @@ export class UatReady {
         rows.push({ key, kind: 'not-ready', runId: null, why: `readiness check failed: ${error instanceof Error ? error.message : 'unknown error'}` });
       }
     }
+    for (const key of bugs) {
+      const row = await this.classifyFix(key).catch(() => null);
+      if (row) rows.push(row);
+    }
     return rows;
+  }
+
+  /** A UAT BUG ticket whose fix merged after the failing QA UAT result goes back to QA UAT without a local QA run. */
+  private async classifyFix(key: string): Promise<UatReadyRow | null> {
+    const [failedAt, lastMerge] = await Promise.all([this.deps.uatFailedAt!(key), this.deps.lastMergeAt(key)]);
+    if (!failedAt || !lastMerge || lastMerge.getTime() <= failedAt.getTime()) return null;
+    return { key, kind: 'ready', runId: null, why: `UAT fix merged ${wibStamp(lastMerge.getTime())} after the QA UAT result ${wibStamp(failedAt.getTime())}; QA UAT checks it, no local QA` };
   }
 
   private async classify(key: string, mergedPulls: (owner: string, repo: string) => Promise<MergedPull[]>): Promise<UatReadyRow> {

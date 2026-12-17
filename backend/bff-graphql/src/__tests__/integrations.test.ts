@@ -220,6 +220,47 @@ test('internal integration behavior', async (t) => {
     assert.doesNotMatch(JSON.stringify(details), /secret-token/);
   });
 
+  await t.test('reads many tickets with one search per fifty keys and serves them from the cache next time', async () => {
+    const cache = new Map<string, unknown>();
+    const searches: string[][] = [];
+    const storage = {
+      getCache: async (_namespace: string, key: string) => cache.get(key) ?? null,
+      upsertCache: async (_namespace: string, key: string, value: unknown) => { cache.set(key, value); },
+    };
+    const client = {
+      searchByKeys: async (_credentials: any, keys: string[]) => {
+        searches.push(keys);
+        return keys.map((key) => ({ key, fields: { summary: key, status: { name: 'To Do' } } }));
+      },
+      getTicketDetails: async () => { throw new Error('no single ticket read expected'); },
+    };
+    const service = new JiraService(storage as any, client as any);
+    const credentials = { domain: 'https://company.atlassian.net/', email: 'me@example.test', apiToken: 'secret' };
+    const keys = Array.from({ length: 60 }, (_, index) => `QRD-${index + 1}`);
+    const first = await service.getTicketsByKeys(credentials, [...keys, 'not a key', 'qrd-1']);
+    assert.deepStrictEqual(searches.map((chunk) => chunk.length), [50, 10]);
+    assert.strictEqual(first.size, 60);
+    const second = await service.getTicketsByKeys(credentials, keys);
+    assert.strictEqual(searches.length, 2);
+    assert.strictEqual(second.get('QRD-60')?.key, 'QRD-60');
+    assert.strictEqual((await service.getTicketDetails(credentials, 'QRD-7'))?.key, 'QRD-7');
+  });
+
+  await t.test('a search with a key Jira calls invalid runs again without it', async () => {
+    const bodies: string[] = [];
+    const client = new JiraClient();
+    (client as any).getClient = () => ({
+      post: async (_path: string, body: { jql: string }) => {
+        bodies.push(body.jql);
+        if (body.jql.includes('QRD-999')) throw { response: { status: 400, data: { errorMessages: ["The issue key 'QRD-999' for field 'key' is invalid."] } } };
+        return { data: { issues: [{ key: 'QRD-1' }] } };
+      },
+    });
+    const issues = await client.searchByKeys({ domain: 'x', email: 'y', apiToken: 'z' }, ['QRD-1', 'QRD-999']);
+    assert.deepStrictEqual(bodies, ['key in (QRD-1,QRD-999)', 'key in (QRD-1)']);
+    assert.deepStrictEqual(issues.map((issue: any) => issue.key), ['QRD-1']);
+  });
+
   await t.test('passes the selected Jira projects to assigned-ticket lookup and cache identity', async () => {
     const cacheKeys: string[] = [];
     let receivedProjects: string[] = [];

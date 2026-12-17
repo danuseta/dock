@@ -123,7 +123,7 @@ async function discordThreadsView() {
   const on = new Set(channels.filter((channel) => channel.enabled).map((channel) => channel.id));
   const rows = stored.filter((row) => on.has(row.channelId) && row.version === ROW_VERSION);
   const keys = [...new Set(rows.flatMap((row) => row.tickets))];
-  const tickets = await Promise.all(keys.map((key) => jiraAPI.getTicket(key).catch(() => null)));
+  const tickets = await jiraAPI.getTicketsByKeys(keys);
   const jira = new Map(tickets.filter(isPresent).map((ticket: any) => [String(ticket.key), {
     status: ticket.status ? String(ticket.status) : null,
     assignee: ticket.assignee ? String(ticket.assignee) : null,
@@ -703,7 +703,7 @@ export const resolvers = {
       await Promise.all(pullRequestItems.filter((item: any) => item.type === 'CONFLICT' && item.ticketKey).map((item: any) =>
         storageService.addOrchestratorEventOnce(item.ticketKey, 'CONFLICT', item.prUrl || null).catch(() => null)));
       const keys = [...new Set(items.map((item) => item.ticketKey).filter(isPresent))];
-      const tickets = await Promise.all(keys.map((key) => jiraAPI.getTicket(key).catch(() => null)));
+      const tickets = await jiraAPI.getTicketsByKeys(keys);
       const statusOf = new Map(tickets.filter(isPresent).map((ticket: any) => [String(ticket.key), String(ticket.status)]));
       return withoutSettledTickets(items, statusOf);
     },

@@ -136,6 +136,20 @@ export class JiraClient {
     return response.data;
   }
 
+  /** Issues by key in one search; a key Jira calls invalid is dropped and the search runs once more without it. */
+  async searchByKeys(credentials: JiraCredentials, keys: string[]): Promise<any[]> {
+    const run = (list: string[]) => this.getClient(credentials).post('/rest/api/3/search/jql', { jql: `key in (${list.join(',')})`, fields: ['*all'], maxResults: list.length });
+    try {
+      return (await run(keys)).data?.issues ?? [];
+    } catch (error: any) {
+      if (error?.response?.status !== 400) throw error;
+      const invalid = new Set(String((error.response.data?.errorMessages ?? []).join(' ')).match(/[A-Z][A-Z0-9_]*-\d+/g) ?? []);
+      const rest = keys.filter((key) => !invalid.has(key));
+      if (!invalid.size || !rest.length) return [];
+      return (await run(rest)).data?.issues ?? [];
+    }
+  }
+
   async getTicketDetails(credentials: JiraCredentials, ticketKey: string) {
     const response = await this.getClient(credentials).get(`/rest/api/3/issue/${encodeURIComponent(ticketKey)}`);
     return response.data;
@@ -219,6 +233,8 @@ export function testLinks(issueLinks: unknown): PairLink[] {
 const ASSIGNED_TICKETS_TTL_SECONDS = 3600;
 const TICKET_DETAIL_TTL_SECONDS = 600;
 const REVALIDATE_AFTER_MS = 45000;
+const DETAIL_REVALIDATE_MS = 2 * 60_000;
+const KEYS_PER_SEARCH = 50;
 
 export class JiraService {
   private readonly inFlight = new Map<string, Promise<any>>();
@@ -244,8 +260,8 @@ export class JiraService {
     return request;
   }
 
-  private revalidateIfStale(cacheKey: string, fetcher: () => Promise<unknown>): void {
-    if (Date.now() - (this.lastRefresh.get(cacheKey) || 0) <= REVALIDATE_AFTER_MS) return;
+  private revalidateIfStale(cacheKey: string, fetcher: () => Promise<unknown>, after = REVALIDATE_AFTER_MS): void {
+    if (Date.now() - (this.lastRefresh.get(cacheKey) || 0) <= after) return;
     void this.fetchOnce(cacheKey, fetcher).catch(() => undefined);
   }
 
@@ -299,11 +315,51 @@ export class JiraService {
 
     const cached = await this.storage.getCache('jira', cacheKey).catch(() => null);
     if (cached && typeof cached === 'object') {
-      this.revalidateIfStale(cacheKey, fetchTicket);
+      this.revalidateIfStale(cacheKey, fetchTicket, DETAIL_REVALIDATE_MS);
       return cached;
     }
 
     return this.fetchOnce(cacheKey, fetchTicket);
+  }
+
+  /**
+   * Many tickets at once for a list view: cached ones come back as they are, and the missing or stale ones are read
+   * with one search per fifty keys, which also refreshes the cache getTicketDetails reads.
+   */
+  async getTicketsByKeys(credentials: JiraCredentials, keys: string[]): Promise<Map<string, any>> {
+    const domain = cleanDomain(credentials.domain);
+    const email = credentials.email.trim().toLowerCase();
+    const cacheKeyOf = (key: string) => `ticket_detail_${domain}_${email}_${key}`;
+    const wanted = [...new Set(keys.map((key) => String(key).trim().toUpperCase()).filter((key) => /^[A-Z][A-Z0-9_]*-\d+$/.test(key)))];
+    const found = new Map<string, any>();
+    const stale: string[] = [];
+    for (const key of wanted) {
+      const cached = await this.storage.getCache('jira', cacheKeyOf(key)).catch(() => null);
+      if (cached && typeof cached === 'object') found.set(key, cached);
+      if (!found.has(key) || Date.now() - (this.lastRefresh.get(cacheKeyOf(key)) || 0) > DETAIL_REVALIDATE_MS) stale.push(key);
+    }
+    if (!stale.length) return found;
+    const refresh = (async () => {
+      const fresh = new Map<string, any>();
+      for (let index = 0; index < stale.length; index += KEYS_PER_SEARCH) {
+        const chunk = stale.slice(index, index + KEYS_PER_SEARCH);
+        const issues = await this.fetchOnce(`ticket_search_${domain}_${email}_${chunk.join(',')}`, () => this.client.searchByKeys(credentials, chunk));
+        for (const issue of issues) {
+          const ticket = this.formatTicket(issue, domain);
+          if (!ticket) continue;
+          await this.storage.upsertCache('jira', cacheKeyOf(ticket.key), ticket, TICKET_DETAIL_TTL_SECONDS).catch(() => undefined);
+          fresh.set(ticket.key, ticket);
+        }
+        for (const key of chunk) this.lastRefresh.set(cacheKeyOf(key), Date.now());
+      }
+      return fresh;
+    })();
+    if (stale.some((key) => !found.has(key))) {
+      for (const [key, ticket] of await refresh) found.set(key, ticket);
+    } else {
+      void refresh.catch(() => undefined);
+    }
+    return found;
   }
 
   /** The ticket as Jira has it now; skips the ticket cache. */

@@ -265,7 +265,20 @@ async function cachedPullFiles(url: string): Promise<string[] | null> {
   if (files) pullFiles.set(url, files);
   return files;
 }
+const UAT_FAILED_TTL_MS = 10 * 60_000;
+const uatFailedTimes = new Map<string, { at: number; value: Date | null }>();
+async function uatFailedAt(key: string): Promise<Date | null> {
+  const hit = uatFailedTimes.get(key);
+  if (hit && Date.now() - hit.at < UAT_FAILED_TTL_MS) return hit.value;
+  const client = await jiraClient();
+  if (!client) return null;
+  const times = (await qaResultComments(client, key)).map((comment) => Date.parse(String(comment.created ?? ''))).filter(Number.isFinite);
+  const value = times.length ? new Date(Math.max(...times)) : null;
+  uatFailedTimes.set(key, { at: Date.now(), value });
+  return value;
+}
 const uatReady = new UatReady({
+  uatFailedAt,
   finishedRuns: finishedQaRuns,
   retryBrake: async () => (await readSettings()).retryBrake,
   tickets: async () => (await myTickets()).map((ticket) => ({ key: String(ticket.key), status: ticket.status ?? null })),

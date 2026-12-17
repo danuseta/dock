@@ -130,6 +130,7 @@ export const MAX_REMINDERS = 10;
 export const MAX_GUESS_TRIES = 2;
 export const MAX_SHELL_PER_HOUR = 10;
 export const MAX_PROPOSALS_PER_DAY = 3;
+export const REFUSED_NOTE = '**DOCK menolak aksi ini, jadi belum jalan:**';
 const FINISHED_STATUSES = new Set(['donemerged', 'done', 'readyforproduction', 'rfp']);
 const squash = (status: string | null | undefined) => String(status ?? '').toLowerCase().replace(/[^a-z]/g, '');
 export const FIX_PROOF = 'Bukti fix wajib dari browser: jalankan langkah test case yang gagal persis seperti laporan QA (playwright-cli, termasuk assertion-nya) di branch fix. Masih gagal: perbaiki di branch itu, push, ulangi sampai lolos. Trace kode atau QA lokal yang tidak memuat test case itu bukan bukti. Lapor langkah, hasil per langkah, dan path:line yang berubah. Aturan ini menang atas kalimat di atas yang bilang cukup cek ulang atau jangan ubah kode.';
@@ -762,11 +763,21 @@ export class DuetRunner {
     for (const refused of reply.refused) await attempt('refused note', () => this.record('Duet reply', refused.startsWith('Refused') ? refused : `Refused: ${refused}`, 'not run'));
     const asks = this.turnAsks;
     this.turnAsks = [];
+    const ran: Array<{ op: DuetOp; state: string; jobId: string | null; why?: string | null }> = [];
+    for (const op of reply.do) {
+      this.lastJobId = null;
+      this.lastRefusal = null;
+      let state = 'failed';
+      await attempt(`${op.type}${'ticketKey' in op && op.ticketKey ? ` ${op.ticketKey}` : ''}`, async () => { state = await this.runOp(op, 'duet'); });
+      ran.push({ op, state, jobId: this.lastJobId, why: state === 'refused' ? this.lastRefusal : null });
+    }
+    const refusedLines = ran.filter((item) => item.state === 'refused').map((item) => `- ${item.op.type}${'ticketKey' in item.op && item.op.ticketKey ? ` ${item.op.ticketKey}` : ''}: ${item.why ?? 'refused'}`);
     const marked = reply.say.some((item) => item.replyTo);
     for (const [index, item] of reply.say.entries()) {
       await attempt('say', async () => {
         const replyToId = item.replyTo ? await this.ownerMessage(item.replyTo, asks) : index === 0 && !marked && !DAY_SUMMARY.test(item.text) ? asks[0] ?? null : null;
-        await this.say(item.text, item.level, item.actions, null, null, null, { reason: item.reason, gated: true }, replyToId);
+        const text = index === 0 && refusedLines.length ? `${item.text}\n\n${REFUSED_NOTE}\n${refusedLines.join('\n')}` : item.text;
+        await this.say(text, item.level, item.actions, null, null, null, { reason: item.reason, gated: true }, replyToId);
         if (DAY_SUMMARY.test(item.text)) await this.deps.store.upsertSession(this.developer, { handoff: item.text, handoffAt: this.deps.now() });
       });
     }
@@ -777,14 +788,6 @@ export class DuetRunner {
         await this.deps.store.savePlan(this.developer, today, applied.items);
         for (const refused of applied.refused) await this.record('Duet plan', `Refused: ${refused}`, 'locked items keep their place');
       });
-    }
-    const ran: Array<{ op: DuetOp; state: string; jobId: string | null; why?: string | null }> = [];
-    for (const op of reply.do) {
-      this.lastJobId = null;
-      this.lastRefusal = null;
-      let state = 'failed';
-      await attempt(`${op.type}${'ticketKey' in op && op.ticketKey ? ` ${op.ticketKey}` : ''}`, async () => { state = await this.runOp(op, 'duet'); });
-      ran.push({ op, state, jobId: this.lastJobId, why: state === 'refused' ? this.lastRefusal : null });
     }
     await attempt('report', () => this.report(ran));
     if (reply.seen.length) await attempt('seen', () => this.deps.bus.markRead(reply.seen, 0));
