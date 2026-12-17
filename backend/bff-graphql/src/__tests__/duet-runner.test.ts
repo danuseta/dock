@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DuetBus, type StoredEvent } from '../integrations/duet-bus';
 import type { BoardTicket, BugTicket, PlanRow, RevisionEvidence } from '../integrations/duet-plan';
-import { DuetRunner, MAX_TURNS_PER_DAY, STALE_MESSAGE_MS, asksWorkOrder, nonCodeBlocks, sessionBusy, type RunnerBoard, type RunnerCapacity, type RunnerJob, type RunnerQaRun } from '../integrations/duet-runner';
+import { DuetRunner, FIX_PROOF, MAX_TURNS_PER_DAY, STALE_MESSAGE_MS, asksWorkOrder, nonCodeBlocks, sessionBusy, type RunnerBoard, type RunnerCapacity, type RunnerJob, type RunnerQaRun } from '../integrations/duet-runner';
 import { DEFAULT_DUET_SETTINGS, type DuetSettings } from '../integrations/duet-settings';
 import type { DuetMessageRow, DuetSessionRow, RunnerStore } from '../integrations/duet-store';
 import type { FinishedRun, UatReadyRow } from '../integrations/duet-uat-ready';
@@ -1474,13 +1474,29 @@ describe('DuetRunner docs-sync PRs', () => {
       assert.equal(await off.runner.runOp({ type: 'stop', ticketKey: 'QRD-1653', what: 'qa' }, 'duet'), 'refused');
     });
 
-    it('stop is refused for the same ticket and what within 30 minutes', async () => {
+    it('stop runs again on a ticket stopped minutes ago, so a restarted QA can still be stopped', async () => {
       stopped.length = 0;
       const t = setup({ deps: { stopWork } });
       assert.equal(await t.runner.runOp({ type: 'stop', ticketKey: 'QRD-1653', what: 'qa' }, 'duet'), 'done');
-      assert.equal(await t.runner.runOp({ type: 'stop', ticketKey: 'QRD-1653', what: 'qa' }, 'duet'), 'refused');
-      assert.deepEqual(stopped, [['QRD-1653', 'qa']]);
-      assert.ok(t.actions.some((action) => /stopped less than 30 minutes ago/.test(action.result)));
+      assert.equal(await t.runner.runOp({ type: 'stop', ticketKey: 'QRD-1653', what: 'qa' }, 'duet'), 'done');
+      assert.deepEqual(stopped, [['QRD-1653', 'qa'], ['QRD-1653', 'qa']]);
+    });
+
+    it('qa from Duet is refused on a Done or ReadyForProduction ticket and queued on UAT MERGED', async () => {
+      const statuses: Record<string, string> = { 'QRD-1653': 'Done / MERGED', 'QRD-1647': 'UAT MERGED' };
+      const t = setup({ deps: { statusNow: async (key: string) => statuses[key] ?? null } });
+      assert.equal(await t.runner.runOp({ type: 'qa', ticketKey: 'QRD-1653', prs: [] }, 'duet'), 'refused');
+      assert.ok(t.actions.some((action) => action.did === 'Refused qa QRD-1653' && /Done \/ MERGED: a finished ticket gets no local QA/.test(action.result)));
+      await t.runner.runOp({ type: 'qa', ticketKey: 'QRD-1647', prs: [] }, 'duet');
+      assert.deepEqual(t.jobs.map((job) => job.ticketKey), ['QRD-1647']);
+    });
+
+    it('a task on a UAT BUG ticket carries the browser proof rule; other tasks keep their prompt', async () => {
+      const statuses: Record<string, string> = { 'QRD-1653': 'UAT BUG / Improvement', 'QRD-1647': 'In Progress' };
+      const t = setup({ deps: { statusNow: async (key: string) => statuses[key] ?? null } });
+      await t.runner.runOp({ type: 'task', ticketKey: 'QRD-1653', prompt: 'fix TC018', fix: false }, 'duet');
+      await t.runner.runOp({ type: 'task', ticketKey: 'QRD-1647', prompt: 'build it', fix: false }, 'duet');
+      assert.deepEqual(t.jobs.map((job) => job.payload?.prompt), [`fix TC018\n\n${FIX_PROOF}`, 'build it']);
     });
 
     it('qa first on a ticket whose QA job is already queued marks that job in place and queues nothing', async () => {
