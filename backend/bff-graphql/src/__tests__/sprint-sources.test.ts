@@ -51,3 +51,14 @@ test('the developer reference line carries the Confluence page of the Developer 
   assert.equal(sprintDesignLink(parseSprintSources({ storyboard: 'bundle: https://drive.google.com/drive/folders/abc' })), 'https://drive.google.com/drive/folders/abc');
   assert.equal(sprintDesignLink(parseSprintSources({ figma: 'https://figma.com/design/x', storyboard: 'https://drive.google.com/y' })), 'https://figma.com/design/x');
 });
+
+test('the developer reference page is read as plain text in parts, from the page id of its link', async () => {
+  const { confluencePageId, storageText, textPart, PAGE_PART_CHARS } = await import('../integrations/sprint-sources');
+  assert.equal(confluencePageId('https://example.atlassian.net/wiki/spaces/MS/pages/535134246/Org+Chat'), '535134246');
+  assert.equal(confluencePageId('https://example.atlassian.net/wiki/x/AbC'), null);
+  assert.equal(storageText('<h2>Design and fidelity</h2><p>No Figma &amp; no&nbsp;mock.</p><table><tr><th>Lane</th><th>Dev</th></tr><tr><td>A</td><td>one</td></tr></table>'), 'Design and fidelity\nNo Figma & no mock.\nLane | Dev |\nA | one |');
+  const text = 'x'.repeat(PAGE_PART_CHARS + 10);
+  assert.deepEqual({ ...textPart(text, 2), text: textPart(text, 2).text.length }, { part: 2, parts: 2, text: 10 });
+  assert.equal(textPart(text, 9).part, 2);
+  assert.deepEqual(textPart('', 1), { part: 1, parts: 1, text: '' });
+});

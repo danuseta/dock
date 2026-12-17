@@ -29,6 +29,7 @@ export interface DuetMcpDeps {
   discordThreads?(key: string): Promise<unknown[]>;
   deploy(key: string): Promise<unknown>;
   dossier?(key: string): Promise<unknown>;
+  guide?(key: string, part: number): Promise<unknown>;
   policy?(key: string | null): Promise<unknown>;
   brain?: DuetMcpBrain;
   now?(): number;
@@ -55,6 +56,7 @@ export const DUET_MCP_TOOLS: McpTool[] = [
   { name: 'dock_discord_thread', description: 'The Discord threads of a ticket (PR review, UAT Fix): title, state and the last ten messages.', inputSchema: keySchema },
   { name: 'dock_deploy', description: 'The last deploy and sha information DOCK has for a ticket.', inputSchema: keySchema },
   { name: 'dock_dossier', description: 'The stored dossier of a ticket.', inputSchema: keySchema },
+  { name: 'dock_guide', description: 'What the developer builds from beyond the AC: the developer reference page named in the Jira Developer Context field (link and text, in parts of about 5000 characters; pass part for the next one) and the sprint sources (contract, design, notes). Read it before a GUESS goes to the developer as "no source".', inputSchema: { type: 'object', properties: { ticketKey: keyProp, part: { type: 'integer', minimum: 1 } }, required: ['ticketKey'], additionalProperties: false } },
   { name: 'dock_policy', description: 'The stored Duet policy, for one ticket or for all.', inputSchema: { type: 'object', properties: { ticketKey: keyProp }, additionalProperties: false } },
 ];
 
@@ -221,6 +223,11 @@ export class DuetMcp {
       case 'dock_dossier': {
         const key = (await this.scoped(args, true)) as string;
         return this.deps.dossier ? this.deps.dossier(key) : 'not available yet';
+      }
+      case 'dock_guide': {
+        const key = (await this.scoped(args, true)) as string;
+        const part = Number((args as { part?: unknown } | null)?.part);
+        return this.deps.guide ? this.deps.guide(key, Number.isInteger(part) && part > 0 ? part : 1) : 'not available yet';
       }
       default: {
         const key = await this.scoped(args, false);

@@ -19,6 +19,7 @@ import { cancelJob, clearQaLabels, conductor, conductorActive, conductorGates, m
 import { conductorStore } from './conductor-store';
 import type { JobInput } from './conductor';
 import { confluenceFrom } from './confluence';
+import { confluencePageId, developerReferenceLink, storageText, textPart } from './sprint-sources';
 import { RELEASE_STAGES, decisionGate, ownerPending, stillWorking } from './decision-gate';
 import { DiscordDm } from './discord-dm';
 import { DiscordPoster } from './discord-post';
@@ -829,6 +830,27 @@ export const duetMcp = new DuetMcp({
       triage: dossier.triage && { ...dossier.triage, evidence: framed(dossier.triage.evidence) },
       decisions: dossier.decisions.map((item) => ({ ...item, text: framed(item.text) })),
       attempts: dossier.attempts.map((item) => ({ ...item, what: framed(item.what), result: framed(item.result) })),
+    };
+  },
+  guide: async (key, part) => {
+    const ticket = await jiraAPI.getTicket(key).catch(() => null);
+    const link = developerReferenceLink(ticket?.developerContext);
+    const sprint = ticket?.sprintName && ticket.sprintName !== 'No Sprint' ? ticket.sprintName : null;
+    const { sprintSourcesService } = await import('./sprint-draft-live');
+    const sources = sprint ? await sprintSourcesService.get(sprint).catch(() => null) : null;
+    const id = link ? confluencePageId(link) : null;
+    let page: unknown = link ? 'the link names no page id' : 'the ticket has no Developer Context page';
+    if (id) {
+      const credentials = await jiraCredentials();
+      const body = credentials ? await confluenceFrom(credentials).pageBody(id).catch(() => null) : null;
+      const chunk = body ? textPart(storageText(body.storage), part) : null;
+      page = body && chunk ? { title: body.page.title, version: body.page.version, part: chunk.part, parts: chunk.parts, text: framed(chunk.text) } : 'the page could not be read';
+    }
+    return {
+      developerReference: link,
+      page,
+      sprint,
+      sprintSources: sources ? Object.fromEntries(Object.entries(sources).map(([field, value]) => [field, framed(String(value ?? ''))])) : null,
     };
   },
   policy: async (key) => visiblePolicies(await policyRules(), key, await myKeys(), new Date()),
