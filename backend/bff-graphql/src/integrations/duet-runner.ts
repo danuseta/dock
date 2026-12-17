@@ -129,8 +129,10 @@ export const MAX_POSTS_PER_HOUR = 3;
 export const MAX_REMINDERS = 10;
 export const MAX_GUESS_TRIES = 2;
 export const MAX_SHELL_PER_HOUR = 10;
-export const STOP_COOLDOWN_MS = 30 * 60_000;
 export const MAX_PROPOSALS_PER_DAY = 3;
+const FINISHED_STATUSES = new Set(['donemerged', 'done', 'readyforproduction', 'rfp']);
+const squash = (status: string | null | undefined) => String(status ?? '').toLowerCase().replace(/[^a-z]/g, '');
+export const FIX_PROOF = 'Bukti fix wajib dari browser: jalankan langkah test case yang gagal persis seperti laporan QA (playwright-cli, termasuk assertion-nya) di branch fix. Masih gagal: perbaiki di branch itu, push, ulangi sampai lolos. Trace kode atau QA lokal yang tidak memuat test case itu bukan bukti. Lapor langkah, hasil per langkah, dan path:line yang berubah. Aturan ini menang atas kalimat di atas yang bilang cukup cek ulang atau jangan ubah kode.';
 const CANCELLABLE = new Set(['task', 'qa', 'build']);
 const LEAD_TTL_MS = 2 * 24 * 3600_000;
 const OWN_TICKET = new Set<DuetOp['type']>(['task', 'qa', 'merge', 'status', 'jira-comment', 'discord-post', 'ping', 'guess', 'stop', 'clear-qa-labels', 'qa-note']);
@@ -1179,12 +1181,18 @@ export class DuetRunner {
         if (counted(await this.recent(`Queued task ${op.ticketKey}`, new Date(now.getTime() - TASK_COOLDOWN_MS)))) {
           return refuse(`a task for ${op.ticketKey} was queued less than ${TASK_COOLDOWN_MS / 60_000} minutes ago`);
         }
-        const state = await queue('task', op.ticketKey, { prompt: op.prompt, fix: op.fix });
+        const status = this.deps.statusNow ? await this.deps.statusNow(op.ticketKey).catch(() => null) : null;
+        const prompt = op.fix || squash(status) === 'uatbugimprovement' ? `${op.prompt}\n\n${FIX_PROOF}` : op.prompt;
+        const state = await queue('task', op.ticketKey, { prompt, fix: op.fix });
         if (op.fix && LIVE_STATES.has(state)) await this.moveTicketUp(op.ticketKey);
         if (LIVE_STATES.has(state) && state !== 'held') await this.startProgress(saw, op.ticketKey);
         return state;
       }
       case 'qa': {
+        if (by === 'duet' && this.deps.statusNow) {
+          const status = await this.deps.statusNow(op.ticketKey).catch(() => null);
+          if (FINISHED_STATUSES.has(squash(status))) return refuse(`${op.ticketKey} is ${status}: a finished ticket gets no local QA`);
+        }
         if (op.first && (await this.deps.settings()).qaPriority !== false && this.deps.conductor.prioritizeQa && (await this.dryRun())) return this.wouldDo(saw, `move QA ${op.ticketKey} first`, op.ticketKey);
         if (op.first && (await this.deps.settings()).qaPriority !== false && (await this.deps.conductor.prioritizeQa?.(op.ticketKey))) {
           await this.record(saw, `Moved QA ${op.ticketKey} first`, 'queued', op.ticketKey);
@@ -1195,7 +1203,6 @@ export class DuetRunner {
       case 'stop': {
         if ((await this.deps.settings()).stopOps === false) return refuse('stop ops are off in Settings > Duet');
         if (!this.deps.stopWork) return refuse('this DOCK cannot stop sessions');
-        if (counted(await this.recent(`Stopped ${op.what} ${op.ticketKey}`, new Date(now.getTime() - STOP_COOLDOWN_MS)))) return refuse(`${op.ticketKey} ${op.what} was stopped less than ${STOP_COOLDOWN_MS / 60_000} minutes ago`);
         if (await this.dryRun()) return this.wouldDo(saw, `stop ${op.what} ${op.ticketKey}`, op.ticketKey);
         const stopped = await this.deps.stopWork(op.ticketKey, op.what);
         if (!stopped.ok) return refuse(stopped.reason);
