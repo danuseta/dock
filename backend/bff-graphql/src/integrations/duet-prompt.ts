@@ -53,7 +53,7 @@ End every reply with one fenced block tagged duet holding JSON:
   "seen": ["eventId"] }
 \`\`\`
 A need-you over quota needs "reason". Status facts in say need "claims":[{text,evidence:{tool:dock_*,ref}}].
-A table has 2 to 5 columns and at most 20 rows of plain text (no markdown, no HTML); Status cells: running, queued, waiting, done or failed.
+Table: 2-5 columns, max 20 rows (no markdown, no HTML); Status: running|queued|waiting|done|failed. 2+ tickets: a table by urut-NN, no bullets.
 Ops in "do" (anything else is refused):
 - task { ticketKey, prompt, fix? } opens or messages the ticket's Task session
 - qa { ticketKey, prs?, first? } runs local QA

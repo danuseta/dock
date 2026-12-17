@@ -435,7 +435,7 @@ export class DuetRunner {
       ...facts,
       progress: [
         `${progress.done}/${progress.total} tickets at UAT CHECK or later (${progress.percent}%), ${progress.running} running, ${progress.todo} to do, ${progress.waiting} waiting${board.deadline ? `, sprint ends ${board.deadline}` : ''}`,
-        ...progress.tickets.map((row) => `${row.key} [${row.bucket}] ${row.status ?? '?'}: ${row.next}`),
+        ...progress.tickets.map((row) => `${row.key}${row.urut !== null ? ` urut-${String(row.urut).padStart(2, '0')}` : ''} [${row.bucket}] ${row.status ?? '?'}: ${row.next}`),
       ],
       late: late.map((item) => `${item.key} waits ${item.waitsOn.join(', ')} (${item.why})`),
     };
@@ -778,7 +778,7 @@ export class DuetRunner {
       await attempt('say', async () => {
         const replyToId = item.replyTo ? await this.ownerMessage(item.replyTo, asks) : index === 0 && !marked && !DAY_SUMMARY.test(item.text) ? asks[0] ?? null : null;
         const text = index === 0 && refusedLines.length ? `${item.text}\n\n${REFUSED_NOTE}\n${refusedLines.join('\n')}` : item.text;
-        await this.say(text, item.level, item.actions, null, null, null, { reason: item.reason, gated: true }, replyToId);
+        await this.say(text, item.level, item.actions, null, null, item.table ?? null, { reason: item.reason, gated: true }, replyToId);
         if (DAY_SUMMARY.test(item.text)) await this.deps.store.upsertSession(this.developer, { handoff: item.text, handoffAt: this.deps.now() });
       });
     }

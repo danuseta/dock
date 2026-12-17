@@ -250,7 +250,7 @@ export interface BoardTicket {
   reviewWait: { prs: string[]; since: string | null } | null;
   mergeReady?: string[] | null;
 }
-export interface BoardRow { key: string; title: string; status: string | null; bucket: Bucket; next: string; waitsOn: string[] }
+export interface BoardRow { key: string; title: string; status: string | null; bucket: Bucket; next: string; waitsOn: string[]; urut: number | null }
 export interface Progress { total: number; done: number; running: number; todo: number; waiting: number; percent: number; tickets: BoardRow[] }
 
 const DONE_STATUSES = new Set(['uatcheck', 'uattested', 'readyforproduction', 'rfp', 'done', 'closed', 'cancelled', 'canceled']);
@@ -286,22 +286,30 @@ function nextStep(ticket: BoardTicket, bucket: Bucket): string {
   return 'build jalan';
 }
 
-/** Every sprint ticket gets a row with its bucket, next step and what it waits on; done means UAT CHECK or later. */
+export const urutOf = (labels: string[]): number | null => {
+  const numbers = labels.map((label) => /^urut-(\d+)$/i.exec(label)?.[1]).filter((value): value is string => !!value).map(Number);
+  return numbers.length ? Math.min(...numbers) : null;
+};
+const byUrut = (a: { key: string; urut: number | null }, b: { key: string; urut: number | null }) =>
+  (a.urut ?? Infinity) - (b.urut ?? Infinity) || a.key.localeCompare(b.key, undefined, { numeric: true });
+
+/** Every sprint ticket gets a row with its bucket, next step and what it waits on, in the urut-NN order of its Jira labels; done means UAT CHECK or later. */
 export function progressOf(board: BoardTicket[]): Progress {
   const tickets = board.map((ticket) => {
     const bucket = bucketOf(ticket);
-    return { key: ticket.key, title: ticket.title, status: ticket.status, bucket, next: nextStep(ticket, bucket), waitsOn: ticket.waitsOn };
-  });
+    return { key: ticket.key, title: ticket.title, status: ticket.status, bucket, next: nextStep(ticket, bucket), waitsOn: ticket.waitsOn, urut: urutOf(ticket.labels) };
+  }).sort(byUrut);
   const count = (bucket: Bucket) => tickets.filter((row) => row.bucket === bucket).length;
   const done = count('done');
   return { total: tickets.length, done, running: count('running'), todo: count('todo'), waiting: count('waiting'), percent: tickets.length ? Math.round((done / tickets.length) * 100) : 0, tickets };
 }
 
-/** To Do tickets with nothing to wait on, those that unblock more of the developer's tickets first. */
+/** To Do tickets with nothing to wait on, in the urut-NN order of their Jira labels; without one, those that unblock more of the developer's tickets first. */
 export function buildOrder(board: BoardTicket[]): string[] {
   const blocks = (key: string) => board.filter((other) => other.waitKeys.includes(key)).length;
-  return board.filter((ticket) => bucketOf(ticket) === 'todo').map((ticket) => ticket.key)
-    .sort((a, b) => blocks(b) - blocks(a) || a.localeCompare(b, undefined, { numeric: true }));
+  return board.filter((ticket) => bucketOf(ticket) === 'todo').map((ticket) => ({ key: ticket.key, urut: urutOf(ticket.labels) }))
+    .sort((a, b) => (a.urut ?? Infinity) - (b.urut ?? Infinity) || blocks(b.key) - blocks(a.key) || a.key.localeCompare(b.key, undefined, { numeric: true }))
+    .map((ticket) => ticket.key);
 }
 
 export const DAY_MS = 24 * 3600_000;
