@@ -292,11 +292,15 @@ export function labelOrder(labels: string[] | undefined): number | null {
 }
 
 /** A ticket's work order: the number the owner set in DOCK, else its "#N" Jira label, else none (the ticket number decides). */
-export const orderOf = (ticket: CronTicket, dockOrder: Map<string, number>): number | null => dockOrder.get(ticket.key) ?? labelOrder(ticket.labels);
+export const PLAN_ORDER_BASE = 1_000_000;
+const ownOrder = (key: string, dockOrder: Map<string, number>) => { const own = dockOrder.get(key); return own !== undefined && own < PLAN_ORDER_BASE ? own : null; };
+const planOrder = (key: string, dockOrder: Map<string, number>) => { const own = dockOrder.get(key); return own !== undefined && own >= PLAN_ORDER_BASE ? own : null; };
+export const orderOf = (ticket: CronTicket, dockOrder: Map<string, number>): number | null => ownOrder(ticket.key, dockOrder) ?? labelOrder(ticket.labels) ?? planOrder(ticket.key, dockOrder);
+export const shownOrder = (order: number | null): number | null => (order !== null && order >= PLAN_ORDER_BASE ? order - PLAN_ORDER_BASE : order);
 
 /** Where a ticket's work order comes from: the owner's order in DOCK, its Jira "#N" label, or null for the ticket number. */
-export const orderSourceOf = (ticket: Pick<CronTicket, 'key' | 'labels'>, dockOrder: Map<string, number>): 'owner' | 'jira' | null => (
-  dockOrder.has(ticket.key) ? 'owner' : labelOrder(ticket.labels) !== null ? 'jira' : null
+export const orderSourceOf = (ticket: Pick<CronTicket, 'key' | 'labels'>, dockOrder: Map<string, number>): 'owner' | 'jira' | 'plan' | null => (
+  ownOrder(ticket.key, dockOrder) !== null ? 'owner' : labelOrder(ticket.labels) !== null ? 'jira' : planOrder(ticket.key, dockOrder) !== null ? 'plan' : null
 );
 
 export const SPRINT_STARTED_KEY = 'sprintStartedAt';
@@ -318,7 +322,7 @@ export function parseSprintStarts(raw: string | null | undefined): Record<string
 /** True when the hold is on and the owner has not started the ticket's sprint. A ticket without a sprint is never held. */
 export const sprintHeld = (sprintName: string | null | undefined, holdOn: boolean, starts: Record<string, string>): boolean => holdOn && !!sprintName && !starts[sprintName];
 
-export interface PreviewTicket { key: string; title: string; order: number | null; orderSource: 'owner' | 'jira' | null; waitsOn: string | null }
+export interface PreviewTicket { key: string; title: string; order: number | null; orderSource: 'owner' | 'jira' | 'plan' | null; waitsOn: string | null }
 export interface StartPreview { slots: number; parallel: number; first: PreviewTicket[]; blocked: PreviewTicket[]; next: PreviewTicket[]; parked: string[] }
 export interface SprintStartView { sprint: string; holdOn: boolean; held: boolean; startedAt: string | null; preview: StartPreview }
 
@@ -328,7 +332,7 @@ export interface SprintStartView { sprint: string; holdOn: boolean; held: boolea
  * ones it parks for missing acceptance criteria.
  */
 export function startPreview(open: CronTicket[], state: Pick<DependencyState, 'blocked' | 'waitsOn'>, held: Set<string>, dockOrder: Map<string, number>, free: number, parallel: number): StartPreview {
-  const view = (ticket: CronTicket): PreviewTicket => ({ key: ticket.key, title: ticket.title, order: orderOf(ticket, dockOrder), orderSource: orderSourceOf(ticket, dockOrder), waitsOn: held.has(ticket.key) ? 'pending' : state.waitsOn.get(ticket.key) ?? null });
+  const view = (ticket: CronTicket): PreviewTicket => ({ key: ticket.key, title: ticket.title, order: shownOrder(orderOf(ticket, dockOrder)), orderSource: orderSourceOf(ticket, dockOrder), waitsOn: held.has(ticket.key) ? 'pending' : state.waitsOn.get(ticket.key) ?? null });
   const preview: StartPreview = { slots: free, parallel, first: [], blocked: [], next: [], parked: [] };
   for (const ticket of open) {
     if (held.has(ticket.key) || (state.blocked.has(ticket.key) && !startsWithoutWaiting(ticket.description))) preview.blocked.push(view(ticket));
@@ -554,6 +558,8 @@ export interface CronDeps {
   sousFlowLines?(key: string): Promise<string[]>;
   /** The `Readiness <done>/<total>: ...` line of the ticket; null when it misses nothing. Information for the agent, never a reason to hold the ticket. */
   readinessLine?(key: string): Promise<string | null>;
+  /** The `Sprint sources (...)` line: contract, storyboard, Figma and notes the owner kept for the ticket's sprint on Planning; null when empty. */
+  sprintSourcesLine?(key: string): Promise<string | null>;
   /** True when the ticket's grade is Needs fixes and the owner did not press Start anyway; left out, nothing is held. */
   gradeHeld?(key: string): Promise<boolean>;
   /** Sets the run's waiting text and keeps the rest of its ledger. */
@@ -604,7 +610,7 @@ export class OrchestratorCron {
   constructor(private readonly deps: CronDeps) {}
 
   async settings(): Promise<CronSettings> {
-    return parseCronSettings(await this.deps.settingValue(CONFIG_KEY));
+    return { ...parseCronSettings(await this.deps.settingValue(CONFIG_KEY)), waitForPublish: false, planAfterPublish: false };
   }
 
   async getSettings() {
@@ -909,7 +915,8 @@ export class OrchestratorCron {
   private async flowLines(key: string): Promise<string[]> {
     const flow = this.deps.sousFlowLines ? await this.deps.sousFlowLines(key).catch(() => []) : [];
     const readiness = this.deps.readinessLine ? await this.deps.readinessLine(key).catch(() => null) : null;
-    return readiness ? [...flow, readiness] : flow;
+    const sources = this.deps.sprintSourcesLine ? await this.deps.sprintSourcesLine(key).catch(() => null) : null;
+    return [...flow, ...(readiness ? [readiness] : []), ...(sources ? [sources] : [])];
   }
 
   /**

@@ -981,7 +981,7 @@ export const GET_TICKET_GRADE = gql`
 export const GET_TICKET_READINESS = gql`
   query GetTicketReadiness($keys: [String!]!, $refs: [String!]) {
     ticketReadiness(keys: $keys, refs: $refs) {
-      tickets { key sprint tcApproved prediction decisions { refKey action } summary { ${TICKET_SUMMARY_FIELDS} } }
+      tickets { key sprint sprintFigma tcApproved prediction decisions { refKey action } summary { ${TICKET_SUMMARY_FIELDS} } }
       statuses { key status }
     }
   }
@@ -2009,6 +2009,18 @@ export const SET_HOLD_NEW_SPRINT = gql`
 export const SET_UAT_BUG_FIX = gql`
   mutation SetUatBugFix($value: String!) {
     setUatBugFix(value: $value)
+  }
+`;
+
+export const GET_SPRINT_SOURCES = gql`
+  query GetSprintSources($sprint: String!) {
+    sprintSources(sprint: $sprint) { contract storyboard figma notes }
+  }
+`;
+
+export const SET_SPRINT_SOURCES = gql`
+  mutation SetSprintSources($sprint: String!, $value: String!) {
+    setSprintSources(sprint: $sprint, value: $value) { contract storyboard figma notes }
   }
 `;
 

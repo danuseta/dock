@@ -1120,6 +1120,13 @@ export const typeDefs = gql`
     action: String!
   }
 
+  type SprintSources {
+    contract: String!
+    storyboard: String!
+    figma: String!
+    notes: String!
+  }
+
   type TicketReadinessTicket {
     key: String!
     """The newest sprint draft holding the ticket."""
@@ -1129,6 +1136,8 @@ export const typeDefs = gql`
     "The QA bot's prediction of the ticket in the newest draft: LOLOS, ESCALATED or REVISION-RISK; null before it ran."
     prediction: String
     decisions: [TicketRefDecision!]!
+    "The Figma link kept in the sprint's sources on Planning; null when none."
+    sprintFigma: String
   }
 
   type TicketStatus {
@@ -3933,6 +3942,8 @@ export const typeDefs = gql`
     opsRules: OpsRules!
     "The sprint's start state and preview; no sprint is the active one. Null without such a sprint."
     sprintStart(sprint: String): SprintStart
+    "Contract, storyboard, Figma and notes of a sprint, kept in DOCK only."
+    sprintSources(sprint: String!): SprintSources!
     "Memory, CPU, disk and processes of the workspace; null on a laptop DOCK."
     workspaceResources: WorkspaceResources
     "The QA bot's queue from Jira: UAT CHECK plus QA-WAIT-DEPENDENCY tickets, oldest in UAT CHECK first. One Jira search a minute at most."
@@ -4197,6 +4208,8 @@ export const typeDefs = gql`
     setUatBugFix(value: String!): String!
     "Start sprint work: the cron may take the sprint's tickets from now on."
     startSprintWork(sprint: String!): SprintStart!
+    "Saves the sprint's sources JSON (contract, storyboard, figma, notes) in DOCK; nothing is written to Jira."
+    setSprintSources(sprint: String!, value: String!): SprintSources!
     "SIGTERM to the dev servers left running in the ticket's worktrees; refused while it is In Progress. Returns how many were told to stop."
     stopWorktreeServers(ticketKey: String!): Int!
     "Stops an auto review post that has not gone out yet."

@@ -47,6 +47,7 @@ import {
 } from './duet-plan';
 import { conductorJobLines, doneLines, DUET_AUTHORITY, DUET_EVENTS, DUET_GATES, DUET_PROMPT, DUET_PROMPT_VERSION, DUET_PROTOCOL, duetProtocol, shownGuessLines } from './duet-prompt';
 import { criticText, delegationGaps, DELEGATION_PROMPT_START, delegationPrompt, isDoneReport, type ToolFetch } from './duet-critic';
+import { duetBrain } from './duet-brain';
 import { DuetMcp, TOOLS_FETCHED_KEY, firstLine, framed, lastToolsFetchAt, markToolsFetched, mcpWired } from './duet-mcp';
 import { crossCheck } from './duet-crosscheck';
 import { plannerModel } from './duet-roles';
@@ -472,6 +473,7 @@ async function facts(items: PlanRow[]): Promise<RunnerFacts> {
     decisions: (await duetStore.openDecisions(developer()).catch(() => [])).map((item) => `${item.ticketKey ? `${item.ticketKey}: ` : ''}${item.question}`),
     mcp: mcpWired((await readSettings()).duetMcp),
     shell: (await readSettings()).shellOps,
+    brain: mcpWired((await readSettings()).duetMcp) && (await duetBrain.available()),
   };
 }
 
@@ -830,6 +832,7 @@ export const duetMcp = new DuetMcp({
     };
   },
   policy: async (key) => visiblePolicies(await policyRules(), key, await myKeys(), new Date()),
+  brain: duetBrain,
 });
 
 const fetchTool = (fresh: boolean): ToolFetch => async (tool, args) => {

@@ -11,6 +11,7 @@ import { PlanningBar } from './PlanningBar';
 import { TicketsPanel } from './RevisionsPanel';
 import { PlanTab } from './PlanTab';
 import { SprintHoldBar } from '../components/SprintStart';
+import { SprintSourcesCard } from './SprintSourcesCard';
 import { useSprintStart } from '../lib/useSprintStart';
 import { StoryboardBoard } from './StoryboardBoard';
 import { PlanningVisual } from './PlanningVisual';
@@ -1007,6 +1008,7 @@ export const PlanningTab: React.FC<{ initialPanel?: PlanningPanel }> = ({ initia
         </div>
         <PlanningStatusNote signal={signal} draft={draft} onOpenChat={() => openChat()} onRepublish={() => void onRepublish()} />
         <SprintHoldBar view={sprintStart.view} onStarted={() => void sprintStart.refetch()} />
+        {draft && <SprintSourcesCard sprint={draft.sprint} />}
         {signal && !planner && <DeveloperOrder signal={signal} />}
         {notice && <p className="text-sm text-status-conflict" role="alert">{notice}</p>}
         {draftQuery.error && !draft && <p className="text-sm text-status-conflict" role="alert">{draftQuery.error.message}</p>}
@@ -1067,7 +1069,7 @@ export const PlanningTab: React.FC<{ initialPanel?: PlanningPanel }> = ({ initia
             )}
             {openVisual && <PlanningVisual visual={openVisual} sprint={draft.sprint} busy={busy} onSave={() => onSaveVisual(openVisual.id)} onDiscard={() => onDiscardVisual(openVisual.id)} onRedo={() => openChat(redoVisualPrompt(openVisual.title))} />}
             </fieldset>
-            {ready && <PlanningBar draft={draft} ready={ready} signal={signal} busy={busy} onShow={showPanel} onPublish={() => void onPublish()} onRepublish={() => void onRepublish()} onWriting={() => { setBoardFilter('writing'); chooseView('board'); showPanel('team'); }} />}
+            {ready && <PlanningBar draft={draft} ready={ready} signal={signal} busy={busy} onShow={showPanel} onWriting={() => { setBoardFilter('writing'); chooseView('board'); showPanel('team'); }} />}
           </>
         )}
         <PublishDialog

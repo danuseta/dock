@@ -27,7 +27,8 @@ test('the stepper: with the hold on a running sprint waits for start until start
 });
 
 test('the start preview texts: slots and where the order comes from, what a blocked ticket waits on', () => {
-  assert.equal(previewSummary(preview()), '3 slots · order from Jira #N');
+  assert.equal(previewSummary(preview()), '3 slots · order: Jira #N');
+  assert.equal(orderSourceText(preview({ first: [{ key: 'QRD-1', title: '', order: 1, orderSource: 'plan', waitsOn: null }], next: [] })), 'order: DOCK plan');
   assert.equal(previewSummary(preview({ slots: 1, first: [{ key: 'QRD-1', title: '', order: 2, orderSource: 'owner', waitsOn: null }] })), '1 slot · order: yours');
   assert.equal(orderSourceText(preview({ first: [], next: [{ key: 'QRD-9', title: '', order: null, orderSource: null, waitsOn: null }] })), 'order: ticket number');
   assert.equal(orderText({ order: 14 }), '#14');

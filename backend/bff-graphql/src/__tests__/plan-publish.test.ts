@@ -157,26 +157,21 @@ function cron(tickets: CronTicket[], dryRun: boolean) {
   return { cron: new OrchestratorCron(deps), opened, saved, moved };
 }
 
-test('dry run: the fill logs the published tickets it would start and opens, saves and moves nothing', async () => {
+test('dry run: the fill logs the tickets it would start and opens, saves and moves nothing; a saved publish gate no longer holds anything', async () => {
   const warn = console.warn;
   console.warn = () => undefined;
   try {
-    const before = cron([cronTicket('QRD-1'), cronTicket('QRD-2')], true);
-    const waiting = await before.cron.runFill(true);
-    assert.equal(waiting.dryRun, true);
-    assert.equal(waiting.skipped, null, 'an offline machine does not stop a dry run');
-    assert.deepEqual(waiting.started, []);
-    assert.deepEqual(keys(waiting.deferred), ['QRD-1', 'QRD-2']);
-
-    const after = cron([cronTicket('QRD-1', ['plan-published-r1']), cronTicket('QRD-2', ['plan-published-r1']), cronTicket('QRD-9001')], true);
-    const log = await after.cron.runFill(true);
+    const run = cron([cronTicket('QRD-1'), cronTicket('QRD-2')], true);
+    const log = await run.cron.runFill(true);
+    assert.equal(log.dryRun, true);
+    assert.equal(log.skipped, null, 'an offline machine does not stop a dry run');
     assert.deepEqual(log.started, ['QRD-1', 'QRD-2']);
-    assert.deepEqual(log.deferred, [{ key: 'QRD-9001', reason: 'outside the published plan r1: joined after publish, waits for a republish' }]);
-    assert.deepEqual([after.opened, after.saved, after.moved], [[], [], []]);
+    assert.deepEqual(log.deferred, []);
+    assert.deepEqual([run.opened, run.saved, run.moved], [[], [], []]);
   } finally {
     console.warn = warn;
   }
-  const real = cron([cronTicket('QRD-1', ['plan-published-r1'])], false);
+  const real = cron([cronTicket('QRD-1')], false);
   assert.match(String((await real.cron.runFill(true)).skipped), /has no ingest token/, 'a real fill still needs the machine');
 });
 

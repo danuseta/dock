@@ -100,11 +100,11 @@ test('the board marks cards by finding, filters to the ones below the standard, 
 test('the bottom bar shows "N tickets below the writing standard" and jumps to the Board filter', () => {
   const d = draft({ tickets: [ticket('QRD-1', BLOCK), ticket('QRD-5', BLOCK)] });
   const ready = { items: [], missing: [], sp: 0, capacity: 10, cut: false } as never;
-  const html = renderToStaticMarkup(<PlanningBar draft={d} ready={ready} signal={null} busy={false} onShow={() => undefined} onPublish={() => undefined} onRepublish={() => undefined} onWriting={() => undefined} />);
+  const html = renderToStaticMarkup(<PlanningBar draft={d} ready={ready} signal={null} busy={false} onShow={() => undefined} onWriting={() => undefined} />);
   assert.match(html, /2 tickets below the writing standard/);
-  const one = renderToStaticMarkup(<PlanningBar draft={draft({ tickets: [ticket('QRD-1', BLOCK)] })} ready={ready} signal={null} busy={false} onShow={() => undefined} onPublish={() => undefined} onRepublish={() => undefined} onWriting={() => undefined} />);
+  const one = renderToStaticMarkup(<PlanningBar draft={draft({ tickets: [ticket('QRD-1', BLOCK)] })} ready={ready} signal={null} busy={false} onShow={() => undefined} onWriting={() => undefined} />);
   assert.match(one, /1 ticket below the writing standard/);
-  const none = renderToStaticMarkup(<PlanningBar draft={draft({ tickets: [ticket('QRD-1', CLEAN)] })} ready={ready} signal={null} busy={false} onShow={() => undefined} onPublish={() => undefined} onRepublish={() => undefined} onWriting={() => undefined} />);
+  const none = renderToStaticMarkup(<PlanningBar draft={draft({ tickets: [ticket('QRD-1', CLEAN)] })} ready={ready} signal={null} busy={false} onShow={() => undefined} onWriting={() => undefined} />);
   assert.doesNotMatch(none, /writing standard/);
 });
 

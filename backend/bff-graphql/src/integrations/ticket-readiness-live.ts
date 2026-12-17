@@ -15,7 +15,7 @@ export async function ticketReadinessLine(key: string): Promise<string | null> {
   const fact = facts.tickets.find((item) => item.key === key);
   const blockedBy = (ticket.links as Array<{ key: string; relation: string }>).filter((link) => link.relation === 'blockedBy').map((link) => link.key);
   return readinessLine(ticketReadiness({
-    key, title: ticket.title, acceptanceCriteria: ticket.acceptanceCriteria, blockedBy, openToConfirm: ticket.openToConfirm, figmaUrl: ticket.figmaUrl,
+    key, title: ticket.title, acceptanceCriteria: ticket.acceptanceCriteria, blockedBy, openToConfirm: ticket.openToConfirm, figmaUrl: ticket.figmaUrl || fact?.sprintFigma || null,
     summary: fact?.summary ?? null, decisions: fact?.decisions ?? [], tcApproved: fact?.tcApproved ?? false,
     statuses: Object.fromEntries(facts.statuses.map((item) => [item.key, item.status])),
     lint: lintJiraTicket(ticket, (fact?.decisions ?? []).map((item) => item.refKey)), prediction: fact?.prediction ?? null,

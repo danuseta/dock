@@ -19,7 +19,7 @@ import { lookupDependencies } from '../integrations/dependency-lookup';
 import { sprintPlanner } from '../integrations/sprint-plan-live';
 import { lintJiraTicket } from '../integrations/ticket-lint';
 import { KamusInputError, readKamus, saveKamus } from '../integrations/kamus';
-import { acDriftService, acInService, planSignalService, planningVisuals, sprintDraftService, storyboardReader, testSplitPage, ticketSummaryService } from '../integrations/sprint-draft-live';
+import { acDriftService, acInService, planSignalService, planningVisuals, sprintDraftService, sprintSourcesService, storyboardReader, testSplitPage, ticketSummaryService } from '../integrations/sprint-draft-live';
 import { StoryboardMissing, StoryboardRefused } from '../integrations/storyboard';
 import { SPLIT_PAGE_KEY, pageRef } from '../integrations/split-page';
 import { PLANNING_FLOW_KEY, PlanningFlowError, parsePlanningFlow, storedPlanningFlow } from '../integrations/planning-flow';
@@ -78,6 +78,7 @@ import { agentBridge } from '../integrations/agents-live';
 import { kitMergeReports, kitResolveSha, skillPutSha } from '../integrations/kit-merge';
 import type { AnswerInput } from '../integrations/chat-interactions';
 import { SprintBusyError, SprintInputError, sprintDashboardService } from '../integrations/sprint-dashboard';
+import { SprintSourcesInputError } from '../integrations/sprint-sources';
 import { dockMode, ownRuns } from '../mode';
 import { conductor } from '../integrations/conductor-live';
 import { lightConflicts, mergeGateCard } from '../integrations/light-conflict-live';
@@ -554,6 +555,7 @@ export const resolvers = {
       };
     },
     sprintStart: (_: unknown, { sprint }: { sprint?: string | null }) => orchestratorCron.sprintStart(sprint),
+    sprintSources: (_: unknown, { sprint }: { sprint: string }) => sprintSourcesService.get(sprint),
     workspaceResources: () => (dockMode() === 'workspace' ? workspaceResources.view() : null),
     qaQueue: () => qaQueueService.queue(),
     qaQueuePosition: (_: unknown, { key }: { key: string }) => qaQueueService.position(key),
@@ -1012,6 +1014,10 @@ export const resolvers = {
     setWorktreeMerged: (_: unknown, { value }: { value: string }) => saveOpsRule(WORKTREE_MERGED_KEY, value, parseWorktreeMerged),
     setHoldNewSprint: (_: unknown, { value }: { value: string }) => saveOpsRule(HOLD_NEW_SPRINT_KEY, value, parseHoldNewSprint),
     setUatBugFix: (_: unknown, { value }: { value: string }) => saveOpsRule(UAT_BUG_FIX_KEY, value, parseUatBugFix),
+    setSprintSources: (_: unknown, { sprint, value }: { sprint: string; value: string }) => sprintSourcesService.save(sprint, value).catch((error) => {
+      if (error instanceof SprintSourcesInputError) throw new GraphQLError(error.message, { extensions: { code: 'BAD_USER_INPUT' } });
+      throw error;
+    }),
     startSprintWork: (_: unknown, { sprint }: { sprint: string }) => {
       requireAgentControls();
       return orchestratorCron.startSprintWork(sprint).catch((error) => {
@@ -1558,7 +1564,7 @@ export const protectedQueries = [
   'sprintList', 'sprintDashboard', 'sprintTrend', 'sprintDashboardSettings', 'sprintIssueEvents', 'orchestratorCronSettings', 'orchestratorCronStatus', 'pushPublicKey', 'ownerName', 'forumTagStatus',
   'dockBuild', 'dockIssues', 'dockIssue', 'dockIssueDraftUrl', 'workspaceDir', 'workspaceFile', 'runThinking', 'runThinkingRaw', 'retro', 'sprintPlan',
   'planningSprints', 'sprintDraft', 'sprintDraftVisuals', 'planningChatPrompt', 'sprintPlanSignal', 'planningFlow', 'planningSplitPage', 'previewSprintDraftPublish', 'sprintDrift', 'acIncoming', 'ticketSummary', 'ticketReadiness', 'ticketGrade',
-  'checkpoints', 'sousFlow', 'ticketSousFlow', 'mergeGate', 'lightRunStats', 'sousFlowPrompt', 'opsRules', 'sprintStart', 'workspaceResources', 'qaQueue', 'qaQueuePosition', 'worktrees',
+  'checkpoints', 'sousFlow', 'ticketSousFlow', 'mergeGate', 'lightRunStats', 'sousFlowPrompt', 'opsRules', 'sprintStart', 'sprintSources', 'workspaceResources', 'qaQueue', 'qaQueuePosition', 'worktrees',
   'judgeDays', 'judgeDay', 'judgeWaiting', 'judgeSettings', 'lessons',
   'duetStatus', 'duetPlan', 'duetMessages', 'duetActions', 'duetEvents', 'duetAgent', 'duetProgress', 'duetScore', 'duetPipeline', 'duetCapacity', 'duetRisk', 'duetDrafts', 'duetDossier', 'duetClaims', 'duetFeed', 'duetRetro', 'duetPolicies', 'duetDigest', 'duetOverridePreview', 'duetQaControl', 'duetHealth', 'conductorStatus',
   'duetDaily', 'duetAgenda', 'previewDuetAgenda', 'duetStartDecision', 'duetPersona',
@@ -1605,6 +1611,7 @@ export const protectedMutations = [
   'setHoldNewSprint',
   'setUatBugFix',
   'startSprintWork',
+  'setSprintSources',
   'stopWorktreeServers',
   'cancelAutoReviewPost',
   'editAutoReviewPost',
