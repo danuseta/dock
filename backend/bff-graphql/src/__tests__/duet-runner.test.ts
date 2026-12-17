@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { DuetBus, type StoredEvent } from '../integrations/duet-bus';
 import type { BoardTicket, BugTicket, PlanRow, RevisionEvidence } from '../integrations/duet-plan';
-import { DuetRunner, FIX_PROOF, MAX_TURNS_PER_DAY, STALE_MESSAGE_MS, asksWorkOrder, nonCodeBlocks, sessionBusy, type RunnerBoard, type RunnerCapacity, type RunnerJob, type RunnerQaRun } from '../integrations/duet-runner';
+import { DuetRunner, FIX_PROOF, MAX_TURNS_PER_DAY, REFUSED_NOTE, STALE_MESSAGE_MS, asksWorkOrder, nonCodeBlocks, sessionBusy, type RunnerBoard, type RunnerCapacity, type RunnerJob, type RunnerQaRun } from '../integrations/duet-runner';
 import { DEFAULT_DUET_SETTINGS, type DuetSettings } from '../integrations/duet-settings';
 import type { DuetMessageRow, DuetSessionRow, RunnerStore } from '../integrations/duet-store';
 import type { FinishedRun, UatReadyRow } from '../integrations/duet-uat-ready';
@@ -147,6 +147,15 @@ function setup(options: { askBeforeMerge?: boolean; now?: Date; session?: Partia
 }
 
 describe('DuetRunner', () => {
+  it('the ops run before the say goes out, and a refused op is named under the first say so it is not read as done', async () => {
+    const t = setup();
+    await t.runner.apply({ say: [{ text: 'QA 1001 gw stop', level: 'info', actions: [] }], plan: [], do: [{ type: 'stop', ticketKey: 'QRD-1001', what: 'qa' }], seen: [], refused: [] });
+    const said = t.messages.filter((row) => row.role === 'duet' && row.text.startsWith('QA 1001'));
+    assert.equal(said.length, 1);
+    assert.ok(said[0].text.includes(REFUSED_NOTE));
+    assert.match(said[0].text, /- stop QRD-1001: QRD-1001 is not one of your tickets/);
+  });
+
   it('askBeforeMerge turns a merge into a need-you message with Merge and Later', async () => {
     const t = setup({ askBeforeMerge: true });
     await t.runner.apply({ say: [], plan: [], do: [{ type: 'merge', ticketKey: 'QRD-1647', prs: [PR], dependsOn: [] }], seen: [], refused: [] });

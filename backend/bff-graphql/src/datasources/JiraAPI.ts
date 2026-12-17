@@ -57,6 +57,19 @@ export class JiraAPI {
     }
   }
 
+  /** Tickets for a list view in one search per fifty keys; a Jira error leaves out the tickets it could not read. */
+  async getTicketsByKeys(keys: string[]): Promise<any[]> {
+    if (!keys.length) return [];
+    try {
+      const { credentials } = await this.getConfiguration();
+      if (!credentials.domain || !credentials.email || !credentials.apiToken) return [];
+      return [...(await this.jiraService.getTicketsByKeys(credentials, keys)).values()];
+    } catch (error: any) {
+      if (!error?.paused) console.error('[BFF JiraAPI] Error getting tickets by key:', error?.response?.status || error?.code || error?.message || 'unknown error');
+      return [];
+    }
+  }
+
   /** The status Jira holds now, not the cached one; null when the ticket is gone, throws on a Jira error. */
   async statusNow(key: string): Promise<string | null> {
     const { credentials } = await this.getConfiguration();

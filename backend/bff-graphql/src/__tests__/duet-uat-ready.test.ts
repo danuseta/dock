@@ -41,6 +41,25 @@ function world(over: { runs?: Record<string, QaRun | null>; merge?: string | nul
 const otherFe = (mergedAt: string): MergedPull => ({ url: OTHER_FE, number: 1352, repo: 'ms-client-dashboard-frontend', mergedAt });
 
 describe('UatReady', () => {
+  it('a UAT BUG ticket whose fix merged after the QA UAT result is ready without a local QA run; an older merge or no result leaves it out', async () => {
+    const fix = (failed: string | null, merge: string | null) => new UatReady({
+      tickets: async () => [{ key: 'QRD-2', status: 'UAT BUG / Improvement' }],
+      latestRun: () => null,
+      lastMergeAt: async () => (merge ? new Date(merge) : null),
+      testedGap: async () => null,
+      pulls: async () => [],
+      mergedPulls: async () => [],
+      changedFiles: async () => [],
+      uatFailedAt: async () => (failed ? new Date(failed) : null),
+    }).report();
+    const [row] = await fix('2026-12-16T08:56:00.000Z', '2026-12-17T03:43:00.000Z');
+    assert.deepEqual([row.key, row.kind, row.runId], ['QRD-2', 'ready', null]);
+    assert.match(row.why, /QA UAT checks it, no local QA/);
+    assert.deepEqual(await fix('2026-12-17T08:56:00.000Z', '2026-12-17T03:43:00.000Z'), []);
+    assert.deepEqual(await fix(null, '2026-12-17T03:43:00.000Z'), []);
+    assert.deepEqual(await fix('2026-12-16T08:56:00.000Z', null), []);
+  });
+
   it('a partial run is never ready or a rerun: it names the TCs without a spec', async () => {
     const [row] = await world({ partial: 3 }).ready.report();
     assert.deepEqual(row, { key: 'QRD-1', kind: 'not-ready', runId: '20261202T071800Z', why: 'partial run: 3 TC without a spec (QA run 02 Dec 14:18)' });
