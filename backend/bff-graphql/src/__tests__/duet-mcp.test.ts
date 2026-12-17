@@ -45,11 +45,12 @@ describe('Duet MCP tools', () => {
 
   it('reads the ticket guide of an own ticket only, with the part asked for', async () => {
     const asked: string[] = [];
-    const t = setup({ guide: async (key, part) => { asked.push(`${key}:${part}`); return { developerReference: 'https://example.atlassian.net/wiki/spaces/MS/pages/1', page: { part, parts: 3 } }; } });
+    const t = setup({ guide: async (key, part, source) => { asked.push(`${key}:${part}:${source}`); return { developerReference: 'https://example.atlassian.net/wiki/spaces/MS/pages/1', page: { part, parts: 3 } }; } });
     assert.equal(JSON.parse((await t.mcp.call('dock_guide', { ticketKey: 'qrd-1001' })).text).page.part, 1);
     assert.equal(JSON.parse((await t.mcp.call('dock_guide', { ticketKey: 'QRD-1001', part: 2 })).text).page.part, 2);
+    assert.equal((await t.mcp.call('dock_guide', { ticketKey: 'QRD-1001', source: 'contract' })).isError, false);
     assert.equal((await t.mcp.call('dock_guide', { ticketKey: 'QRD-2002' })).isError, true);
-    assert.deepEqual(asked, ['QRD-1001:1', 'QRD-1001:2']);
+    assert.deepEqual(asked, ['QRD-1001:1:reference', 'QRD-1001:2:reference', 'QRD-1001:1:contract']);
     assert.equal((await setup().mcp.call('dock_guide', { ticketKey: 'QRD-1001' })).text, 'not available yet');
   });
 
