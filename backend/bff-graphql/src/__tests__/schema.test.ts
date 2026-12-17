@@ -209,6 +209,7 @@ test('🛡️ [BFF GraphQL] Schema & Resolver Integrity Verification', async (t)
       'sprintPlan',
       'sprintPlanSignal',
       'sprintSources',
+      'sprintSourcesPreview',
       'sprintStart',
       'sprintTrend',
       'ticketChanges',

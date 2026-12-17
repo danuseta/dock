@@ -49,8 +49,10 @@ describe('Duet MCP tools', () => {
     assert.equal(JSON.parse((await t.mcp.call('dock_guide', { ticketKey: 'qrd-1001' })).text).page.part, 1);
     assert.equal(JSON.parse((await t.mcp.call('dock_guide', { ticketKey: 'QRD-1001', part: 2 })).text).page.part, 2);
     assert.equal((await t.mcp.call('dock_guide', { ticketKey: 'QRD-1001', source: 'contract' })).isError, false);
+    assert.equal((await t.mcp.call('dock_guide', { ticketKey: 'QRD-1001', source: 'file', name: 'timeline.html' })).isError, false);
+    assert.match((await t.mcp.call('dock_guide', { ticketKey: 'QRD-1001', source: 'file' })).text, /needs the file name/);
     assert.equal((await t.mcp.call('dock_guide', { ticketKey: 'QRD-2002' })).isError, true);
-    assert.deepEqual(asked, ['QRD-1001:1:reference', 'QRD-1001:2:reference', 'QRD-1001:1:contract']);
+    assert.deepEqual(asked, ['QRD-1001:1:reference', 'QRD-1001:2:reference', 'QRD-1001:1:contract', 'QRD-1001:1:file']);
     assert.equal((await setup().mcp.call('dock_guide', { ticketKey: 'QRD-1001' })).text, 'not available yet');
   });
 

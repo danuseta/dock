@@ -16,7 +16,7 @@ import { kitConflictNotice, kitMergeReports } from './kit-merge';
 import { ticketFlowLines } from './sous-flow-live';
 import { lessonsFileFor, ownerChanged } from './lessons-hook';
 import { ticketReadinessLine } from './ticket-readiness-live';
-import { developerReferenceLine, sprintSourcesLine } from './sprint-sources';
+import { taskSourceLines } from './sprint-guide-live';
 import { ticketGrader } from './ticket-grade-live';
 import { START_DECISIONS_KEY, readStartDecisions } from './duet-start';
 import { DUET_SETTINGS_KEY, readDuetSettings } from './duet-settings';
@@ -102,14 +102,7 @@ export const orchestratorCron = new OrchestratorCron({
   lessonsFile: (key) => lessonsFileFor(key),
   ownerChanged: (key, changes) => ownerChanged(key, changes),
   readinessLine: (key) => ticketReadinessLine(key),
-  sprintSourcesLine: async (key) => {
-    const ticket = await jira.getTicket(key);
-    const reference = developerReferenceLine(ticket?.developerContext);
-    const sprint = ticket?.sprintName;
-    const { sprintSourcesService } = await import('./sprint-draft-live');
-    const sources = sprint && sprint !== 'No Sprint' ? sprintSourcesLine(sprint, await sprintSourcesService.get(sprint)) : null;
-    return [reference, sources].filter(Boolean).join('\n') || null;
-  },
+  sprintSourcesLine: async (key) => (await taskSourceLines(key)).join('\n') || null,
   gradeHeld: async (key) => {
     if (!(await ticketGrader.held(key))) return false;
     if (!(await startsAnyway(key).catch(() => false))) return true;

@@ -50,12 +50,12 @@ test('the retro lists the three dependency numbers and Home ranks PLAN_DEPENDENC
   assert.deepEqual(signalOf('PLAN_DEPENDENCY'), { rank: 6, group: 'answer', label: 'DEPENDENCY' });
 });
 
-test('Planning shows Now, Draft and Retro, the Plan page is the Order panel of Draft, Agents keeps Office and Library, Home opens the plan, and the phone ping is wired', () => {
+test('Planning shows Now, Draft, Sources and Retro, the Plan page is the Order panel of Draft, Agents keeps Office and Library, Home opens the plan, and the phone ping is wired', () => {
   const page = source('../pages/AgentsPage.tsx');
   assert.match(page, /\['office', 'Office', Building2\], \['library', 'Library', Library\], \['lessons', 'Lessons', GraduationCap\]\]/);
   assert.doesNotMatch(page, /PlanningTab|<PlanTab|<RetroTab/);
-  assert.match(source('../pages/PlanningPage.tsx'), /\[\['now', 'Now'\], \['draft', 'Draft'\], \['retro', 'Retro'\]\]/);
-  assert.match(source('../pages/PlanningPage.tsx'), /\{tab === 'now' \? <SprintTab \/> : tab === 'draft' \? <PlanningTab initialPanel=\{route\.panel \?\? undefined\} \/> : <RetroTab onNavigate=\{onNavigate\} \/>/);
+  assert.match(source('../pages/PlanningPage.tsx'), /\[\['now', 'Now'\], \['draft', 'Draft'\], \['sources', 'Sources'\], \['retro', 'Retro'\]\]/);
+  assert.match(source('../pages/PlanningPage.tsx'), /\{tab === 'now' \? <SprintTab \/> : tab === 'draft' \? <PlanningTab initialPanel=\{route\.panel \?\? undefined\} \/> : tab === 'sources' \? <SprintSourcesTab \/> : <RetroTab onNavigate=\{onNavigate\} \/>/);
   assert.match(source('../agents/PlanningTab.tsx'), /shown === 'order' && <PlanTab \/>/);
   assert.doesNotMatch(source('../agents/PhoneTabs.tsx'), /'sprint'/);
   assert.match(source('../components/HomeAttention.tsx'), /\/planning\?tab=plan/);

@@ -7,11 +7,11 @@ const AC = 'Acceptance criteria\n\nThe page shows the plan status.';
 const ticket = (key: string, labels: string[] = []): CronTicket => ({ key, title: key, description: AC, status: 'To Do', sprintState: 'ACTIVE', sprintName: 'QRD Sprint 27', labels });
 
 test('sprint sources keep the four fields trimmed and refuse anything else', () => {
-  assert.deepEqual(parseSprintSources('{"contract":" https://wiki/x ","figma":"https://figma.com/design/a","extra":1}'), { contract: 'https://wiki/x', storyboard: '', figma: 'https://figma.com/design/a', notes: '' });
+  assert.deepEqual(parseSprintSources('{"contract":" https://wiki/x ","figma":"https://figma.com/design/a","extra":1}'), { contract: 'https://wiki/x', storyboard: '', figma: 'https://figma.com/design/a', notes: '', links: [{ kind: 'contract', label: '', url: 'https://wiki/x' }, { kind: 'figma', label: '', url: 'https://figma.com/design/a' }] });
   assert.throws(() => parseSprintSources('{"notes":5}'), SprintSourcesInputError);
   assert.throws(() => parseSprintSources('[]'), SprintSourcesInputError);
   assert.throws(() => parseSprintSources(JSON.stringify({ notes: 'x'.repeat(4001) })), SprintSourcesInputError);
-  assert.deepEqual(readSprintSources('not json'), { contract: '', storyboard: '', figma: '', notes: '' });
+  assert.deepEqual(readSprintSources('not json'), { contract: '', storyboard: '', figma: '', notes: '', links: [] });
   assert.equal(firstLink('see https://figma.com/design/a?node=1 for the flow'), 'https://figma.com/design/a?node=1');
   assert.equal(firstLink('no link'), null);
 });
@@ -19,6 +19,26 @@ test('sprint sources keep the four fields trimmed and refuse anything else', () 
 test('the prompt line names only the filled fields, and is null when all are empty', () => {
   assert.equal(sprintSourcesLine('QRD Sprint 27', readSprintSources(null)), null);
   assert.equal(sprintSourcesLine('QRD Sprint 27', parseSprintSources({ contract: 'https://wiki/c', notes: 'Line one\nline two' })), 'Sprint sources (QRD Sprint 27, Planning): contract: https://wiki/c | notes: Line one line two');
+});
+
+test('links carry a kind, label and URL, fill the old fields for their readers, and name files in the prompt line', () => {
+  const sources = parseSprintSources({
+    links: [
+      { kind: 'contract', label: 'Working contract', url: 'https://wiki/c' },
+      { kind: 'design', label: 'Design bundle', url: 'https://drive.google.com/d' },
+      { kind: 'other', label: '', url: 'https://example.com/o' },
+    ],
+    notes: 'One lane, one developer',
+    contract: 'ignored when links are given',
+  });
+  assert.equal(sources.contract, 'Working contract https://wiki/c');
+  assert.equal(sources.storyboard, 'Design bundle https://drive.google.com/d');
+  assert.equal(sources.figma, '');
+  assert.equal(sprintSourcesLine('QRD Sprint 30', sources, ['/b/sprint-30/sources/timeline.html']), 'Sprint sources (QRD Sprint 30, Planning): contract: Working contract https://wiki/c | design: Design bundle https://drive.google.com/d | other: https://example.com/o | files: /b/sprint-30/sources/timeline.html | notes: One lane, one developer');
+  assert.throws(() => parseSprintSources({ links: [{ kind: 'video', url: 'https://x' }] }), SprintSourcesInputError);
+  assert.throws(() => parseSprintSources({ links: [{ kind: 'other', url: 'javascript:alert(1)' }] }), SprintSourcesInputError);
+  assert.throws(() => parseSprintSources({ links: 'https://x' }), SprintSourcesInputError);
+  assert.deepEqual(parseSprintSources({ storyboard: 'Design bundle https://drive.google.com/d at ~/dev-assets' }).links, [{ kind: 'storyboard', label: 'Design bundle at ~/dev-assets', url: 'https://drive.google.com/d' }]);
 });
 
 test('the service saves under the sprint and reads it back', async () => {

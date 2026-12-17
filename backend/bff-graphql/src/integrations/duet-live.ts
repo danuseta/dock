@@ -19,7 +19,7 @@ import { cancelJob, clearQaLabels, conductor, conductorActive, conductorGates, m
 import { conductorStore } from './conductor-store';
 import type { JobInput } from './conductor';
 import { confluenceFrom } from './confluence';
-import { confluencePageId, developerReferenceLink, firstLink, storageText, textPart } from './sprint-sources';
+import { ticketGuide } from './sprint-guide-live';
 import { RELEASE_STAGES, decisionGate, ownerPending, stillWorking } from './decision-gate';
 import { DiscordDm } from './discord-dm';
 import { DiscordPoster } from './discord-post';
@@ -832,30 +832,7 @@ export const duetMcp = new DuetMcp({
       attempts: dossier.attempts.map((item) => ({ ...item, what: framed(item.what), result: framed(item.result) })),
     };
   },
-  guide: async (key, part, source) => {
-    const ticket = await jiraAPI.getTicket(key).catch(() => null);
-    const link = developerReferenceLink(ticket?.developerContext);
-    const sprint = ticket?.sprintName && ticket.sprintName !== 'No Sprint' ? ticket.sprintName : null;
-    const { sprintSourcesService } = await import('./sprint-draft-live');
-    const sources = sprint ? await sprintSourcesService.get(sprint).catch(() => null) : null;
-    const contract = sources ? firstLink(sources.contract) : null;
-    const target = source === 'contract' ? contract : link;
-    const id = target ? confluencePageId(target) : null;
-    let page: unknown = target ? 'the link names no Confluence page id' : source === 'contract' ? 'the sprint sources have no contract link' : 'the ticket has no Developer Context page';
-    if (id) {
-      const credentials = await jiraCredentials();
-      const body = credentials ? await confluenceFrom(credentials).pageBody(id).catch(() => null) : null;
-      const chunk = body ? textPart(storageText(body.storage), part) : null;
-      page = body && chunk ? { source, title: body.page.title, version: body.page.version, part: chunk.part, parts: chunk.parts, text: framed(chunk.text) } : 'the page could not be read';
-    }
-    return {
-      developerReference: link,
-      contract,
-      page,
-      sprint,
-      sprintSources: sources ? Object.fromEntries(Object.entries(sources).map(([field, value]) => [field, framed(String(value ?? ''))])) : null,
-    };
-  },
+  guide: async (key, part, source, name) => ticketGuide(key, part, source, name),
   policy: async (key) => visiblePolicies(await policyRules(), key, await myKeys(), new Date()),
   brain: duetBrain,
 });
