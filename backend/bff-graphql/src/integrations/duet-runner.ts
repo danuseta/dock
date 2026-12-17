@@ -130,7 +130,8 @@ export const MAX_REMINDERS = 10;
 export const MAX_GUESS_TRIES = 2;
 export const MAX_SHELL_PER_HOUR = 10;
 export const MAX_PROPOSALS_PER_DAY = 3;
-export const REFUSED_NOTE = '**DOCK menolak aksi ini, jadi belum jalan:**';
+export const REFUSED_NOTE = '**Aksi ini belum jalan (ditolak, ditahan, atau gagal), jangan dibaca sudah beres:**';
+const NOT_RUN = new Set(['refused', 'held', 'failed']);
 const FINISHED_STATUSES = new Set(['donemerged', 'done', 'readyforproduction', 'rfp']);
 const squash = (status: string | null | undefined) => String(status ?? '').toLowerCase().replace(/[^a-z]/g, '');
 export const FIX_PROOF = 'Bukti fix wajib dari browser: jalankan langkah test case yang gagal persis seperti laporan QA (playwright-cli, termasuk assertion-nya) di branch fix. Masih gagal: perbaiki di branch itu, push, ulangi sampai lolos. Trace kode atau QA lokal yang tidak memuat test case itu bukan bukti. Lapor langkah, hasil per langkah, dan path:line yang berubah. Aturan ini menang atas kalimat di atas yang bilang cukup cek ulang atau jangan ubah kode.';
@@ -769,9 +770,9 @@ export class DuetRunner {
       this.lastRefusal = null;
       let state = 'failed';
       await attempt(`${op.type}${'ticketKey' in op && op.ticketKey ? ` ${op.ticketKey}` : ''}`, async () => { state = await this.runOp(op, 'duet'); });
-      ran.push({ op, state, jobId: this.lastJobId, why: state === 'refused' ? this.lastRefusal : null });
+      ran.push({ op, state, jobId: this.lastJobId, why: NOT_RUN.has(state) ? this.lastRefusal : null });
     }
-    const refusedLines = ran.filter((item) => item.state === 'refused').map((item) => `- ${item.op.type}${'ticketKey' in item.op && item.op.ticketKey ? ` ${item.op.ticketKey}` : ''}: ${item.why ?? 'refused'}`);
+    const refusedLines = ran.filter((item) => NOT_RUN.has(item.state)).map((item) => `- ${item.op.type}${'ticketKey' in item.op && item.op.ticketKey ? ` ${item.op.ticketKey}` : ''} (${RESULT_WORD[item.state] ?? item.state}): ${item.why ?? RESULT_WORD[item.state] ?? item.state}`);
     const marked = reply.say.some((item) => item.replyTo);
     for (const [index, item] of reply.say.entries()) {
       await attempt('say', async () => {
@@ -1150,6 +1151,7 @@ export class DuetRunner {
       const inverse = !happens ? null : undo ?? (result.state !== 'done' && CANCELLABLE.has(kind) && result.jobId ? { kind: 'cancel' as const, jobId: result.jobId } : null);
       await this.record(saw, did, result.reason ? `${result.state}: ${result.reason}` : result.state, ticketKey, result.jobId, inverse);
       this.lastJobId = result.jobId;
+      if (result.state === 'held' || result.state === 'failed') this.lastRefusal = result.reason ?? null;
       return result.state;
     };
     if (by === 'duet' && (OVERRIDE_FIELDS.some((field) => field in op) || OVERRIDE_FIELDS.some((field) => field in extra))) return refuse('an op never carries an override: only the owner button in DOCK sets one');

@@ -41,3 +41,13 @@ test('the cron orders the owner order and Jira #N first, then the DOCK plan, the
   assert.equal(shownOrder(orderOf(ticket('QRD-4'), order)), 2);
   assert.equal(shownOrder(orderOf(ticket('QRD-5'), order)), 2);
 });
+
+test('the developer reference line carries the Confluence page of the Developer Context field, and the design link falls back to the storyboard', async () => {
+  const { developerReferenceLine, sprintDesignLink } = await import('../integrations/sprint-sources');
+  const context = 'Everything technical is on [Org Chat developer reference](https://example.atlassian.net/wiki/spaces/MS/pages/535134246).\n\n**Start here**';
+  assert.match(developerReferenceLine(context)!, /^Developer reference \(Jira Developer Context\): https:\/\/example\.atlassian\.net\/wiki\/spaces\/MS\/pages\/535134246\. Read the whole page/);
+  assert.equal(developerReferenceLine('no page here'), null);
+  assert.equal(developerReferenceLine(null), null);
+  assert.equal(sprintDesignLink(parseSprintSources({ storyboard: 'bundle: https://drive.google.com/drive/folders/abc' })), 'https://drive.google.com/drive/folders/abc');
+  assert.equal(sprintDesignLink(parseSprintSources({ figma: 'https://figma.com/design/x', storyboard: 'https://drive.google.com/y' })), 'https://figma.com/design/x');
+});

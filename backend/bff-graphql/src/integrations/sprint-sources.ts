@@ -38,6 +38,14 @@ export function sprintSourcesLine(sprint: string, sources: SprintSources): strin
   return parts.length ? `Sprint sources (${sprint}, Planning): ${parts.join(' | ')}` : null;
 }
 
+/** The design source of the sprint for the readiness check: the Figma link, else the first link of the storyboard field. */
+export const sprintDesignLink = (sources: SprintSources): string | null => firstLink(sources.figma) ?? firstLink(sources.storyboard);
+
+export function developerReferenceLine(developerContext: string | null | undefined): string | null {
+  const link = /https?:\/\/[^\s)\]]+\/wiki\/[^\s)\]]+/.exec(String(developerContext ?? ''))?.[0];
+  return link ? `Developer reference (Jira Developer Context): ${link}. Read the whole page before writing code: build detail, tests, names, and its Design and fidelity steps (download the design bundle it names). Where it and the AC disagree, the AC wins.` : null;
+}
+
 export interface SprintSourcesStore {
   getSettingValues(keys: string[]): Promise<Array<{ key: string; value: string }>>;
   upsertSetting(key: string, value: string, description?: string): Promise<unknown>;
