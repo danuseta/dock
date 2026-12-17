@@ -1,8 +1,8 @@
 import { ago } from '../lib/discordThreads';
 
 export type AgentsTab = 'office' | 'library' | 'lessons';
-export type PlanningPageTab = 'now' | 'draft' | 'retro';
-const PLANNING_TABS: PlanningPageTab[] = ['now', 'draft', 'retro'];
+export type PlanningPageTab = 'now' | 'draft' | 'sources' | 'retro';
+const PLANNING_TABS: PlanningPageTab[] = ['now', 'draft', 'sources', 'retro'];
 const PLANNING_PANELS = ['mine', 'team', 'scope', 'ac', 'qa', 'tc', 'storyboard', 'order', 'new'] as const;
 export type PlanningPanelId = (typeof PLANNING_PANELS)[number];
 

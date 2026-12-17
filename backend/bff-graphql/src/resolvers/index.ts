@@ -556,6 +556,13 @@ export const resolvers = {
     },
     sprintStart: (_: unknown, { sprint }: { sprint?: string | null }) => orchestratorCron.sprintStart(sprint),
     sprintSources: (_: unknown, { sprint }: { sprint: string }) => sprintSourcesService.get(sprint),
+    sprintSourcesPreview: async (_: unknown, { sprint, ticketKey }: { sprint: string; ticketKey: string }) => {
+      const key = String(ticketKey ?? '').trim().toUpperCase();
+      if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(key)) throw new GraphQLError('A ticket key such as QRD-1 is required', { extensions: { code: 'BAD_USER_INPUT' } });
+      const { taskSourceLines, ticketGuide } = await import('../integrations/sprint-guide-live');
+      const [promptLines, guide] = await Promise.all([taskSourceLines(key, sprint), ticketGuide(key, 1, 'reference', null, sprint)]);
+      return { promptLines, guide: JSON.stringify(guide, null, 2) };
+    },
     workspaceResources: () => (dockMode() === 'workspace' ? workspaceResources.view() : null),
     qaQueue: () => qaQueueService.queue(),
     qaQueuePosition: (_: unknown, { key }: { key: string }) => qaQueueService.position(key),
@@ -1564,7 +1571,7 @@ export const protectedQueries = [
   'sprintList', 'sprintDashboard', 'sprintTrend', 'sprintDashboardSettings', 'sprintIssueEvents', 'orchestratorCronSettings', 'orchestratorCronStatus', 'pushPublicKey', 'ownerName', 'forumTagStatus',
   'dockBuild', 'dockIssues', 'dockIssue', 'dockIssueDraftUrl', 'workspaceDir', 'workspaceFile', 'runThinking', 'runThinkingRaw', 'retro', 'sprintPlan',
   'planningSprints', 'sprintDraft', 'sprintDraftVisuals', 'planningChatPrompt', 'sprintPlanSignal', 'planningFlow', 'planningSplitPage', 'previewSprintDraftPublish', 'sprintDrift', 'acIncoming', 'ticketSummary', 'ticketReadiness', 'ticketGrade',
-  'checkpoints', 'sousFlow', 'ticketSousFlow', 'mergeGate', 'lightRunStats', 'sousFlowPrompt', 'opsRules', 'sprintStart', 'sprintSources', 'workspaceResources', 'qaQueue', 'qaQueuePosition', 'worktrees',
+  'checkpoints', 'sousFlow', 'ticketSousFlow', 'mergeGate', 'lightRunStats', 'sousFlowPrompt', 'opsRules', 'sprintStart', 'sprintSources', 'sprintSourcesPreview', 'workspaceResources', 'qaQueue', 'qaQueuePosition', 'worktrees',
   'judgeDays', 'judgeDay', 'judgeWaiting', 'judgeSettings', 'lessons',
   'duetStatus', 'duetPlan', 'duetMessages', 'duetActions', 'duetEvents', 'duetAgent', 'duetProgress', 'duetScore', 'duetPipeline', 'duetCapacity', 'duetRisk', 'duetDrafts', 'duetDossier', 'duetClaims', 'duetFeed', 'duetRetro', 'duetPolicies', 'duetDigest', 'duetOverridePreview', 'duetQaControl', 'duetHealth', 'conductorStatus',
   'duetDaily', 'duetAgenda', 'previewDuetAgenda', 'duetStartDecision', 'duetPersona',

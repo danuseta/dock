@@ -1125,6 +1125,18 @@ export const typeDefs = gql`
     storyboard: String!
     figma: String!
     notes: String!
+    links: [SprintLink!]!
+  }
+
+  type SprintLink {
+    kind: String!
+    label: String!
+    url: String!
+  }
+
+  type SprintSourcesPreview {
+    promptLines: [String!]!
+    guide: String!
   }
 
   type TicketReadinessTicket {
@@ -3944,6 +3956,7 @@ export const typeDefs = gql`
     sprintStart(sprint: String): SprintStart
     "Contract, storyboard, Figma and notes of a sprint, kept in DOCK only."
     sprintSources(sprint: String!): SprintSources!
+    sprintSourcesPreview(sprint: String!, ticketKey: String!): SprintSourcesPreview!
     "Memory, CPU, disk and processes of the workspace; null on a laptop DOCK."
     workspaceResources: WorkspaceResources
     "The QA bot's queue from Jira: UAT CHECK plus QA-WAIT-DEPENDENCY tickets, oldest in UAT CHECK first. One Jira search a minute at most."

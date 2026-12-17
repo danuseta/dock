@@ -1,13 +1,43 @@
 export const SPRINT_SOURCES_PREFIX = 'sprintSources:';
 export const SPRINT_SOURCE_FIELDS = ['contract', 'storyboard', 'figma', 'notes'] as const;
 export type SprintSourceField = (typeof SPRINT_SOURCE_FIELDS)[number];
-export type SprintSources = Record<SprintSourceField, string>;
+export const SPRINT_LINK_KINDS = ['contract', 'design', 'storyboard', 'figma', 'other'] as const;
+export type SprintLinkKind = (typeof SPRINT_LINK_KINDS)[number];
+export interface SprintLink { kind: SprintLinkKind; label: string; url: string }
+export type SprintSources = Record<SprintSourceField, string> & { links: SprintLink[] };
 const MAX_FIELD = 4000;
-const LABEL: Record<SprintSourceField, string> = { contract: 'contract', storyboard: 'storyboard', figma: 'Figma', notes: 'notes' };
+const MAX_LINKS = 40;
+const MAX_LABEL = 200;
+const MAX_URL = 2000;
+const URL_TEXT = /https?:\/\/\S+/g;
+const LINK_FIELDS: Record<SprintLinkKind, SprintSourceField | null> = { contract: 'contract', design: 'storyboard', storyboard: 'storyboard', figma: 'figma', other: null };
+const KIND_LABEL: Record<SprintLinkKind, string> = { contract: 'contract', design: 'design', storyboard: 'storyboard', figma: 'Figma', other: 'other' };
 
 export class SprintSourcesInputError extends Error {}
 
-export const emptySprintSources = (): SprintSources => ({ contract: '', storyboard: '', figma: '', notes: '' });
+export const emptySprintSources = (): SprintSources => ({ contract: '', storyboard: '', figma: '', notes: '', links: [] });
+
+const linkText = (link: SprintLink) => (link.label ? `${link.label} ${link.url}` : link.url);
+
+function parseLink(raw: unknown, index: number): SprintLink {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new SprintSourcesInputError(`Link ${index + 1} must be an object`);
+  const { kind, label, url } = raw as Record<string, unknown>;
+  if (!SPRINT_LINK_KINDS.includes(kind as SprintLinkKind)) throw new SprintSourcesInputError(`Link ${index + 1} needs a kind: ${SPRINT_LINK_KINDS.join(', ')}`);
+  const address = typeof url === 'string' ? url.trim() : '';
+  if (!/^https?:\/\/\S+$/.test(address) || address.length > MAX_URL) throw new SprintSourcesInputError(`Link ${index + 1} needs an http(s) URL`);
+  if (label !== undefined && label !== null && typeof label !== 'string') throw new SprintSourcesInputError(`Link ${index + 1} label must be text`);
+  const name = String(label ?? '').replace(/\s+/g, ' ').trim();
+  if (name.length > MAX_LABEL) throw new SprintSourcesInputError(`Link ${index + 1} label is longer than ${MAX_LABEL} characters`);
+  return { kind: kind as SprintLinkKind, label: name, url: address };
+}
+
+function legacyLinks(sources: Record<SprintSourceField, string>): SprintLink[] {
+  return (['contract', 'storyboard', 'figma'] as const).flatMap((field) => {
+    const urls = sources[field].match(URL_TEXT) ?? [];
+    const label = sources[field].replace(URL_TEXT, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_LABEL);
+    return urls.map((url) => ({ kind: field, label, url }));
+  });
+}
 
 export function parseSprintSources(raw: unknown): SprintSources {
   let value: unknown = raw;
@@ -24,7 +54,12 @@ export function parseSprintSources(raw: unknown): SprintSources {
     if (text.length > MAX_FIELD) throw new SprintSourcesInputError(`${field} is longer than ${MAX_FIELD} characters`);
     sources[field] = text.trim();
   }
-  return sources;
+  if (record.links === undefined || record.links === null) return { ...sources, links: legacyLinks(sources) };
+  if (!Array.isArray(record.links)) throw new SprintSourcesInputError('links must be a list');
+  if (record.links.length > MAX_LINKS) throw new SprintSourcesInputError(`At most ${MAX_LINKS} links`);
+  const links = record.links.map(parseLink);
+  const joined = (field: SprintSourceField) => links.filter((link) => LINK_FIELDS[link.kind] === field).map(linkText).join('\n');
+  return { contract: joined('contract'), storyboard: joined('storyboard'), figma: joined('figma'), notes: sources.notes, links };
 }
 
 export function readSprintSources(raw: string | null | undefined): SprintSources {
@@ -33,8 +68,15 @@ export function readSprintSources(raw: string | null | undefined): SprintSources
 
 export const firstLink = (text: string): string | null => /https?:\/\/\S+/.exec(text)?.[0] ?? null;
 
-export function sprintSourcesLine(sprint: string, sources: SprintSources): string | null {
-  const parts = SPRINT_SOURCE_FIELDS.filter((field) => sources[field]).map((field) => `${LABEL[field]}: ${sources[field].replace(/\s+/g, ' ')}`);
+export function sprintSourcesLine(sprint: string, sources: SprintSources, files: string[] = []): string | null {
+  const parts = SPRINT_LINK_KINDS.map((kind) => [kind, sources.links.filter((link) => link.kind === kind)] as const)
+    .filter(([, links]) => links.length)
+    .map(([kind, links]) => `${KIND_LABEL[kind]}: ${links.map(linkText).join('; ')}`);
+  for (const field of ['contract', 'storyboard', 'figma'] as const) {
+    if (sources[field] && !sources.links.some((link) => LINK_FIELDS[link.kind] === field)) parts.push(`${field}: ${sources[field].replace(/\s+/g, ' ')}`);
+  }
+  if (files.length) parts.push(`files: ${files.join(', ')}`);
+  if (sources.notes) parts.push(`notes: ${sources.notes.replace(/\s+/g, ' ')}`);
   return parts.length ? `Sprint sources (${sprint}, Planning): ${parts.join(' | ')}` : null;
 }
 
@@ -90,7 +132,7 @@ export class SprintSourcesService {
     const name = typeof sprint === 'string' ? sprint.trim() : '';
     if (!name || name.length > 120) throw new SprintSourcesInputError('A sprint name is required');
     const sources = parseSprintSources(raw);
-    await this.store.upsertSetting(`${SPRINT_SOURCES_PREFIX}${name}`, JSON.stringify(sources), `Contract, storyboard, Figma and notes of ${name}, kept in DOCK only`);
+    await this.store.upsertSetting(`${SPRINT_SOURCES_PREFIX}${name}`, JSON.stringify(sources), `Links and notes of ${name}, kept in DOCK only`);
     return sources;
   }
 }

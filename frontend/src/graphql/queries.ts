@@ -2014,13 +2014,13 @@ export const SET_UAT_BUG_FIX = gql`
 
 export const GET_SPRINT_SOURCES = gql`
   query GetSprintSources($sprint: String!) {
-    sprintSources(sprint: $sprint) { contract storyboard figma notes }
+    sprintSources(sprint: $sprint) { contract storyboard figma notes links { kind label url } }
   }
 `;
 
 export const SET_SPRINT_SOURCES = gql`
   mutation SetSprintSources($sprint: String!, $value: String!) {
-    setSprintSources(sprint: $sprint, value: $value) { contract storyboard figma notes }
+    setSprintSources(sprint: $sprint, value: $value) { contract storyboard figma notes links { kind label url } }
   }
 `;
 
@@ -2373,5 +2373,11 @@ export const PREVIEW_DUET_AGENDA = gql`
 export const GET_DUET_START_DECISION = gql`
   query GetDuetStartDecision($ticketKey: String!) {
     duetStartDecision(ticketKey: $ticketKey) { ticketKey answer reason dependsOn dependsOnStatus by at }
+  }
+`;
+
+export const GET_SPRINT_SOURCES_PREVIEW = gql`
+  query GetSprintSourcesPreview($sprint: String!, $ticketKey: String!) {
+    sprintSourcesPreview(sprint: $sprint, ticketKey: $ticketKey) { promptLines guide }
   }
 `;
