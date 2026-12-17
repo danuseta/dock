@@ -153,7 +153,15 @@ describe('DuetRunner', () => {
     const said = t.messages.filter((row) => row.role === 'duet' && row.text.startsWith('QA 1001'));
     assert.equal(said.length, 1);
     assert.ok(said[0].text.includes(REFUSED_NOTE));
-    assert.match(said[0].text, /- stop QRD-1001: QRD-1001 is not one of your tickets/);
+    assert.match(said[0].text, /- stop QRD-1001 \(ditolak\): QRD-1001 is not one of your tickets/);
+  });
+
+  it('a held op is named under the first say too, with its reason, so a held move is not read as done', async () => {
+    const t = setup({ enqueue: () => ({ state: 'held', reason: 'the status of QRD-1647 could not be read' }) });
+    await t.runner.apply({ say: [{ text: '1647 gw pindah ke UAT CHECK', level: 'info', actions: [] }], plan: [], do: [{ type: 'status', ticketKey: 'QRD-1647', target: 'UAT CHECK' }], seen: [], refused: [] });
+    const said = t.messages.filter((row) => row.role === 'duet' && row.text.startsWith('1647'));
+    assert.equal(said.length, 1);
+    assert.match(said[0].text, /- status QRD-1647 \(ditahan\): the status of QRD-1647 could not be read/);
   });
 
   it('askBeforeMerge turns a merge into a need-you message with Merge and Later', async () => {

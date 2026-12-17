@@ -15,7 +15,7 @@ import { readMergeStates } from './merge-state';
 import { PlanSignalService } from './plan-signal';
 import { parseCronSettings } from './orchestrator-cron';
 import { TicketSummaryService, acChangedFrom } from './ticket-summary';
-import { SprintSourcesService, firstLink } from './sprint-sources';
+import { SprintSourcesService, sprintDesignLink } from './sprint-sources';
 
 const storage = new StorageService();
 const github = new GitHubAPI();
@@ -172,5 +172,5 @@ export const ticketSummaryService = new TicketSummaryService({
   draftsWith: (keys) => storage.sprintDraftsWithKeys(keys),
   statusesOf: async (keys) => (await jiraClient()).client.statusesOf(keys),
   acChangedAt: async (key) => acChangedFrom(await (await jiraClient()).client.changelog(key)),
-  sprintFigma: async (sprint) => firstLink((await sprintSourcesService.get(sprint)).figma),
+  sprintFigma: async (sprint) => sprintDesignLink(await sprintSourcesService.get(sprint)),
 });

@@ -1103,3 +1103,25 @@ test('Can it start?: cron and a manual start read Duet\'s decision, and fall bac
     ['QRD-3', { waitsOn: null, stackedOn: 'QRD-8', how: null }],
   ]), 'Duet decides from the rule the cron uses without decisions');
 });
+
+test('a started ticket Jira would not move to In Progress is moved on the next fill while its session runs, and not once it is In Progress or stopped', async () => {
+  const start = { tickets: [ticket('QRD-1')], moves: false as boolean, config: { parallel: 1, maxPerDay: 10 } };
+  const w = world(start);
+  await w.step();
+  assert.deepStrictEqual(w.running(), ['QRD-1']);
+  assert.deepStrictEqual((await w.cron.lastFill())!.notMoved, ['QRD-1'], 'the move at start failed');
+
+  start.moves = true;
+  await w.step();
+  assert.deepStrictEqual((await w.cron.lastFill())!.movedLate, ['QRD-1'], 'the next fill moves it');
+  assert.deepStrictEqual(w.state.movedTo.filter(([key]) => key === 'QRD-1').map(([, to]) => to), ['In Progress', 'In Progress']);
+
+  w.state.tickets = [ticket('QRD-1', { status: 'In Progress' })];
+  await w.step();
+  assert.deepStrictEqual((await w.cron.lastFill())!.movedLate, [], 'nothing to move once Jira says In Progress');
+
+  w.state.tickets = [ticket('QRD-1')];
+  w.state.ownerStopped.add('QRD-1');
+  await w.step();
+  assert.deepStrictEqual((await w.cron.lastFill())!.movedLate, [], 'a session the owner stopped is left alone');
+});

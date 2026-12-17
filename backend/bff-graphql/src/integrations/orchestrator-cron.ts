@@ -495,7 +495,7 @@ export const ownerReplyPrompt = (key: string, line: string, lessons: string | nu
 ].join('\n');
 
 export interface DeferredTicket { key: string; reason: string }
-export interface FillLog { at: string; day: string; skipped: string | null; started: string[]; parked: string[]; deferred: DeferredTicket[]; notMoved: string[]; failed: string[]; released: string[]; resumed?: string[]; dryRun?: boolean }
+export interface FillLog { at: string; day: string; skipped: string | null; started: string[]; parked: string[]; deferred: DeferredTicket[]; notMoved: string[]; failed: string[]; movedLate?: string[]; released: string[]; resumed?: string[]; dryRun?: boolean }
 export interface CronSlots { busy: number; waiting: number }
 /** What startFromQueue did: `held` comes back later, `refused` never starts from the queue. */
 export interface QueueStart { state: 'started' | 'parked' | 'held' | 'refused'; reason: string; sessionId: string | null }
@@ -660,6 +660,10 @@ export class OrchestratorCron {
       console.error('[Orchestrator cron] Release failed:', error instanceof Error ? error.message : 'unknown error');
       return [];
     });
+    log.movedLate = await this.retryInProgress(settings).catch((error) => {
+      console.error('[Orchestrator cron] In Progress retry failed:', error instanceof Error ? error.message : 'unknown error');
+      return [];
+    });
     log.skipped = await this.reasonToSkip(settings, now, ignoreWindow);
     if (!log.skipped) {
       log.resumed = await this.resumeStalled(settings, log);
@@ -747,6 +751,23 @@ export class OrchestratorCron {
         }
       }
     }
+  }
+
+  /** A ticket whose cron session is running while Jira still says To Do (the move at start failed, e.g. a 429) is moved to In Progress again. */
+  private async retryInProgress(settings: CronSettings): Promise<string[]> {
+    const todo = new Set(settings.todoStatuses.map((status) => status.toLowerCase()));
+    const [runs, tickets] = await Promise.all([this.deps.runs(), this.deps.tickets()]);
+    const stuck = new Set(tickets.filter((ticket) => todo.has(String(ticket.status || '').toLowerCase())).map((ticket) => ticket.key));
+    const keys = runs.filter((run) => !run.waiting && stuck.has(run.key)).map((run) => run.key);
+    if (!keys.length) return [];
+    const sessions = await this.deps.cronSessions(keys);
+    const moved: string[] = [];
+    for (const key of keys) {
+      const session = sessions.get(key);
+      if (!session || session.stopped || !['running', 'idle'].includes(session.status)) continue;
+      if (await this.deps.moveTicket(key, settings.inProgressStatus).catch(() => false)) moved.push(key);
+    }
+    return moved;
   }
 
   /**
