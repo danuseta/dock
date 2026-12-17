@@ -428,6 +428,15 @@ export class JiraService {
       return ['paragraph', 'heading', 'codeBlock'].includes(node.type) ? `${text}\n\n` : text;
     };
     const fieldText = (value: unknown) => (typeof value === 'string' ? value : value && typeof value === 'object' ? extractText(value) : '').trim() || null;
+    const hrefs = (node: any): string[] => (!node || typeof node !== 'object' ? [] : [
+      ...(Array.isArray(node.marks) ? node.marks : []).filter((mark: any) => mark?.type === 'link' && mark.attrs?.href).map((mark: any) => String(mark.attrs.href)),
+      ...(Array.isArray(node.content) ? node.content.flatMap(hrefs) : []),
+    ]);
+    const textWithLinks = (value: unknown) => {
+      const text = fieldText(value);
+      const links = [...new Set(hrefs(value))].filter((href) => !text?.includes(href));
+      return [text, ...links].filter(Boolean).join('\n') || null;
+    };
 
     let description = 'No detailed description provided in this Jira issue.';
     if (typeof issue.fields?.description === 'string') description = issue.fields.description;
@@ -454,7 +463,7 @@ export class JiraService {
       problemDefinition: fieldText(fields.customfield_10331),
       reference: fieldText(fields.customfield_10333),
       openToConfirm: fieldText(fields.customfield_10337),
-      developerContext: fieldText(fields.customfield_10340),
+      developerContext: textWithLinks(fields.customfield_10340),
       figmaUrl: figmaLink && /^https?:\/\/\S+$/i.test(figmaLink) ? figmaLink : null,
       status: fields.status?.name || 'Unknown Status',
       assignee: fields.assignee?.displayName || fields.assignee?.emailAddress || 'Assignee unavailable',
